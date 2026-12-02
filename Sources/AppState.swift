@@ -715,7 +715,7 @@ extension AppState: SourceConnectionDelegate {
                 let detail = item["detail"] as? String ?? ""
                 if item["forUser"] as? Bool == true {
                     if Todos.shared.suggestForUser(key: key, itemId: id, title: title, machine: record?.sourceName, ts: ts > 0 ? ts : nil,
-                                                   text: text, detail: detail) {
+                                                   text: text, detail: detail, ref: item["ref"] as? String ?? "") {
                         mobile.notify(kind: "todo", title: title, body: "需要你处理：\(text)", key: key)
                     }
                 } else {
@@ -723,6 +723,13 @@ extension AppState: SourceConnectionDelegate {
                 }
             case "agent_todo_update":
                 guard let ref = item["ref"] as? String, !ref.isEmpty else { continue }
+                if ref.hasPrefix("u-") {
+                    // agent 撤回给你的提醒（todo done u-xxxxxx "原因"）：你已经处理好、或者不需要了。静默，不推送
+                    if item["status"] as? String == "done" {
+                        Todos.shared.resolveAsk(ref: ref, note: item["progress"] as? String ?? "", key: key)
+                    }
+                    continue
+                }
                 Todos.shared.updateAgentTask(ref: ref, status: item["status"] as? String ?? "doing", progress: item["progress"] as? String ?? "", key: key)
             case "agent_key":
                 let name = item["title"] as? String ?? ""

@@ -1,5 +1,11 @@
 # Kiteline for Windows and Linux — Release Notes
 
+## 1.0.67（2026-12-02）
+
+### Improvements
+
+- **Handled to-do reminders now clear themselves** (Windows, Linux): when an Agent has asked you to do something and you already took care of it in the conversation, or it is no longer needed, the Agent withdraws the reminder. It moves to Completed, noting which session confirmed it and why. After you reply in a session and when a task is finished, the Agent also reviews its own open to-dos, so the list no longer keeps growing.
+
 ## 1.0.66（2026-12-02）
 ### New Features
 

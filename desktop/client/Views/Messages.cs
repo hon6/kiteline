@@ -341,7 +341,11 @@ public static class AgentTodoMessage
         void ToTodos() => MainModel.Shared.Selection = MainModel.TodosId;
         if (forUser)
         {
-            if (mine is not null)
+            if (mine?.ResolvedNote is { } note)
+                // agent 确认已经处理好、撤回了这条提醒：不再问「现在处理 / 加入待办」
+                action = new Tap(Ui.HTop(5, Ui.Sym("checkmark.circle.fill", 12, "Text2"), Ui.Text(note, 12, color: "Text2", lines: 3).Wrap()), ToTodos, 4)
+                    .Keys("Transparent", "Transparent");
+            else if (mine is not null)
                 action = new Tap(Ui.H(5, Ui.Sym("checkmark.circle.fill", 12, "Text2"), Ui.Text(L("已加入待办"), 12, color: "Text2")), ToTodos, 4)
                     .Keys("Transparent", "Transparent");
             else if (state.IsHandled(key, item.Id))

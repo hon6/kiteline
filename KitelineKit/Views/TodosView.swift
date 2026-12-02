@@ -227,6 +227,10 @@ struct TodosView: KLView {
                 if let detail = item.detail, !detail.isEmpty, !item.done {
                     Text(detail).font(.ui(.footnote)).foregroundStyle(.secondary).lineLimit(3)
                 }
+                if let note = item.resolvedNote {
+                    // agent 确认已经处理好、撤回的提醒：哪个会话、为什么
+                    Text(note).font(.ui(.footnote)).foregroundStyle(.secondary).lineLimit(3)
+                }
                 if showSource, let source = item.source {
                     // 出处一行淡色小字；右边「回到会话」：打开原会话、输入框里先写好「已处理好：…」，确认后发给 agent（点整行只是跳到原消息）
                     HStack(spacing: 12) {

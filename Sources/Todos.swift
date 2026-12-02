@@ -63,6 +63,8 @@ final class Todos {
 
         /// agent 自己的待办（不是要你做的）
         var agentTask: Bool { agent == true && forUser != true }
+        /// agent 提醒你、你加进了自己待办、还没做完的那条（agent 凭编号 u-xxxxxx 撤回）
+        var openAsk: Bool { agent == true && forUser == true && !done }
     }
 
     /// 新冒出来、还没决定加不加的一条消息
@@ -76,6 +78,8 @@ final class Todos {
         var at: Double
         /// agent 提醒时写的说明（加进待办时跟着带上）
         var detail: String?
+        /// 编号 u-xxxxxx：agent 凭它撤回这条提醒（用户已经在对话里配合处理了、或者不需要了。12-02 起）
+        var ref: String?
     }
 
     private struct Store: Codable {
@@ -109,8 +113,10 @@ final class Todos {
             store.suggestions.removeAll { $0.at < guessedBefore }
             save()
         }
-        // 10-27 中午之前记的 agent 待办没有编号，agent 没法关（todo done 要编号）：补上
-        if Self.numberAgentTasks(&store) { save() }
+        // 10-27 中午之前记的 agent 待办没有编号，agent 没法关（todo done 要编号）：补上；
+        // 提醒你的（提示、加进待办还没做的）也补 u- 编号，agent 用它撤回（12-02 起）
+        let numbered = Self.numberAgentTasks(&store)
+        if Self.numberAsks(&store) || numbered { save() }
     }
 
     private static var now: Double { (Date().timeIntervalSince1970 * 1000).rounded() }
@@ -135,11 +141,18 @@ final class Todos {
     }
 
     /// 只有用户能做的事（带 forUser 的 agent_todo）：先记成提示，各端问一句「现在处理 / 加入待办」。返回 true = 新的（要推送）
+    /// ref = watcher 给的编号 u-xxxxxx（agent 凭它撤回）；没有（老 watcher）或撞了就自己生成
     @discardableResult
-    func suggestForUser(key: String, itemId: String, title: String, machine: String?, ts: Double?, text: String, detail: String) -> Bool {
+    func suggestForUser(key: String, itemId: String, title: String, machine: String?, ts: Double?, text: String, detail: String,
+                        ref: String = "") -> Bool {
         guard !known(Self.mark(key, itemId)) else { return false }
+        lock.lock()
+        let used = Self.usedRefs(store)
+        let number = Self.isAskRef(ref) && !used.contains(ref) ? ref : Self.newAskRef(used)
+        lock.unlock()
         let fresh = Suggestion(key: key, itemId: itemId, title: String(title.prefix(200)), machine: machine, ts: ts,
-                               asks: [String(text.prefix(2000))], at: Self.now, detail: detail.isEmpty ? nil : String(detail.prefix(4000)))
+                               asks: [String(text.prefix(2000))], at: Self.now, detail: detail.isEmpty ? nil : String(detail.prefix(4000)),
+                               ref: number)
         lock.lock()
         let cutoff = Self.now - Self.suggestionTTL
         store.suggestions.removeAll { $0.at < cutoff }
@@ -173,6 +186,41 @@ final class Todos {
         return title
     }
 
+    /// agent 撤回给你的提醒（todo done u-xxxxxx "原因"：你已经在对话里配合处理好、或者不需要了。12-02：提醒挂着没人撤，越堆越多）。
+    /// 还在提示的 → 移掉提示、记处理过，记一条已完成的（带原因、撤回它的会话），「已完成」里看得到；
+    /// 已加进待办还没做的 → 标为已完成、带原因；你已经处理过 / 忽略过 / 做完的 → 不动。返回那条的标题（没动 nil）。静默，不推送
+    @discardableResult
+    func resolveAsk(ref: String, note: String, key: String) -> String? {
+        var handler = source(from: ["key": key, "itemId": "-"]) ?? Source(key: key, itemId: "", title: "会话", machine: nil, ts: nil, cwd: nil, agent: nil)
+        handler.itemId = ""
+        handler.ts = nil
+        let note = String(note.prefix(1000))
+        var title: String?
+        lock.lock()
+        let stamp = Self.now
+        if let index = store.suggestions.firstIndex(where: { $0.ref == ref }) {
+            let pending = store.suggestions.remove(at: index)
+            Self.remember(&store, Self.mark(pending.key, pending.itemId))
+            let text = pending.asks.first ?? ""
+            title = text
+            let origin = Source(key: pending.key, itemId: pending.itemId, title: pending.title.isEmpty ? "会话" : pending.title,
+                                machine: pending.machine, ts: pending.ts, cwd: nil, agent: nil)
+            store.items.append(Item(id: String(UUID().uuidString.prefix(8)).lowercased(), text: text, done: true, createdAt: pending.at,
+                                    doneAt: stamp, source: origin, images: nil, detail: pending.detail, forUser: true, agent: true,
+                                    ref: ref, status: nil, progress: note.isEmpty ? nil : note, handler: handler, updatedAt: stamp))
+        } else if let index = store.items.lastIndex(where: { $0.ref == ref && $0.openAsk }) {
+            title = store.items[index].text
+            store.items[index].done = true
+            store.items[index].doneAt = stamp
+            store.items[index].handler = handler
+            store.items[index].updatedAt = stamp
+            if !note.isEmpty { store.items[index].progress = note }
+        }
+        lock.unlock()
+        if title != nil { changed() }
+        return title
+    }
+
     // MARK: - 接口
 
     func payload() -> [String: Any] {
@@ -199,9 +247,10 @@ final class Todos {
             // 从提示加进来的（agent 提醒用户的那条）：说明跟着带上，算「我的待办」
             let pending = (body["key"] as? String).flatMap { key in (body["itemId"] as? String).flatMap { id in suggestion(key, id) } }
             let detail = ((body["detail"] as? String) ?? pending?.detail)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            // 提示的编号（u-xxxxxx）跟着带上：加进待办以后 agent 照样能撤回
             add(texts.map { String($0.prefix(2000)) }, source: source(from: body), images: images,
                 detail: detail.map { String($0.prefix(4000)) }, forUser: (body["forUser"] as? Bool) ?? (pending != nil ? true : nil),
-                agent: (body["agent"] as? Bool) ?? (pending != nil ? true : nil))
+                agent: (body["agent"] as? Bool) ?? (pending != nil ? true : nil), ref: pending?.ref)
             return .json(payload())
         case ("POST", "/api/todos/update"):
             guard let id = body["id"] as? String else { return .error("缺少 id", status: 400) }
@@ -326,7 +375,8 @@ final class Todos {
                                         images: i == 0 && !images.isEmpty ? images : nil,
                                         detail: i == 0 && detail?.isEmpty == false ? detail : nil,
                                         forUser: i == 0 && forUser == true ? true : nil, agent: agent == true ? true : nil,
-                                        ref: i == 0 ? ref : nil, status: i == 0 && ref != nil ? "pending" : nil, progress: nil, handler: nil,
+                                        // 提醒你的那条只带编号（u-xxxxxx，agent 撤回用），没有状态
+                                        ref: i == 0 ? ref : nil, status: i == 0 && ref != nil && forUser != true ? "pending" : nil, progress: nil, handler: nil,
                                         updatedAt: nil))
             }
             if store.items.count > Self.itemLimit {
@@ -433,6 +483,40 @@ final class Todos {
         return changed
     }
 
+    private static func isAskRef(_ ref: String?) -> Bool {
+        ref?.range(of: "^u-[0-9a-f]{6}$", options: .regularExpression) != nil
+    }
+
+    private static func usedRefs(_ store: Store) -> Set<String> {
+        Set(store.items.compactMap(\.ref) + store.suggestions.compactMap(\.ref))
+    }
+
+    private static func newAskRef(_ used: Set<String>) -> String {
+        while true {
+            let ref = "u-\(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(6).lowercased())"
+            if !used.contains(ref) && isAskRef(ref) { return ref }
+        }
+    }
+
+    /// 提醒你的事都要有编号（u-xxxxxx，agent 凭它撤回）：老的提示、加进待办还没做的补上。返回 true = 补过
+    private static func numberAsks(_ store: inout Store) -> Bool {
+        var used = usedRefs(store)
+        var changed = false
+        for index in store.suggestions.indices where !isAskRef(store.suggestions[index].ref) {
+            let ref = newAskRef(used)
+            used.insert(ref)
+            store.suggestions[index].ref = ref
+            changed = true
+        }
+        for index in store.items.indices where store.items[index].openAsk && !isAskRef(store.items[index].ref) {
+            let ref = newAskRef(used)
+            used.insert(ref)
+            store.items[index].ref = ref
+            changed = true
+        }
+        return changed
+    }
+
     private static func remember(_ store: inout Store, _ mark: String) {
         guard !store.handled.contains(mark) else { return }
         store.handled.append(mark)
@@ -473,14 +557,15 @@ final class Todos {
         guard Self.syncsAgents else { return }
         DispatchQueue.main.async {
             let items = self.agentSnapshot()
+            let asks = self.askSnapshot()
             if source == nil {
-                let data = try? JSONSerialization.data(withJSONObject: items, options: [.sortedKeys])
+                let data = try? JSONSerialization.data(withJSONObject: [items, asks], options: [.sortedKeys])
                 guard data != self.pushedAgents else { return }
                 self.pushedAgents = data
             }
             for target in source.map({ [$0] }) ?? AppState.shared.liveSources {
-                // 老版本 watcher 不认这个请求，回个错误，不用管
-                target.request(["cmd": "todos", "items": items], timeout: 20) { _ in }
+                // 老版本 watcher 不认这个请求，回个错误，不用管；asks（还挂着的提醒）老 watcher 不认，忽略
+                target.request(["cmd": "todos", "items": items, "asks": asks], timeout: 20) { _ in }
             }
         }
     }
@@ -501,6 +586,28 @@ final class Todos {
             }
             return row
         }
+    }
+
+    /// 推给 watcher 的「还挂着的提醒」：agent 在 todo list、发图、你回话之后看到自己请你处理、你还没处理的事，
+    /// 你已经在对话里配合处理好了就 todo done u-xxxxxx 撤掉。state：asked 还在提示 / added 你加进了待办
+    private func askSnapshot() -> [[String: Any]] {
+        lock.lock(); defer { lock.unlock() }
+        let cutoff = Self.now - Self.suggestionTTL
+        var rows: [[String: Any]] = []
+        for s in store.suggestions where s.at >= cutoff {
+            guard let ref = s.ref else { continue }
+            var row: [String: Any] = ["ref": ref, "text": s.asks.first ?? "", "key": s.key, "title": s.title, "at": s.at, "state": "asked"]
+            if let machine = s.machine { row["machine"] = machine }
+            rows.append(row)
+        }
+        for item in store.items where item.openAsk {
+            guard let ref = item.ref else { continue }
+            var row: [String: Any] = ["ref": ref, "text": item.text, "key": item.source?.key ?? "", "title": item.source?.title ?? "",
+                                      "at": item.createdAt, "state": "added"]
+            if let machine = item.source?.machine { row["machine"] = machine }
+            rows.append(row)
+        }
+        return rows
     }
 
     private static func itemPayload(_ item: Item) -> [String: Any] {
@@ -537,6 +644,7 @@ final class Todos {
         if let machine = s.machine { out["machine"] = machine }
         if let detail = s.detail { out["detail"] = detail }
         if let ts = s.ts { out["ts"] = ts }
+        if let ref = s.ref { out["ref"] = ref }
         return out
     }
 

@@ -617,7 +617,7 @@ struct AgentTodoMessage: KLView {
                     Text(detail).font(.ui(.footnote)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 if item.forUser == true {
-                    userActions(added: mine != nil, handled: todos.isHandled(key: key, itemId: item.id), speaker: speaker)
+                    userActions(mine: mine, handled: todos.isHandled(key: key, itemId: item.id), speaker: speaker)
                 } else if let mine {
                     Button { open(.todos) } label: {
                         HStack(spacing: 5) {
@@ -635,8 +635,18 @@ struct AgentTodoMessage: KLView {
     }
 
     @ViewBuilder
-    private func userActions(added: Bool, handled: Bool, speaker: String) -> some View {
-        if added {
+    private func userActions(mine: TodoItem?, handled: Bool, speaker: String) -> some View {
+        if let note = mine?.resolvedNote {
+            // agent 确认已经处理好、撤回了这条提醒：不再问「现在处理 / 加入待办」
+            Button { open(.todos) } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Image(systemName: "checkmark.circle.fill")
+                    Text(note).lineLimit(3).multilineTextAlignment(.leading)
+                }
+                .font(.ui(.footnote)).foregroundStyle(.secondary)
+            }
+            .buttonStyle(.steady(.plain))
+        } else if mine != nil {
             Button { open(.todos) } label: {
                 Label("已加入待办", systemImage: "checkmark.circle.fill").font(.ui(.footnote)).foregroundStyle(.secondary)
             }

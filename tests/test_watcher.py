@@ -905,7 +905,9 @@ try:
     out = subprocess.run([sys.executable, WATCHER, "todo", "--user", "去申请 AppID", "--session", SID],
                          env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30).stdout.decode()
     ev = wait_for(lambda e: e["event"] == "entries" and e["items"][0]["t"] == "agent_todo" and e["items"][0]["forUser"] is True, timeout=10)
-    check("todo --user：提醒用户（forUser），不给编号", ev is not None and not ev["items"][0].get("ref") and "已提醒用户" in out, out)
+    uref = ev["items"][0].get("ref", "") if ev else ""
+    check("todo --user：提醒用户（forUser），带 u- 编号，输出里有这个编号、告诉怎么撤回", re.fullmatch(r"u-[0-9a-f]{6}", uref or "") is not None
+          and uref in out and "已提醒用户" in out and "todo done " + uref in out, out)
     out = subprocess.run([sys.executable, WATCHER, "keyinfo", "测试账号", "--field", "账号=a@b.c", "--secret", "密码=p@ss", "--session", SID],
                          env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30).stdout.decode()
     ev = wait_for(lambda e: e["event"] == "entries" and e["items"][0]["t"] == "agent_key", timeout=10)
@@ -958,6 +960,121 @@ try:
     out = subprocess.run([sys.executable, WATCHER, "send-image", png_path2, "--session", SID],
                          env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30).stdout.decode()
     check("用户在手机上勾掉的、都关了：不再提醒", "这个会话名下还有" not in out or ref not in out.split("这个会话名下还有")[1], out)
+
+    print("== 用户那边的提醒（todo --user 的 u- 编号：撤回、列表、相近提醒、电脑端推来的那份）")
+    out = subprocess.run([sys.executable, WATCHER, "todo", "done", uref, "用户已经在对话里给了 AppID", "--session", SID],
+                         env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30).stdout.decode()
+    ev = wait_for(lambda e: e["event"] == "entries" and any(i["t"] == "agent_todo_update" and i.get("ref") == uref for i in e["items"]), timeout=10)
+    upd = next((i for i in ev["items"] if i.get("ref") == uref), {}) if ev else {}
+    check("撤回提醒：对话里进 agent_todo_update（forUser、done、文字「给你的提醒「…」已撤回：原因」）",
+          upd.get("forUser") is True and upd.get("status") == "done"
+          and upd.get("text") == "给你的提醒「去申请 AppID」已撤回：用户已经在对话里给了 AppID", str(upd))
+    r = subprocess.run([sys.executable, WATCHER, "todo", "done", "u-000000", "不存在", "--session", SID],
+                       env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+    check("撤回找不到的编号：退出码 4", r.returncode == 4, r.stdout.decode())
+    for action in ("start", "progress"):
+        r = subprocess.run([sys.executable, WATCHER, "todo", action, uref, "x", "--session", SID],
+                           env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+        check("todo %s 对 u- 编号：报错、退出码 2（提醒只能撤回）" % action, r.returncode == 2, r.stdout.decode())
+
+    now = int(time.time() * 1000)
+    ask_a, ask_b = "u-a1b2c3", "u-d4e5f6"
+    reply = call({"cmd": "todos", "items": [], "asks": [
+        {"ref": ask_a, "text": "在微信开放平台申请小程序 AppID", "key": "local#" + SID, "title": "本会话", "machine": "", "at": now, "state": "asked"},
+        {"ref": ask_b, "text": "购买域名", "key": other, "title": "断线提醒", "machine": "Ubuntu", "at": now, "state": "added"},
+        {"ref": "u-xyz987", "text": "编号不合规"}]})
+    saved = json.load(open(os.path.join(DATA, "agent-todos.json"), encoding="utf-8"))
+    check("todos 请求带 asks：只存合规编号，state 原样留着（坏编号不收）", (reply or {}).get("count") == 0
+          and [a["ref"] for a in saved.get("asks", [])] == [ask_a, ask_b] and [a["state"] for a in saved["asks"]] == ["asked", "added"], str(saved)[:300])
+    out = subprocess.run([sys.executable, WATCHER, "todo", "list", "--session", SID],
+                         env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30).stdout.decode()
+    check("todo list：列出还挂着的提醒（你请用户处理段、等用户处理 / 已加入用户的待办、带会话名）",
+          "你请用户处理" in out and ask_a in out and "等用户处理" in out and ask_b in out and "已加入用户的待办" in out
+          and "u-xyz987" not in out, out)
+    out = subprocess.run([sys.executable, WATCHER, "send-image", png_path2, "--session", SID],
+                         env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30).stdout.decode()
+    check("发图时提醒：只列本会话请用户处理的提醒（别的会话的不列）",
+          "这个会话请用户处理的 1 条提醒还挂在他的待办里" in out and ask_a in out and ask_b not in out.split("这个会话请用户处理")[1], out)
+    out = subprocess.run([sys.executable, WATCHER, "todo", "--user", "在微信开放平台申请 AppID", "--session", SID],
+                         env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30).stdout.decode()
+    dup_ref = re.search(r"编号 (u-[0-9a-f]{6})", out)
+    check("再发一条和挂着的相近的提醒（两字片段重合够 0.3）：提示「用户那边已经挂着相近的提醒」并列出那条",
+          "用户那边已经挂着相近的提醒" in out and ask_a in out.split("用户那边已经挂着相近的提醒")[1], out)
+    out = subprocess.run([sys.executable, WATCHER, "todo", "--user", "给服务器装 Nginx", "--session", SID],
+                         env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30).stdout.decode()
+    nginx_ref = re.search(r"编号 (u-[0-9a-f]{6})", out)
+    check("不相近的提醒不提示", "相近" not in out and nginx_ref is not None, out)
+    out = subprocess.run([sys.executable, WATCHER, "todo", "list", "--session", SID],
+                         env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30).stdout.decode()
+    check("本机刚发的提醒（还没传到电脑端那份）补进 todo list", nginx_ref is not None and nginx_ref.group(1) in out, out)
+    out = subprocess.run([sys.executable, WATCHER, "todo", "done", ask_a, "已在对话里配合处理", "--session", SID],
+                         env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30).stdout.decode()
+    out = subprocess.run([sys.executable, WATCHER, "todo", "list", "--session", SID],
+                         env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30).stdout.decode()
+    check("本机刚撤回的提醒从列表去掉", ask_a not in out and ask_b in out, out)
+    for stale in [r for r in (dup_ref, nginx_ref) if r is not None]:
+        subprocess.run([sys.executable, WATCHER, "todo", "done", stale.group(1), "清理", "--session", SID],
+                       env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+    tail = subprocess.run([sys.executable, WATCHER, "todo", "收尾前还没关的", "--session", SID],
+                          env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30).stdout.decode()
+    tail_ref = re.search(r"编号 (t-[0-9a-f]{6})", tail)
+    subprocess.run([sys.executable, WATCHER, "stage", "--steps", "准备,收尾", "--session", SID],
+                   env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+    out = subprocess.run([sys.executable, WATCHER, "stage", "done", "--session", SID],
+                         env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30).stdout.decode()
+    check("stage done（整个任务做完）后也打印待办提醒：这个会话没关的待办、还挂着的提醒",
+          "任务做完了" in out and tail_ref is not None and tail_ref.group(1) in out.split("任务做完了")[-1], out)
+
+    # 重复撤回：同一条第二次撤，不再写 todo_update，也不报错（退出 0，说明已经不在用户那边了）
+    out = subprocess.run([sys.executable, WATCHER, "todo", "--user", "撤两次的提醒", "--session", SID],
+                         env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30).stdout.decode()
+    twice = re.search(r"编号 (u-[0-9a-f]{6})", out)
+    twice_ref = twice.group(1) if twice else ""
+    r1 = subprocess.run([sys.executable, WATCHER, "todo", "done", twice_ref, "第一次撤", "--session", SID],
+                        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+    r2 = subprocess.run([sys.executable, WATCHER, "todo", "done", twice_ref, "第二次撤", "--session", SID],
+                        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+    withdraws = [json.loads(line) for line in open(os.path.join(DATA, "outbox", SID + ".jsonl"), encoding="utf-8")
+                 if '"todo_update"' in line and twice_ref in line]
+    check("重复撤回：第二次退出 0、说明已经不在用户那边了、outbox 里只写一条 todo_update",
+          twice_ref and r1.returncode == 0 and r2.returncode == 0 and "已经不在用户那边了" in r2.stdout.decode()
+          and len([w for w in withdraws if w.get("forUser")]) == 1, r2.stdout.decode() + str(withdraws))
+    # 电脑端推来的 asks 已经不含它（用户处理掉了）、本机记得比推送早 2 分钟以上：撤回不写，说明已经不在用户那边了
+    old_ref = "u-0000ab"
+    with open(os.path.join(DATA, "outbox", SID + ".jsonl"), "a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"ts": int(time.time() * 1000) - 300000, "kind": "todo", "ref": old_ref, "text": "早就处理掉的",
+                                 "detail": "", "forUser": True}, ensure_ascii=False) + "\n")
+    call({"cmd": "todos", "items": [], "asks": []})
+    r = subprocess.run([sys.executable, WATCHER, "todo", "done", old_ref, "晚了", "--session", SID],
+                       env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+    written = [line for line in open(os.path.join(DATA, "outbox", SID + ".jsonl"), encoding="utf-8") if '"todo_update"' in line and old_ref in line]
+    check("推来的 asks 不含、本机记得又早于推送 2 分钟的提醒：撤回不写 todo_update、退出 0、说明已经不在用户那边了",
+          r.returncode == 0 and "已经不在用户那边了" in r.stdout.decode() and written == [], r.stdout.decode() + str(written))
+
+    print("== 用户那边的提醒（进程内直接算：电脑端那份的时间边界、老电脑端没推 asks）")
+    saved_outbox, saved_host = W.OUTBOX_DIR, W.HOST_TODOS_FILE
+    ob = os.path.join(root, "outbox-ledger")
+    os.makedirs(ob)
+    W.OUTBOX_DIR = ob
+    W.HOST_TODOS_FILE = os.path.join(root, "host-ledger.json")
+    pushed = int(time.time() * 1000)
+    with open(os.path.join(ob, "sess-a.jsonl"), "w", encoding="utf-8") as handle:
+        for entry in [
+            {"ts": pushed - 300000, "kind": "todo", "ref": "u-000001", "text": "太早记的", "forUser": True},
+            {"ts": pushed - 60000, "kind": "todo", "ref": "u-000002", "text": "推来前一分钟记的", "forUser": True},
+            {"ts": pushed + 1000, "kind": "todo", "ref": "u-000003", "text": "推来后刚发的", "forUser": True},
+            {"ts": pushed + 2000, "kind": "todo", "ref": "u-000004", "text": "刚撤回的", "forUser": True},
+            {"ts": pushed + 3000, "kind": "todo_update", "ref": "u-000004", "status": "done", "progress": "做了", "title": "刚撤回的", "forUser": True}]:
+            handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    W._write_json(W.HOST_TODOS_FILE, {"at": pushed, "items": [], "asks": [
+        {"ref": "u-000004", "text": "刚撤回的", "key": "local#sess-a", "at": pushed - 1000, "state": "asked"},
+        {"ref": "u-000006", "text": "电脑端那份", "key": "ssh:x#sess-b", "at": pushed - 5000, "state": "added"}]})
+    check("提醒列表：电脑端那份 + 本机刚发的（推来前 2 分钟内也算）补进来；更早的不补；本机刚撤回的去掉",
+          sorted(W._ask_ledger()) == ["u-000002", "u-000003", "u-000006"], str(sorted(W._ask_ledger())))
+    W._write_json(W.HOST_TODOS_FILE, {"at": pushed, "items": []})
+    check("老电脑端（没推 asks）：不列提醒，但 todo done u- 照样能撤（从 outbox 找标题）",
+          W._ask_ledger() == {} and W._ask_title("u-000003") == ("推来后刚发的", True) and W._ask_title("u-999999") == (None, False))
+    W.OUTBOX_DIR, W.HOST_TODOS_FILE = saved_outbox, saved_host
 
     print("== 任务阶段（stage：列表里的「2/4 开发中」）")
     check("工具：读代码 → 调研，改项目里的文件 → 开发，往临时目录写草稿不算", W.stage_tool_kind("Read", {"file_path": "/x/a.py"})[0] == "research"
@@ -1155,6 +1272,50 @@ try:
           and "_nudge" not in (snaps[0].get("stage") or {}), str(snaps[0].get("stage")))
     check("别家 agent 没规划、没报过：不按动作推断阶段（不硬挂「2/4 开发中」）", snaps[0].get("stage") is None, str(snaps[0].get("stage")))
     tracker.nudge_dir = None
+    print("== 待办提醒（StageTracker：用户说话后，提醒 agent 核对用户那边的提醒、名下陈旧的待办）")
+    saved_host = W.HOST_TODOS_FILE
+    now_ms = int(time.time() * 1000)
+    W.HOST_TODOS_FILE = os.path.join(root, "todo-nudge-host.json")
+    W._write_json(W.HOST_TODOS_FILE, {"at": now_ms, "items": [
+        {"ref": "t-777777", "text": "旧待办", "status": "doing", "key": "local#st-own", "at": now_ms - 2 * 86400000}],
+        "asks": [
+            {"ref": "u-111111", "text": "在微信开放平台申请 AppID", "key": "local#st-ask", "at": now_ms - 600000, "state": "asked"},
+            {"ref": "u-222222", "text": "买域名", "key": "local#st-peer", "at": now_ms - 600000, "state": "asked"},
+            {"ref": "u-333333", "text": "用户发言之后才发的", "key": "local#st-late", "at": now_ms - 1000, "state": "asked"},
+            {"ref": "u-444444", "text": "别的会话的", "key": "local#st-other", "at": now_ms - 600000, "state": "asked"}]})
+    tracker.nudge_dir = os.path.join(root, "todo-nudge")
+    os.makedirs(tracker.nudge_dir, exist_ok=True)
+
+    def todo_snap(sid, **extra):
+        return dict({"sessionId": sid, "activity": "busy", "cwd": CWD, "agent": "claude-code"}, **extra)
+
+    def todo_note(sid):
+        return W._read_json(os.path.join(tracker.nudge_dir, sid + ".json"), {})
+
+    tracker.feed("st-ask", [{"t": "user", "ts": now_ms - 5000, "text": "好了"}])
+    tracker.annotate([todo_snap("st-ask")])
+    note = todo_note("st-ask")
+    check("用户说话后、会话忙：这个会话之前请用户处理、还挂着的提醒 → 留提醒（id 以 ask: 开头，文字带「（Kiteline 待办）」和编号，只列用户发言前发出的、别的会话的不列）",
+          note.get("id", "").startswith("ask:") and note.get("text", "").startswith("（Kiteline 待办）") and "u-111111" in note.get("text", "")
+          and "u-333333" not in note.get("text", "") and "u-444444" not in note.get("text", ""), str(note))
+    os.remove(os.path.join(tracker.nudge_dir, "st-ask.json"))
+    tracker.annotate([todo_snap("st-ask")])
+    check("同一组提醒只写一次", not os.path.exists(os.path.join(tracker.nudge_dir, "st-ask.json")))
+    tracker.feed("st-peer", [{"t": "user", "ts": now_ms - 5000, "text": "好"}])
+    tracker.annotate([todo_snap("st-peer", turnFrom="peer")])
+    check("别的会话来信那一轮（turnFrom=peer）不写提醒", not os.path.exists(os.path.join(tracker.nudge_dir, "st-peer.json")))
+    tracker.annotate([todo_snap("st-peer")])
+    check("同一个会话，轮到用户说的那一轮才写", todo_note("st-peer").get("text", "").find("u-222222") > 0, str(todo_note("st-peer")))
+    tracker.feed("st-own", [{"t": "user", "ts": now_ms - 5000, "text": "继续"}])
+    tracker.annotate([todo_snap("st-own")])
+    note = todo_note("st-own")
+    check("名下一天以上没更新的待办、用户又说话了 → 提醒核对（id 以 own: 开头，列出 t-777777，不列别人的提醒）",
+          note.get("id", "").startswith("own:") and "t-777777" in note.get("text", "") and "u-111111" not in note.get("text", ""), str(note))
+    tracker.feed("st-late", [{"t": "user", "ts": now_ms - 5000, "text": "嗯"}])
+    tracker.annotate([todo_snap("st-late")])
+    check("用户发言之后才发出的提醒不算，不写", not os.path.exists(os.path.join(tracker.nudge_dir, "st-late.json")))
+    tracker.nudge_dir = None
+    W.HOST_TODOS_FILE = saved_host
     said = [W.stage_text_kind(t)[0] for t in ("后端改完，接下来在宿主机开发库上实际跑一遍这个函数。", "现在改前端。", "先看一下现在的代码是怎么取数据的。", "类型检查通过。提交并发版。")]
     check("说明文字小模型：接下来实际跑一遍 → 测试、改前端 → 开发、先看代码 → 调研、提交发版 → 发布", said == ["test", "dev", "research", "report"], str(said))
     mod_root = os.path.join(root, "claude-mod")

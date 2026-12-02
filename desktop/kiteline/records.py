@@ -20,6 +20,10 @@ def short_id():
     return uuid.uuid4().hex[:8]
 
 
+# 提醒用户的事的编号（watcher todo --user 给的，agent 用 todo done u-xxxxxx 撤回）；agent 自己的待办是 t-xxxxxx
+ASK_REF_RE = re.compile(r"^u-[0-9a-f]{6}$")
+
+
 # MARK: - 待办
 
 class Todos:
@@ -39,8 +43,10 @@ class Todos:
         old = data.get("suggestions") or []
         kept = [s for s in old if s.get("at", 0) >= self.GUESSED_BEFORE]
         self._store = {"items": data.get("items", []), "suggestions": kept, "handled": data.get("handled", [])}
-        # 10-27 中午之前记的 agent 待办没有编号，agent 没法关（todo done 要编号）：补上
-        if self._number_agent_tasks() or len(kept) != len(old):
+        # 10-27 中午之前记的 agent 待办没有编号，agent 没法关（todo done 要编号）：补上；
+        # 提醒用户的（提示、加进待办还没做的）也补 u- 编号，agent 用它撤回（12-02 起）
+        numbered = self._number_agent_tasks()
+        if self._number_asks() or numbered or len(kept) != len(old):
             self._write()
         # agent 的待办推给在线的 watcher（app 设置；同 Mac 版 Todos.pushToAgents）；上次推出去的内容，没变不重发
         self.push_agents = None
@@ -71,6 +77,90 @@ class Todos:
                 changed = True
             return changed
 
+    @staticmethod
+    def _open_ask(item):
+        """agent 提醒用户、用户加进了自己待办、还没做完的那条（同 Mac 版 Todos.Item.openAsk）"""
+        return bool(item.get("agent")) and bool(item.get("forUser")) and not item.get("done")
+
+    def _new_ask_ref(self):
+        used = {s.get("ref") for s in self._store["suggestions"]} | {i.get("ref") for i in self._store["items"]}
+        while True:
+            ref = "u-" + uuid.uuid4().hex[:6]
+            if ref not in used:
+                return ref
+
+    def _number_asks(self):
+        """提醒用户的事都要有编号（u-xxxxxx，agent 凭它撤回）：老的提示、加进待办还没做的补上。返回 True = 补过（同 Mac 版 numberAsks）"""
+        with self._lock:
+            changed = False
+            for row in self._store["suggestions"] + [i for i in self._store["items"] if self._open_ask(i)]:
+                if not ASK_REF_RE.match(str(row.get("ref") or "")):
+                    row["ref"] = self._new_ask_ref()
+                    changed = True
+            return changed
+
+    def ask_snapshot(self):
+        """推给 watcher 的「还挂着的提醒」（同 Mac 版 Todos.askSnapshot）：agent 在 todo list、发图时看到自己请用户处理、
+        用户还没处理的事，用户已经处理好（在对话里配合过）就 todo done u-xxxxxx 撤掉。state：asked 还在提示 / added 用户加进了待办"""
+        cutoff = now_ms() - self.SUGGESTION_TTL
+        rows = []
+        with self._lock:
+            for s in self._store["suggestions"]:
+                if s.get("at", 0) < cutoff or not s.get("ref"):
+                    continue
+                row = {"ref": s["ref"], "text": (s.get("asks") or [""])[0], "key": s["key"], "title": s.get("title") or "",
+                       "at": s.get("at") or 0, "state": "asked"}
+                if s.get("machine"):
+                    row["machine"] = s["machine"]
+                rows.append(row)
+            for item in self._store["items"]:
+                if not self._open_ask(item) or not item.get("ref"):
+                    continue
+                source = item.get("source") or {}
+                row = {"ref": item["ref"], "text": item.get("text") or "", "key": source.get("key") or "",
+                       "title": source.get("title") or "", "at": item.get("createdAt") or 0, "state": "added"}
+                if source.get("machine"):
+                    row["machine"] = source["machine"]
+                rows.append(row)
+        return rows
+
+    def resolve_ask(self, ref, note, key):
+        """agent 撤回给用户的提醒（todo done u-xxxxxx "原因"：用户已经在对话里配合处理好、或者不需要了）。同 Mac 版 Todos.resolveAsk：
+        还在提示的 → 移掉提示、记处理过，记一条已完成的（带原因、撤回它的会话），用户在「已完成」里看得到；
+        已加进待办还没做的 → 标为已完成、带原因；用户已经处理过 / 忽略过 / 做完的 → 不动。返回那条的标题（没动 None）"""
+        handler = self._source({"key": key, "itemId": "-"}) or {"key": key, "title": "会话"}
+        handler = {k: v for k, v in handler.items() if k in ("key", "title", "machine", "cwd", "agent")}
+        note = str(note or "")[:1000]
+        stamp = now_ms()
+        title = None
+        with self._lock:
+            pending = next((s for s in self._store["suggestions"] if s.get("ref") == ref), None)
+            if pending:
+                self._store["suggestions"] = [s for s in self._store["suggestions"] if s is not pending]
+                self._remember(self.mark(pending["key"], pending["itemId"]))
+                title = (pending.get("asks") or [""])[0]
+                source = {"key": pending["key"], "itemId": pending["itemId"], "title": pending.get("title") or "会话"}
+                for field in ("machine", "ts"):
+                    if pending.get(field):
+                        source[field] = pending[field]
+                item = {"id": short_id(), "text": title, "done": True, "createdAt": pending.get("at") or stamp, "doneAt": stamp,
+                        "source": source, "forUser": True, "agent": True, "ref": ref, "handler": handler, "updatedAt": stamp}
+                if pending.get("detail"):
+                    item["detail"] = pending["detail"]
+                if note:
+                    item["progress"] = note
+                self._store["items"].append(item)
+            else:
+                item = next((i for i in reversed(self._store["items"]) if i.get("ref") == ref and self._open_ask(i)), None)
+                if item:
+                    title = item.get("text") or ""
+                    item.update(done=True, doneAt=stamp, handler=handler, updatedAt=stamp)
+                    if note:
+                        item["progress"] = note
+        if title is not None:
+            self._changed()
+        return title
+
     def agent_snapshot(self):
         """推给 watcher 的 agent 待办（todos 请求，同 Mac 版 Todos.agentSnapshot）：agent 用 todo list / done 看得到、接手、
         关掉别的会话或别的电脑上记的。没做完的全带上，做完的只带最近一周的；holder = 在处理的会话，没人接手就是记下它的会话"""
@@ -100,12 +190,13 @@ class Todos:
         if not self.push_agents:
             return
         items = self.agent_snapshot()
+        asks = self.ask_snapshot()
         if only is None:
-            text = json.dumps(items, ensure_ascii=False, sort_keys=True)
+            text = json.dumps([items, asks], ensure_ascii=False, sort_keys=True)
             if text == self._pushed_agents:
                 return
             self._pushed_agents = text
-        self.push_agents(items, only)
+        self.push_agents(items, only, asks)
 
     def payload(self):
         with self._lock:
@@ -131,12 +222,15 @@ class Todos:
         self._add([str(text)[:2000]], source, [], detail=str(detail or "")[:4000], agent=True, ref=ref or None)
         return True
 
-    def suggest_for_user(self, key, item_id, title, machine, ts, text, detail):
+    def suggest_for_user(self, key, item_id, title, machine, ts, text, detail, ref=""):
         """只有用户能做的事（带 forUser 的 agent_todo）：先记成提示，各端问一句「现在处理 / 加入待办」（同 Mac 版 Todos.suggestForUser）。
-        返回 True = 新的（要推送）"""
+        ref = watcher 给的编号 u-xxxxxx（agent 凭它撤回）；没有（老 watcher）或撞了就自己生成。返回 True = 新的（要推送）"""
         if self._known(self.mark(key, item_id)):
             return False
-        fresh = {"key": key, "itemId": item_id, "title": str(title or "会话")[:200], "asks": [str(text)[:2000]], "at": now_ms()}
+        with self._lock:
+            used = {s.get("ref") for s in self._store["suggestions"]} | {i.get("ref") for i in self._store["items"]}
+            ref = ref if ASK_REF_RE.match(str(ref or "")) and ref not in used else self._new_ask_ref()
+        fresh = {"key": key, "itemId": item_id, "title": str(title or "会话")[:200], "asks": [str(text)[:2000]], "at": now_ms(), "ref": ref}
         if machine:
             fresh["machine"] = machine
         if ts:
@@ -193,8 +287,9 @@ class Todos:
             detail = str(body.get("detail") or (pending or {}).get("detail") or "").strip()
             for_user = body.get("forUser") if body.get("forUser") is not None else pending is not None
             agent = body.get("agent") if body.get("agent") is not None else pending is not None
+            # 提示的编号（u-xxxxxx）跟着带上：加进待办以后 agent 照样能撤回
             self._add([t[:2000] for t in texts], self._source(body), images, detail=detail[:4000],
-                      for_user=bool(for_user), agent=bool(agent))
+                      for_user=bool(for_user), agent=bool(agent), ref=(pending or {}).get("ref"))
             return 200, self.payload()
         if method == "POST" and path == "/api/todos/update":
             item_id = body.get("id")
@@ -329,10 +424,12 @@ class Todos:
                     item["forUser"] = True
                 if agent:
                     item["agent"] = True
-                # agent 自己的待办：编号（它用编号更新进度），状态从「待处理」开始（同 Mac 版）
+                # agent 自己的待办：编号（它用编号更新进度），状态从「待处理」开始（同 Mac 版）；
+                # 提醒用户的那条只带编号（u-xxxxxx，agent 撤回用），没有状态
                 if index == 0 and ref:
                     item["ref"] = ref
-                    item["status"] = "pending"
+                    if not for_user:
+                        item["status"] = "pending"
                 self._store["items"].append(item)
             overflow = len(self._store["items"]) - self.ITEM_LIMIT
             if overflow > 0:
@@ -349,6 +446,7 @@ class Todos:
                                               if not (s["key"] == source["key"] and s["itemId"] == source["itemId"])]
                 self._remember(self.mark(source["key"], source["itemId"]))
         self._number_agent_tasks()
+        self._number_asks()
         self._changed()
 
     def _update(self, item_id, done, text, images):

@@ -127,6 +127,7 @@
 "%@ 已停止" = "%@ stopped";
 "%@ 已关闭，恢复时补上" = "%@ closed; will catch up when resumed";
 "%@ 已拟定计划，等待你批准" = "%@ has drafted a plan and is awaiting your approval.";
+"%@ 已确认处理好：%@" = "%@ confirmed this is handled: %@";
 "%@ 已等待 %@ 分钟" = "%@ has been waiting %@ min";
 "%@ 已连通（%@ 毫秒）" = "%@ reachable (%@ ms)";
 "%@ 年 %@ 月 %@ 日" = "%@-%@-%@";

@@ -1,5 +1,11 @@
 # Kiteline Release Notes
 
+## 3.49.64（2026-12-02）
+
+### Improvements
+
+- **Handled to-do reminders now clear themselves** (Mac, iPhone, iPad, Mini Program): when an Agent has asked you to do something and you already took care of it in the conversation, or it is no longer needed, the Agent withdraws the reminder. It moves to Completed, noting which session confirmed it and why. After you reply in a session and when a task is finished, the Agent also reviews its own open to-dos, so the list no longer keeps growing.
+
 ## 3.49.63（2026-12-02）
 ### New Features
 

@@ -2367,6 +2367,21 @@ mcmd = muse.parse_approval("Would you like to run the following command?\n  $ ec
 check("Muse Code：命令确认（Allow this stage once / Abort）→ Bash，允许为主按钮、中止为拒绝样式",
       mcmd["tool"] == "Bash" and [(c["key"], c["label"], c["style"]) for c in muse.approval_cards(mcmd)]
       == [("1", "允许这一步", "primary"), ("2", "拒绝，停下整条命令", "destructive")], mcmd)
+# 下面两个屏幕是 12-02 实测 1.4.25 时照抄的（Windows 控制台当前项是 >）
+mfile = muse.parse_approval("Would you like to allow this file access?\n  write path: \\\\?\\C:\\klterm\\museproj\\.agents\\memory\\kl-w1.md\n"
+                            "> 1. Yes, proceed (y)\n  2. No, and tell Muse Code what to do differently (esc)\nChange approval defaults in /permissions")
+check("Muse Code：文件确认（写 .agents/memory 这类受保护路径）→ Write，允许 / 拒绝两项",
+      mfile["tool"] == "Write" and mfile["current"] == "1" and [(c["key"], c["style"]) for c in muse.approval_cards(mfile)]
+      == [("1", "primary"), ("2", "destructive")], mfile)
+mtool = muse.parse_approval("Would you like to allow this tool action?\n  kl_echo(kl-tool) · kl\n⟩ 1. Yes, proceed (y)\n"
+                            "  2. Yes, don't ask again this session (p)  tool `mcp__kl__kl_echo`\n"
+                            "  3. Always allow this MCP tool  tool `mcp__kl__kl_echo`\n  4. No, and tell Muse Code what to do differently (esc)")
+mtc = muse.approval_cards(mtool)
+check("Muse Code：MCP 工具确认 → Tool，四项（本会话不再询问 / 一直允许这个 MCP 工具带工具名）",
+      mtool["tool"] == "Tool" and [c["key"] for c in mtc] == ["1", "2", "3", "4"]
+      and mtc[2]["label"] == "一直允许这个 MCP 工具：tool `mcp__kl__kl_echo`" and mtc[3]["style"] == "destructive", mtc)
+mmem = muse.parse_approval("Would you like to allow this memory write?\n⟩ 1. Yes, proceed (y)\n  2. No, and tell Muse Code what to do differently (esc)")
+check("Muse Code：写记忆确认 → Memory（实测没能触发，按同一套界面认）", mmem["tool"] == "Memory" and len(muse.approval_cards(mmem)) == 2, mmem)
 check("Muse Code：老版本的确认框（Allow once / Reject，没有标题）认得出、没有选项（只读，请在电脑上确认）；没确认框时为 None",
       muse.parse_approval("Allow once   Reject")["options"] == [] and muse.approval_cards(muse.parse_approval("Allow once   Reject")) is None
       and muse.parse_approval("❯ 你好\n◆ 收到") is None)

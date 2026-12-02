@@ -38,7 +38,7 @@ from .store import HOSTED_ISSUES, Store, display_title, hosted_issue
 from . import watcher as watcher_module
 from .watcher import LocalSource, SSHSource
 
-VERSION = "1.0.66"
+VERSION = "1.0.67"
 
 
 class App:
@@ -449,7 +449,7 @@ class App:
             # 会话群的名单也给一份（group say / info 核对成员）
             self.groups.push_to_agents(only=source)
 
-    def _push_agent_todos(self, items, only=None):
+    def _push_agent_todos(self, items, only=None, asks=None):
         """agent 的待办推给 watcher（同 Mac 版 Todos.pushToAgents）：agent 用 todo list / done 看得到、关得掉别的会话或别的电脑上记的。
         隔离的测试实例连着的 watcher 用的是真的数据目录，别拿测试数据盖掉（watcher 也隔离了数据目录的才推）。请求要等回复，放后台线程发"""
         if (os.environ.get("KITELINE_CONFIG_DIR") or os.environ.get("KITELINE_DRY_RUN") == "1") and not os.environ.get("CCPULSE_DATA_DIR"):
@@ -459,7 +459,8 @@ class App:
         def run():
             for source in targets:
                 try:
-                    source.request({"cmd": "todos", "items": items}, timeout=20)
+                    # asks：还挂着的给用户的提醒（u- 编号），agent 核对、撤回用；老 watcher 不认这个字段，忽略
+                    source.request({"cmd": "todos", "items": items, "asks": asks or []}, timeout=20)
                 except Exception:  # noqa  老版本 watcher 不认这个请求，不用管
                     pass
 
@@ -608,10 +609,14 @@ class App:
                 ts = aggregate.number(item.get("ts")) or None
                 if item.get("forUser"):
                     if self.todos.suggest_for_user(key, item["id"], title, record.source_name if record else None, ts,
-                                                   item["text"], item.get("detail") or ""):
+                                                   item["text"], item.get("detail") or "", item.get("ref") or ""):
                         self.server.notify("todo", title, "需要你处理：%s" % item["text"], key)
                 else:
                     self.todos.add_agent_task(key, item["id"], item["text"], item.get("detail") or "", item.get("ref") or "", ts)
+            elif kind == "agent_todo_update" and str(item.get("ref") or "").startswith("u-"):
+                # agent 撤回给用户的提醒（todo done u-xxxxxx "原因"）：用户已经处理好、或者不需要了。静默，不推送
+                if item.get("status") == "done":
+                    self.todos.resolve_ask(item["ref"], item.get("progress") or "", key)
             elif kind == "agent_todo_update" and item.get("ref"):
                 self.todos.update_agent_task(item["ref"], item.get("status") or "doing", item.get("progress") or "", key)
             elif kind == "agent_key":

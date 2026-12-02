@@ -116,8 +116,13 @@ static class SelfTest
                     }
                     break;
                 case "theme": Look.SetTheme(LookTheme.Named(arg)); break;
-                // 改一项界面偏好（只在这次自测的内存里）：pref:todosGrouping=project，等号后面空着 = 删掉
-                case "pref": var pref = arg.Split('=', 2); Prefs.Set(pref[0], pref.Length > 1 && pref[1].Length > 0 ? pref[1] : null); break;
+                // 改一项界面偏好（只在这次自测的内存里）：pref:todosGrouping=project，等号后面空着 = 删掉；
+                // true / false 存成布尔（Prefs.Bool 只认布尔，如 pref:todosShowDone=true 展开「已完成」）
+                case "pref":
+                    var pref = arg.Split('=', 2);
+                    var prefValue = pref.Length > 1 && pref[1].Length > 0 ? pref[1] : null;
+                    Prefs.Set(pref[0], prefValue switch { "true" => true, "false" => false, _ => (object?)prefValue });
+                    break;
                 // 检查更新的几种状态：update:available / downloading / ready …（假数据）。available 带 prompt：后台说该弹了，会自动弹出更新弹窗；
                 // 同时带一台旧版本的手机（phones），关掉更新弹窗后下一轮会弹「手机端有新版本」
                 // update:ready+auto：自动更新装好了、在等空闲（不该自己弹出更新弹窗）

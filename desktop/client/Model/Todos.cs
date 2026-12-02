@@ -22,6 +22,10 @@ public sealed record TodoItem(string Id, string Text, bool Done, double CreatedA
     public bool SuggestsSession => AgentTask && !Done;
     /// 新会话的任务内容：标题 + 说明
     public string Task => string.IsNullOrEmpty(Detail) ? Text : Text + "\n\n" + Detail;
+    /// 提醒你做的事，agent 确认已经处理好、撤回了（电脑端记成已完成，Progress 是原因，Handler 是撤回它的会话）：
+    /// 「已完成」里、对话里的提醒卡片上标一行「某会话已确认处理好：原因」（同 iOS 版 resolvedNote）。你自己勾掉的没有 Progress，不标
+    public string? ResolvedNote => Done && ForUser && !string.IsNullOrEmpty(Progress)
+        ? L("%@ 已确认处理好：%@", Handler?.Title is { Length: > 0 } h ? h : Source?.Title is { Length: > 0 } t ? t : L("会话"), Progress) : null;
 
     public const string MediaPath = "/api/todos/media";
     public static Dictionary<string, string> MediaQuery(string reference) => new() { ["key"] = "todos", ["ref"] = reference };
@@ -43,14 +47,16 @@ public sealed record TodoItem(string Id, string Text, bool Done, double CreatedA
 }
 
 /// agent 提醒你做的事（只有你能做的，如注册账号、申请密钥），还没决定「现在处理」还是「加入待办」
-public sealed record TodoSuggestion(string Key, string ItemId, string Title, string? Machine, double? Ts, IReadOnlyList<string> Asks, double At, string? Detail = null)
+/// Ref：提醒的编号（u-xxxxxx），agent 确认处理好了用 todo done 撤回时按它找；老电脑端没有
+public sealed record TodoSuggestion(string Key, string ItemId, string Title, string? Machine, double? Ts, IReadOnlyList<string> Asks, double At, string? Detail = null,
+                                    string? Ref = null)
 {
     public string Id => $"{Key}|{ItemId}";
 
     public static TodoSuggestion? Parse(JsonNode? n) =>
         n.Str("key") is string key && n.Str("itemId") is string itemId
             ? new TodoSuggestion(key, itemId, n.Str("title") ?? "", (n.Str("machine") is string m2 ? Lang.Machine(m2) : null), n.Num("ts"), n.Strings("asks").ToList(), n.Num("at") ?? 0,
-                                 n.Str("detail"))
+                                 n.Str("detail"), n.Str("ref"))
             : null;
 }
 

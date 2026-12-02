@@ -55,6 +55,13 @@ struct TodoItem: Decodable, Identifiable, Hashable {
     var suggestsSession: Bool { agentTask && !done }
     /// 新会话的任务内容：标题 + 说明
     var task: String { [text, detail ?? ""].filter { !$0.isEmpty }.joined(separator: "\n\n") }
+    /// 提醒你做的事，agent 确认已经处理好、撤回了（电脑端记成已完成，progress 是原因，handler 是撤回它的会话）：
+    /// 「已完成」里、对话里的提醒卡片上标一行「某会话已确认处理好：原因」。你自己勾掉的没有 progress，不标
+    var resolvedNote: String? {
+        guard done, forUser, let progress, !progress.isEmpty else { return nil }
+        let who = handler?.title ?? source?.title ?? L("会话")
+        return L("%@ 已确认处理好：%@", who, progress)
+    }
 
     /// 截图的地址（RemoteImage、看大图用；key 只是让手机上的缓存归到一类）
     static let mediaPath = "/api/todos/media"
@@ -112,6 +119,8 @@ struct TodoSuggestion: Decodable, Identifiable, Hashable {
     var at: Double
     /// agent 提醒时写的说明
     var detail: String?
+    /// 提醒的编号（u-xxxxxx）：agent 确认处理好了用 todo done 撤回时按它找；老电脑端没有
+    var ref: String?
 
     var id: String { "\(key)|\(itemId)" }
 }

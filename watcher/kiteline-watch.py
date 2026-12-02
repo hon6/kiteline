@@ -127,8 +127,8 @@ from urllib.parse import quote as url_quote
 from urllib.request import pathname2url
 
 PROTOCOL = 2
-WATCHER_VERSION = "2.38.19"
-FEATURES = ["rpc", "entries", "history", "media", "put_file", "tmux", "outbox", "git", "tests", "usage", "digest", "projects", "history_any", "search", "usage_report", "files", "worktree", "project_overview", "agents", "sys", "peers", "plugins", "skills", "machine_info", "todos", "get_file", "fs", "repo", "limits", "term", "stage", "groups", "goal", "dirs", "brag", "bridge_bid", "term_run", "live", "bridge_wait", "landed"]
+WATCHER_VERSION = "2.38.20"
+FEATURES = ["rpc", "entries", "history", "media", "put_file", "tmux", "outbox", "git", "tests", "usage", "digest", "projects", "history_any", "search", "usage_report", "files", "worktree", "project_overview", "agents", "sys", "peers", "plugins", "skills", "machine_info", "todos", "todo_asks", "get_file", "fs", "repo", "limits", "term", "stage", "groups", "goal", "dirs", "brag", "bridge_bid", "term_run", "live", "bridge_wait", "landed"]
 TICK_SECONDS = 1.0
 HEARTBEAT_SECONDS = 10.0
 MESSAGE_MAX_CHARS = 600
@@ -2561,9 +2561,14 @@ def outbox_item(offset, entry):
         status = entry.get("status") or "doing"
         label = {"done": "已完成", "doing": "进行中"}.get(status, status)
         progress = entry.get("progress") or ""
-        return {"id": "o%d" % offset, "ts": entry.get("ts"), "t": "agent_todo_update", "ref": entry.get("ref") or "",
+        item = {"id": "o%d" % offset, "ts": entry.get("ts"), "t": "agent_todo_update", "ref": entry.get("ref") or "",
                 "status": status, "progress": progress, "title": entry.get("title") or "",
                 "text": "待办「%s」%s%s" % (entry.get("title") or entry.get("ref") or "", label, "：" + progress if progress else "")}
+        if entry.get("forUser"):
+            # agent 撤回给用户的提醒（todo done u-xxxxxx）：用户已经在对话里配合处理了、或者不需要了。电脑端按编号撤掉那条提示 / 标完成
+            item["forUser"] = True
+            item["text"] = "给你的提醒「%s」已撤回%s" % (entry.get("title") or entry.get("ref") or "", "：" + progress if progress else "")
+        return item
     if kind == "key":
         # 关键信息（keyinfo 子命令）：text 是拼好的纯文字，收藏、搜索、不认识这种条目的老客户端都用它
         fields = [f for f in entry.get("fields") or [] if isinstance(f, dict)]
@@ -4200,7 +4205,7 @@ name: tars-todos
 description: 待办分两种：你自己以后要接着做的事（这次做不完、要等条件满足、做到一半）用 todo 记下并随做随更新进度，用户能看到是哪个会话在处理、到哪一步了，做完或不用做了马上 todo done 关掉（不关的话用户那边越堆越多）；只有用户能做的事（注册账号、申请 AppID / Key、付款、在后台操作、提供密码）用 todo --user 提醒他，他可以现在处理或加入自己的待办。给出账号密码、密钥、服务器地址这类以后还要用的关键信息时，用 keyinfo 单独发给用户方便收藏。不要只在回复里写「以后记得……」。
 ---
 
-<!-- tars-todos v4 -->
+<!-- tars-todos v5 -->
 
 # 待办和关键信息：交给用户的 Kiteline
 
@@ -4231,10 +4236,15 @@ description: 待办分两种：你自己以后要接着做的事（这次做不�
 
 ```bash
 {{cmd}} todo --user "在微信开放平台申请小程序 AppID" --detail "网址、步骤；拿到后把 AppID 发给我"
+# → 打印提醒的编号，如 u-7c21e0，记住它
+{{cmd}} todo done u-7c21e0 "用户已在对话里给了 AppID"   # 事情解决了、不需要了：撤掉这条提醒
 ```
 
 - 用户会收到提醒，可以选「现在处理」或「加入待办」稍后处理；处理好后他会回到这个会话告诉你。
 - 在那之前别卡住：能先做的先做，用占位值的地方写清楚。
+- **提醒也要收尾**：用户常常没去点待办，而是直接在对话里配合处理了（给了你要的账号、说了一句「好了」、你自己确认已经搞定），
+  或者后来发现不需要他做了——这时马上 `todo done u-xxxxxx "原因"` 撤掉，不然那条提醒一直挂在他的待办里。
+  他回话之后、汇报「做完了」之前，都把自己发出去还挂着的提醒对一遍（`todo list` 末尾会列出来）；还没处理的别撤。
 
 ## 关键信息（keyinfo）
 
@@ -4438,7 +4448,7 @@ _SKILL_SCREEN = {
 }
 
 SKILLS_BUILTIN = {
-    "version": "1.0.6",   # 整份数据的版本（同插件版本号）：下发的技能包版本更高才换
+    "version": "1.0.7",   # 整份数据的版本（同插件版本号）：下发的技能包版本更高才换
     # 各家 agent 读技能的目录（当前用户的）；when：这个目录在，说明这台电脑装了这家；unless：这个在就不用另装（别家已经读到）
     "targets": [
         {"agent": "claude-code", "dir": "~/.claude/skills", "when": "~/.claude"},          # OpenCode 也读这里
@@ -6218,15 +6228,21 @@ def append_outbox(session_id, entry):
 
 _TODO_STATUS = {"pending": "待处理", "doing": "进行中", "done": "已完成"}
 _TODO_REF_RE = re.compile(r"^t-[0-9a-f]{6}$")
+# 给用户的提醒（todo --user）的编号：agent 凭它撤回（用户已经在对话里配合处理了、或者不需要了。12-02：提醒挂着没人撤，越堆越多）
+_ASK_REF_RE = re.compile(r"^u-[0-9a-f]{6}$")
 # 电脑端推来的「agent 的待办」：各台电脑、各会话记的合在一起，用户在手机上勾掉、删掉的也算数（见 Watcher.handle 的 todos 请求）
 HOST_TODOS_FILE = os.path.join(DATA_DIR, "agent-todos.json")
 
 
-def save_host_todos(items):
+def save_host_todos(items, asks=None):
     """电脑端推来的 agent 待办存一份：todo 子命令在 agent 的 Bash 里跑，从这里看到别的会话、别的电脑上记的（列出、接手、关掉）。
-    一行 = {ref, text, status, progress, detail?, key（在处理 / 记下它的会话）, title, machine, at}"""
+    一行 = {ref, text, status, progress, detail?, key（在处理 / 记下它的会话）, title, machine, at}。
+    asks：还挂在用户那边的提醒 [{ref u-xxxxxx, text, key, title, machine, at, state asked|added}]；老电脑端不发（None），这时不提醒撤回"""
     rows = [item for item in items or [] if isinstance(item, dict) and _TODO_REF_RE.match(str(item.get("ref") or ""))]
-    text = json.dumps({"at": _now_ms(), "items": rows}, ensure_ascii=False)
+    data = {"at": _now_ms(), "items": rows}
+    if isinstance(asks, list):
+        data["asks"] = [a for a in asks if isinstance(a, dict) and _ASK_REF_RE.match(str(a.get("ref") or ""))]
+    text = json.dumps(data, ensure_ascii=False)
     os.makedirs(DATA_DIR, exist_ok=True)
     with open(HOST_TODOS_FILE + ".tmp", "w", encoding="utf-8") as handle:
         handle.write(text)
@@ -6289,6 +6305,96 @@ def _todo_ledger():
             ledger[ref] = dict(known, status=row.get("status") or known["status"], progress=row.get("progress") or known["progress"],
                                session=row.get("session") or known["session"], ts=row["ts"])
     return ledger
+
+
+def _host_asks(data=None):
+    """电脑端推来的「还挂在用户那边的提醒」→ ({编号: 行}, 推来的时间)；电脑端是老版本、没发过 → (None, 0)"""
+    if data is None:
+        data = _read_json(HOST_TODOS_FILE, {})
+    if not isinstance(data, dict) or not isinstance(data.get("asks"), list):
+        return None, 0
+    rows = {}
+    for item in data["asks"]:
+        if not isinstance(item, dict) or not _ASK_REF_RE.match(str(item.get("ref") or "")):
+            continue
+        key = str(item.get("key") or "")
+        rows[item["ref"]] = {"text": item.get("text") or "", "session": key.split("#", 1)[-1], "title": item.get("title") or "",
+                             "machine": item.get("machine") or "", "ts": item.get("at") or 0, "state": item.get("state") or "asked"}
+    return rows, data.get("at") or 0
+
+
+def _ask_ledger():
+    """agent 发给用户、用户那边还挂着的提醒 → {编号: {text, session, title, machine, ts, state}}。
+    以电脑端推来的为准；这台电脑上刚发的补上、刚撤回的去掉（都还没传过去）。电脑端是老版本（没推过 asks）→ {}"""
+    hosted, pushed_at = _host_asks()
+    if hosted is None:
+        return {}
+    try:
+        names = sorted(n for n in os.listdir(OUTBOX_DIR) if n.endswith(".jsonl"))
+    except OSError:
+        names = []
+    for name in names:
+        try:
+            with open(os.path.join(OUTBOX_DIR, name), "rb") as handle:
+                for raw in handle:
+                    entry = parse_line(raw)
+                    if not isinstance(entry, dict) or not entry.get("forUser") or not _ASK_REF_RE.match(str(entry.get("ref") or "")):
+                        continue
+                    ts = entry.get("ts") or 0
+                    if ts <= pushed_at - 120000:
+                        continue   # 电脑端那份已经算过它了（不在里面 = 用户处理了 / 撤掉了）
+                    if entry.get("kind") == "todo":
+                        hosted.setdefault(entry["ref"], {"text": entry.get("text") or "", "session": name[:-len(".jsonl")], "title": "",
+                                                         "machine": "", "ts": ts, "state": "asked"})
+                    elif entry.get("kind") == "todo_update" and entry.get("status") == "done":
+                        hosted.pop(entry["ref"], None)
+        except OSError:
+            continue
+    return hosted
+
+
+def _ask_title(ref):
+    """撤回时找提醒的标题 → (标题, 还挂着吗)；没这个编号 → (None, False)。
+    先看还挂着的；再翻各会话的发图通道：撤回过的、或者电脑端那份里已经没有（用户处理掉了）的算不挂着，不再写一遍。
+    电脑端是老版本（没推过 asks）时只认发图通道里有没有撤回过"""
+    ledger = _ask_ledger()
+    row = ledger.get(ref)
+    if row:
+        return row.get("text") or "", True
+    title, withdrawn = None, False
+    try:
+        names = os.listdir(OUTBOX_DIR)
+    except OSError:
+        names = []
+    for name in names:
+        if not name.endswith(".jsonl"):
+            continue
+        try:
+            with open(os.path.join(OUTBOX_DIR, name), "rb") as handle:
+                for raw in handle:
+                    entry = parse_line(raw)
+                    if not isinstance(entry, dict) or entry.get("ref") != ref:
+                        continue
+                    if entry.get("kind") == "todo":
+                        title = entry.get("text") or ""
+                    elif entry.get("kind") == "todo_update" and entry.get("status") == "done":
+                        withdrawn = True
+        except OSError:
+            continue
+    if title is None:
+        return None, False
+    hosted, _ = _host_asks()
+    return title, not withdrawn and hosted is None
+
+
+def _ask_lines(rows, me=None):
+    out = []
+    for ref, row in rows:
+        holder = "本会话" if me and row.get("session") == me else \
+            "会话「%s」" % row["title"] if row.get("title") else "会话 %s" % (row.get("session") or "?")[:8]
+        state = "已加入用户的待办" if row.get("state") == "added" else "等用户处理"
+        out.append("  %s  [%s]  %s  （%s）" % (ref, state, (row.get("text") or "")[:80], holder))
+    return out
 
 
 def _calling_session_quiet():
@@ -6375,27 +6481,34 @@ def todo_nudge(session_id):
         return
     try:
         rows = [(ref, row) for ref, row in _todo_ledger().items() if row.get("status") != "done" and row.get("session") == session_id]
+        asks = sorted(((ref, row) for ref, row in _ask_ledger().items() if row.get("session") == session_id), key=lambda item: item[1].get("ts") or 0)
     except Exception:  # noqa  提醒而已，出错不影响发图
         return
-    if not rows:
-        return
-    rows.sort(key=lambda item: item[1].get("ts") or 0)
-    print("\n这个会话名下还有 %d 条没关的待办：" % len(rows))
-    for ref, row in rows[:6]:
-        age = _todo_age_days(row)
-        print("  %s  [%s]  %s%s" % (ref, _TODO_STATUS.get(row.get("status"), row.get("status")), (row.get("text") or "")[:60],
-                                    "  ⚠ %d 天没更新" % age if age >= TODO_STALE_DAYS else ""))
-    if len(rows) > 6:
-        print("  …共 %d 条，todo list 看全部" % len(rows))
-    print("已经做完的现在就关掉：%s todo done <编号> \"结果\"；不用做了也用 done 写明原因；还在做的不用管。" % self_command())
+    if rows:
+        rows.sort(key=lambda item: item[1].get("ts") or 0)
+        print("\n这个会话名下还有 %d 条没关的待办：" % len(rows))
+        for ref, row in rows[:6]:
+            age = _todo_age_days(row)
+            print("  %s  [%s]  %s%s" % (ref, _TODO_STATUS.get(row.get("status"), row.get("status")), (row.get("text") or "")[:60],
+                                        "  ⚠ %d 天没更新" % age if age >= TODO_STALE_DAYS else ""))
+        if len(rows) > 6:
+            print("  …共 %d 条，todo list 看全部" % len(rows))
+        print("已经做完的现在就关掉：%s todo done <编号> \"结果\"；不用做了也用 done 写明原因；还在做的不用管。" % self_command())
+    if asks:
+        print("\n这个会话请用户处理的 %d 条提醒还挂在他的待办里：" % len(asks))
+        print("\n".join(_ask_lines(asks[:6], session_id)))
+        print("用户已经在对话里配合处理了、你已经确认搞定了、或者不需要他做了的，现在撤掉：%s todo done u-xxxxxx \"原因\"；他还没处理的别撤。"
+              % self_command())
 
 
 def command_todo(argv):
     """待办（待办与关键信息技能用）：
     todo "标题" [--detail 说明]            记一条 agent 自己以后要做的事，打印编号（t-xxxxxx）
     todo start|progress|done <编号> [说明]  更新待办：开始做 / 进度 / 做完或不用做了（别的会话记的也能接手、关掉）
-    todo list [--all]                       agent 记的待办：这个会话的在前，也有别的会话、别的电脑上记的（默认不列做完的）
-    todo --user "标题" [--detail 说明]      只有用户能做的事：提醒用户，用户可以现在处理或加入他的待办"""
+    todo list [--all]                       agent 记的待办：这个会话的在前，也有别的会话、别的电脑上记的（默认不列做完的）；
+                                            末尾列出你请用户处理、还挂在他那边的提醒
+    todo --user "标题" [--detail 说明]      只有用户能做的事：提醒用户，用户可以现在处理或加入他的待办；打印提醒的编号（u-xxxxxx）
+    todo done u-xxxxxx [原因]               撤回给用户的提醒：他已经在对话里配合处理了、或者不需要了"""
     if argv and argv[0] in ("start", "progress", "done"):
         return _todo_update(argv[0], argv[1:])
     if argv and argv[0] == "list":
@@ -6403,6 +6516,12 @@ def command_todo(argv):
         me = _calling_session_quiet()
         rows = sorted(((ref, row) for ref, row in ledger.items() if "--all" in argv or row.get("status") != "done"),
                       key=lambda item: (item[1].get("session") != me, item[1].get("ts") or 0))
+        asks = sorted(_ask_ledger().items(), key=lambda item: (item[1].get("session") != me, item[1].get("ts") or 0))
+        if asks:
+            mine = [a for a in asks if a[1].get("session") == me]
+            print("你请用户处理、还挂在他那边的提醒（%d 条，本会话 %d 条）：" % (len(asks), len(mine)))
+            print("\n".join(_ask_lines(asks, me)))
+            print("用户已经在对话里配合处理了、你已经确认搞定了、或者不需要他做了的，撤掉：todo done u-xxxxxx \"原因\"（只撤你确认过的）。\n")
         if not rows:
             print("没有未完成的待办" if "--all" not in argv else "还没有 agent 记的待办")
             return 0
@@ -6440,11 +6559,17 @@ def command_todo(argv):
     session_id, name = target_session(session)
     if not session_id:
         return 3
-    # 编号只给 agent 自己的待办（它用编号更新进度）；提醒用户的那条由用户处理，不用编号
-    ref = "" if for_user else "t-" + uuid.uuid4().hex[:6]
+    # agent 自己的待办编号 t-xxxxxx（更新进度、关掉）；提醒用户的编号 u-xxxxxx（只用来撤回：用户已经配合处理了、或者不需要了）
+    ref = ("u-" if for_user else "t-") + uuid.uuid4().hex[:6]
+    if for_user:
+        similar = _similar_todos(text, _ask_ledger())
     append_outbox(session_id, {"kind": "todo", "ref": ref, "text": text[:500], "detail": detail.strip()[:4000], "forUser": for_user})
     if for_user:
-        print("已提醒用户：%s（会话 %s）。用户可以现在处理，或加入他的待办稍后处理；处理好后他会回到这个会话告诉你。" % (text[:60], name or session_id[:8]))
+        print("已提醒用户，编号 %s：%s（会话 %s）。用户可以现在处理，或加入他的待办稍后处理；处理好后他会回到这个会话告诉你。"
+              "他在对话里配合处理好了、或者后来不需要他做了，用 todo done %s \"原因\" 撤掉这条提醒。" % (ref, text[:60], name or session_id[:8], ref))
+        if similar:
+            print("\n用户那边已经挂着相近的提醒，是同一件事的话把刚发的 %s 撤掉（todo done %s \"重复\"）：" % (ref, ref))
+            print("\n".join(_ask_lines(similar, session_id)))
         return 0
     print("已记下你自己的待办，编号 %s：%s（会话 %s）。开始做、有进展时用 todo start / progress %s 更新，做完或不用做了一定要 todo done %s 关掉。"
           % (ref, text[:60], name or session_id[:8], ref, ref))
@@ -6467,6 +6592,8 @@ def _todo_update(action, argv):
             continue
         rest.append(argv[index])
         index += 1
+    if rest and _ASK_REF_RE.match(rest[0]):
+        return _ask_withdraw(action, rest[0], " ".join(rest[1:]).strip(), session)
     if not rest or not _TODO_REF_RE.match(rest[0]):
         print("用法：ccpulse-watch.py todo %s <编号 t-xxxxxx> [说明]（编号见记待办时的输出，或 todo list）" % action, file=sys.stderr)
         return 2
@@ -6489,6 +6616,30 @@ def _todo_update(action, argv):
     print("已更新待办 %s「%s」：%s%s（会话 %s）" % (ref, title[:40] or "?", _TODO_STATUS[status], "，" + note[:60] if note else "", name or session_id[:8]))
     todo_nudge(session_id)
     stage_nudge(session_id)
+    return 0
+
+
+def _ask_withdraw(action, ref, note, session):
+    """todo done u-xxxxxx：撤回给用户的提醒。电脑端按编号把那条提示撤掉（进「已完成」、带上原因），用户已经加进待办的标为完成"""
+    if action != "done":
+        print("给用户的提醒（%s）只能撤回：%s todo done %s \"原因\"。开始做、进度只用在你自己的待办（t-xxxxxx）上" % (ref, self_command(), ref),
+              file=sys.stderr)
+        return 2
+    title, hanging = _ask_title(ref)
+    if title is None:
+        print("找不到提醒 %s：编号不对。用 todo list 查看还挂着的提醒" % ref, file=sys.stderr)
+        return 4
+    if not hanging:
+        # 撤回过了、或者用户那边已经处理掉 / 忽略了：不用再撤，也不往对话里多写一条
+        print("提醒 %s「%s」已经不在用户那边了（撤回过，或者用户已经处理掉），不用再撤。" % (ref, title[:40] or "?"))
+        return 0
+    session_id, name = target_session(session)
+    if not session_id:
+        return 3
+    append_outbox(session_id, {"kind": "todo_update", "ref": ref, "status": "done", "progress": note[:1000], "title": title[:500], "forUser": True})
+    print("已撤回给用户的提醒 %s「%s」%s（会话 %s）。用户那边会移到「已完成」，带上这句原因。"
+          % (ref, title[:40] or "?", "：" + note[:60] if note else "", name or session_id[:8]))
+    todo_nudge(session_id)
     return 0
 
 
@@ -7492,6 +7643,8 @@ class StageTracker:
         self.said = {}        # 会话 -> (agent 最近一次说要进入的类, 时间)：说明文字小模型认的，只拿来提醒
         self.nudge_dir = None # 提醒写到哪（测试用）；None 时任务阶段技能开着才写，写到 <Claude 配置目录>/kiteline/stage
         self.files = {}       # 路径 -> (mtime, 内容)：agent 报的阶段、项目流程，文件没变不重读
+        self.user_at = {}     # 会话 -> 用户最近一次发言的时间：之后提醒它核对发给用户的提醒、自己没关的待办（_todo_nudge_text）
+        self.todo_nudged = {} # 会话 -> 提醒过的待办组（同一组只提醒一次）
 
     def _load(self, path, fallback):
         try:
@@ -7514,6 +7667,7 @@ class StageTracker:
             ts = item.get("ts") or int(time.time() * 1000)
             if item.get("t") == "user" and not item.get("queued"):
                 self.new_turn(sid, ts)
+                self.user_at[sid] = ts
             elif item.get("t") == "tool":
                 hint = item.pop("_sk", None)
                 command = (item.get("input") or {}).get("command") if (item.get("name") or "").lower() == "bash" and isinstance(item.get("input"), dict) else None
@@ -7694,13 +7848,55 @@ class StageTracker:
                         "之后每进入一步报一次；马上就做完的可以不管。" % ((now - started) // 60000, cmd))
         return None
 
-    def nudge(self, sid, nudge, now):
+    TODO_OWN_STALE_MS = 86400000   # 自己的待办这么久没更新、用户又说话了：提醒它核对
+
+    def _todo_nudge_text(self, sid, now):
+        """用户在这个会话里说话之后（别的会话来信那一轮不算），提醒 agent 核对：
+        它之前请用户处理的提醒（用户常常直接在对话里配合处理了，不去点待办）、它名下一天以上没更新的待办。
+        只读电脑端推来的那份（文件没变不重读）；同一组只提醒一次；待办技能关着不提醒 → (标识, 文字) 或 None"""
+        said = self.user_at.get(sid)
+        if not said:
+            return None
+        if self.nudge_dir is None:
+            skills = skills_enabled()
+            if not skills or "todos" not in skills or "stages" not in skills:   # 提醒走任务阶段的 mod，两个技能都开着才有
+                return None
+        data = self._load(HOST_TODOS_FILE, {})
+        asks, _ = _host_asks(data if isinstance(data, dict) else {})
+        seen = self.todo_nudged.setdefault(sid, set())
+        cmd = self_command()
+        mine = sorted((ref, row) for ref, row in (asks or {}).items() if row.get("session") == sid and (row.get("ts") or 0) < said)
+        if mine:
+            key = "ask:" + ",".join(ref for ref, _ in mine)
+            if key not in seen:
+                lines = ["你之前请用户处理的 %d 条提醒还挂在他的待办里：" % len(mine)] + _ask_lines(mine[:6], sid) + [
+                    "看看他刚才这句话、以及你手上的情况：已经配合处理好了、你已确认搞定了、或者不需要他做了的，撤掉（%s todo done u-xxxxxx \"原因\"）；"
+                    "还没处理的别撤。" % cmd]
+                return key, "\n".join(lines)
+        own = []
+        for item in (data.get("items") if isinstance(data, dict) else None) or []:
+            if not isinstance(item, dict) or item.get("status") == "done" or str(item.get("key") or "").split("#", 1)[-1] != sid:
+                continue
+            at = item.get("at") or 0
+            if at and at < said and now - at > self.TODO_OWN_STALE_MS:
+                own.append((item.get("ref") or "", item))
+        if own:
+            own.sort()
+            key = "own:" + ",".join(ref for ref, _ in own)
+            if key not in seen:
+                lines = ["这个会话名下有 %d 条待办一天以上没更新：" % len(own)] + [
+                    "  %s  %s" % (ref, (item.get("text") or "")[:80]) for ref, item in own[:6]] + [
+                    "已经做完的关掉（%s todo done <编号> \"结果\"），不用做了的也用 done 写明原因，还要做的用 progress 报一下卡在哪。" % cmd]
+                return key, "\n".join(lines)
+        return None
+
+    def nudge(self, sid, nudge, now, prefix="（Kiteline 任务进展）"):
         """把提醒留给 kiteline-stages mod（STAGE_MOD_FILES）：同一件事只留一次，两次之间至少隔 STAGE_NUDGE_GAP_MS"""
         folder = self.nudge_dir
         if folder is None:
             skills = skills_enabled()
             if not skills or "stages" not in skills:
-                return
+                return False
             folder = os.path.join(claude_config_dir(), "kiteline", "stage")
         key, text = nudge
         last = self.nudged.get(sid)
@@ -7709,12 +7905,14 @@ class StageTracker:
             old = _read_json(os.path.join(folder, "%s.json" % sid), {})
             last = (str(old.get("id") or "").split("@")[0], old.get("at") or 0)
         if last[0] == key or now - last[1] < STAGE_NUDGE_GAP_MS:
-            return
+            return False
         self.nudged[sid] = (key, now)
         try:
-            _write_json(os.path.join(folder, "%s.json" % sid), {"id": "%s@%d" % (key, now), "text": "（Kiteline 任务进展）" + text, "at": now})
+            _write_json(os.path.join(folder, "%s.json" % sid), {"id": "%s@%d" % (key, now), "text": prefix + text, "at": now})
         except OSError as exc:
             log("写任务阶段提醒失败：%s" % exc)
+            return False
+        return True
 
     @staticmethod
     def _next_step(kind, current, kinds):
@@ -7768,12 +7966,20 @@ class StageTracker:
                 except Exception as exc:  # noqa  阶段只是锦上添花，算错了也不能拖垮快照
                     log("stage %s: %r" % (sid[:8], exc))
                     stage = None
+                nudge = stage.pop("_nudge", None) if stage else None
                 if stage:
-                    nudge = stage.pop("_nudge", None)
                     if nudge and snap.get("agent") in (None, "", "claude-code"):   # 只有 Claude Code 装得上提醒 mod
                         self.nudge(sid, nudge, now)
                     snap["stage"] = stage
-        for table in (self.turns, self.activity, self.idle_since, self.cwds, self.trail, self.nudged, self.said):
+                if not nudge and activity == "busy" and snap.get("agent") in (None, "", "claude-code") and snap.get("turnFrom") != "peer":
+                    try:
+                        todo = self._todo_nudge_text(sid, now)
+                    except Exception as exc:  # noqa  提醒而已
+                        log("todo nudge %s: %r" % (sid[:8], exc))
+                        todo = None
+                    if todo and self.nudge(sid, todo, now, prefix="（Kiteline 待办）"):
+                        self.todo_nudged.setdefault(sid, set()).add(todo[0])
+        for table in (self.turns, self.activity, self.idle_since, self.cwds, self.trail, self.nudged, self.said, self.user_at, self.todo_nudged):
             for sid in [s for s in table if s not in live]:
                 del table[sid]
 
@@ -8133,6 +8339,8 @@ def command_stage(argv):
         state.update(plan=None, doneAt=now, ts=now)
         _write_json(path, state)
         print("任务做完了（会话 %s）：列表里不再显示这个任务的阶段。下一个任务开始时再 stage --steps 规划。" % who)
+        # 任务收尾时把这个会话名下没关的待办、还挂在用户那边的提醒对一遍（12-02：做完了不关、提醒没人撤，越堆越多）
+        todo_nudge(session_id)
         return 0
     if step_arg is not None:
         text = step_arg.strip()
@@ -24209,7 +24417,7 @@ class Watcher:
             return savers_status()
         if cmd == "todos":
             # 电脑端的「agent 的待办」变了（或刚连上）：存一份给 todo 子命令——列出、接手、关掉别的会话 / 别的电脑上记的，发图时提醒没关的
-            return {"ok": True, "count": save_host_todos(request.get("items"))}
+            return {"ok": True, "count": save_host_todos(request.get("items"), request.get("asks"))}
         if cmd == "groups":
             # 会话群变了（或刚连上）：存一份给 group 子命令核对成员、看最近的群消息
             return {"ok": True, "count": save_host_groups(request.get("items"))}

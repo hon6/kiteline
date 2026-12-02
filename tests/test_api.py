@@ -1461,6 +1461,142 @@ mine = next((x for x in body.get("items", []) if x.get("text") == "在微信开�
 check("加入待办：我的待办（forUser）带说明，提示消失", status == 200 and mine.get("forUser") is True and mine.get("detail") == "网址、步骤；拿到后把 AppID 发给我"
       and not [x for x in body.get("suggestions", []) if x.get("key") == busy["key"]], str(body)[:300])
 request("/api/todos/delete", "POST", {"ids": [mine.get("id", ""), first.get("id", "")]})
+# 提醒用户的事的编号（u-xxxxxx）：提示带编号、撤回、加入待办后撤回、忽略后撤回不动、自己勾掉的不动、老 watcher 没编号自动补
+print("== 提醒用户的事：编号 u-xxxxxx、撤回、老 watcher 补编号、推给 watcher 的 asks")
+OUTBOX = os.path.join(DATA_DIR, "outbox", "%s.jsonl" % busy_sid)
+U_RE = re.compile(r"u-[0-9a-f]{6}")
+
+
+def outbox_append(entry):
+    """往 busy 会话的发图通道追加一条（同 watcher append_outbox）：模拟 agent 的 todo --user / todo done u-xxxxxx"""
+    os.makedirs(os.path.dirname(OUTBOX), exist_ok=True)
+    with open(OUTBOX, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(dict(entry, ts=int(time.time() * 1000)), ensure_ascii=False) + "\n")
+
+
+def wait_todos(pick, tries=40):
+    """轮询 /api/todos 直到 pick(todos) 有结果 → (结果, 最后一次的 todos)"""
+    todos = {}
+    for _ in range(tries):
+        _, todos, _ = request("/api/todos")
+        found = pick(todos)
+        if found:
+            return found, todos
+        time.sleep(0.3)
+    return None, todos
+
+
+def sugg_by_ref(ref):
+    return lambda t: next((s for s in t.get("suggestions", []) if s.get("ref") == ref), None)
+
+
+def item_by_ref(ref):
+    return lambda t: next((x for x in t.get("items", []) if x.get("ref") == ref), None)
+
+
+def pushed_asks(pick, tries=40):
+    """推给 watcher 的 agent-todos.json 里的 asks（同 test 上面读 agent-todos.json 的办法）"""
+    data = {}
+    for _ in range(tries):
+        try:
+            with open(os.path.join(DATA_DIR, "agent-todos.json"), encoding="utf-8") as handle:
+                data = json.load(handle)
+        except (OSError, ValueError):
+            data = {}
+        found = pick(data.get("asks") or [])
+        if found:
+            return found, data
+        time.sleep(0.3)
+    return None, data
+
+
+def sentinel(text):
+    """哨兵：outbox 按顺序处理，哨兵出现说明前面追加的撤回已经处理过了（不用干等）"""
+    outbox_append({"kind": "todo", "ref": "u-5e5e5e", "text": text, "forUser": True})
+    return wait_todos(lambda t: next((s for s in t.get("suggestions", []) if s.get("asks") == [text]), None))
+
+
+# 1) 真 watcher 记的提醒：编号打印出来，电脑端的提示带同一个编号
+out = agent_cmd("todo", "给测试机装防火墙放行规则", "--user", "--detail", "在管理员终端执行一条命令")
+uref = (U_RE.search(out) or [None])[0] or "u-none"
+sugg, todos = wait_todos(sugg_by_ref(uref))
+check("提示带编号：watcher todo --user 打印的 u-xxxxxx 就是提示的 ref", sugg is not None and sugg.get("key") == busy["key"]
+      and sugg.get("asks") == ["给测试机装防火墙放行规则"] and sugg.get("detail") == "在管理员终端执行一条命令", out + str(todos.get("suggestions"))[:300])
+uitem = sugg["itemId"] if sugg else ""
+pushed_hit, pushed = pushed_asks(lambda a: next((x for x in a if x.get("ref") == uref), None))
+check("推给 watcher 的 asks 带上还挂着的提醒（编号、会话、标题、state=asked）", pushed_hit is not None and pushed_hit.get("state") == "asked"
+      and pushed_hit.get("key") == busy["key"] and pushed_hit.get("text") == "给测试机装防火墙放行规则", str(pushed)[:300])
+
+# 2) 老 watcher 没给编号（直接写一条没有 ref 的）：电脑端自己生成 u-xxxxxx，并且推给 watcher 的 asks 也带上
+outbox_append({"kind": "todo", "text": "老 watcher 记的提醒", "forUser": True})
+legacy_sugg, todos = wait_todos(lambda t: next((s for s in t.get("suggestions", []) if s.get("asks") == ["老 watcher 记的提醒"]), None))
+legacy_ref = (legacy_sugg or {}).get("ref") or ""
+check("老 watcher 没给编号：电脑端自动生成 u-xxxxxx（不跟别的提醒重号）", legacy_sugg is not None and re.fullmatch(r"u-[0-9a-f]{6}", legacy_ref) is not None
+      and legacy_ref != uref, str(legacy_sugg)[:300])
+if legacy_sugg:
+    pushed_hit, _ = pushed_asks(lambda a: next((x for x in a if x.get("ref") == legacy_ref), None))
+    check("老 watcher 的提醒自动编号后也推给 watcher（asks）", pushed_hit is not None and pushed_hit.get("state") == "asked", str(pushed_hit))
+
+# 3) 还在提示就撤回：提示消失、算处理过，items 里多一条 done（带原因、撤回它的会话）
+outbox_append({"kind": "todo_update", "ref": uref, "status": "done", "progress": "用户已在对话里给了", "title": "给测试机装防火墙放行规则", "forUser": True})
+row, todos = wait_todos(item_by_ref(uref))
+row = row or {}
+check("还在提示就撤回：提示消失、记为处理过（handled 有 key|itemId）", not [s for s in todos.get("suggestions", []) if s.get("ref") == uref]
+      and ("%s|%s" % (busy["key"], uitem)) in todos.get("handled", []), str(todos.get("suggestions"))[:300])
+check("还在提示就撤回：items 里多一条 done、forUser、agent、同一编号、原因、撤回它的会话、doneAt",
+      row.get("done") is True and row.get("forUser") is True and row.get("agent") is True and row.get("progress") == "用户已在对话里给了"
+      and row.get("handler", {}).get("key") == busy["key"] and row.get("doneAt"), str(row)[:400])
+check("撤回后不再是对用户的提醒：推给 watcher 的 asks 里没有它", pushed_asks(lambda a: None if any(x.get("ref") == uref for x in a) else True)[0] is True)
+
+# 4) 加入待办后撤回：加进待办的那条带同一编号、没有 status；撤回后变 done，带原因
+uref2 = (U_RE.search(agent_cmd("todo", "让用户确认 Linux 测试机的密码策略", "--user")) or [None])[0] or "u-none"
+sugg2, todos = wait_todos(sugg_by_ref(uref2))
+status, body, _ = request("/api/todos/add", "POST", {"texts": sugg2["asks"] if sugg2 else ["?"], "key": busy["key"], "itemId": sugg2["itemId"] if sugg2 else ""})
+added = next((x for x in body.get("items", []) if x.get("ref") == uref2), {})
+check("加入待办：新条目带同一编号、forUser 和 agent 都是 true，没有 status 字段", status == 200 and sugg2 is not None and added.get("forUser") is True
+      and added.get("agent") is True and "status" not in added and added.get("done") in (False, None), str(added)[:300])
+if sugg2:
+    pushed_hit, _ = pushed_asks(lambda a: next((x for x in a if x.get("ref") == uref2 and x.get("state") == "added"), None))
+    check("加入待办后推给 watcher 的 asks 里这条 state=added", pushed_hit is not None and pushed_hit.get("state") == "added", str(pushed_hit))
+outbox_append({"kind": "todo_update", "ref": uref2, "status": "done", "progress": "用户已经自己配合处理", "title": "让用户确认 Linux 测试机的密码策略", "forUser": True})
+row, todos = wait_todos(lambda t: next((x for x in t.get("items", []) if x.get("ref") == uref2 and x.get("done")), None))
+rows2 = [x for x in todos.get("items", []) if x.get("ref") == uref2]
+check("加入待办后撤回：那条变 done、带原因、handler 有值，不重复多一条",
+      row is not None and row.get("progress") == "用户已经自己配合处理" and (row.get("handler") or {}).get("key") == busy["key"] and len(rows2) == 1,
+      str(rows2)[:400])
+
+# 5) 忽略（dismiss）后撤回：不动（不新增条目、不改已有的）
+uref3 = (U_RE.search(agent_cmd("todo", "让用户选一个域名解析方案", "--user")) or [None])[0] or "u-none"
+sugg3, todos = wait_todos(sugg_by_ref(uref3))
+if sugg3:
+    request("/api/todos/dismiss", "POST", {"key": busy["key"], "itemId": sugg3["itemId"]})
+    dismissed, todos = wait_todos(lambda t: None if any(s.get("ref") == uref3 for s in t.get("suggestions", [])) else True)
+outbox_append({"kind": "todo_update", "ref": uref3, "status": "done", "progress": "不需要用户做了", "title": "让用户选一个域名解析方案", "forUser": True})
+sentinel_hit, todos = sentinel("哨兵：忽略后撤回之后")
+check("忽略过的提醒，之后撤回不动：没有新条目、已记的 handled 不变", sugg3 is not None and sentinel_hit is not None
+      and not [x for x in todos.get("items", []) if x.get("ref") == uref3]
+      and ("%s|%s" % (busy["key"], sugg3["itemId"] if sugg3 else "")) in todos.get("handled", []), str(todos)[:300])
+
+# 6) 用户自己勾掉的之后撤回：不动（进度、状态都不变）
+uref4 = (U_RE.search(agent_cmd("todo", "让用户确认备份目录的位置", "--user")) or [None])[0] or "u-none"
+sugg4, todos = wait_todos(sugg_by_ref(uref4))
+_, body, _ = request("/api/todos/add", "POST", {"texts": sugg4["asks"] if sugg4 else ["?"], "key": busy["key"], "itemId": sugg4["itemId"] if sugg4 else ""})
+mine4 = next((x for x in body.get("items", []) if x.get("ref") == uref4), {})
+request("/api/todos/update", "POST", {"id": mine4.get("id", ""), "done": True})
+outbox_append({"kind": "todo_update", "ref": uref4, "status": "done", "progress": "用户已在对话里给了", "title": "让用户确认备份目录的位置", "forUser": True})
+sentinel_hit, todos = sentinel("哨兵：自己勾掉之后撤回")
+after4 = next((x for x in todos.get("items", []) if x.get("ref") == uref4), {})
+check("用户自己勾掉的，之后撤回不动：进度没写、仍是用户勾的那样", sentinel_hit is not None and after4.get("done") is True
+      and after4.get("progress", "") == "" and "handler" not in after4, str(after4)[:300])
+
+# 收尾：这一段加的提醒、条目、哨兵全部清掉，免得影响后面的用例
+_, todos, _ = request("/api/todos")
+for s in todos.get("suggestions", []):
+    if s.get("ref") in (uref, legacy_ref, uref2, uref3, uref4) or (s.get("asks") or [""])[0].startswith("哨兵"):
+        request("/api/todos/dismiss", "POST", {"key": s.get("key"), "itemId": s.get("itemId")})
+ids = [x.get("id") for x in todos.get("items", []) if x.get("ref") in (uref, legacy_ref, uref2, uref3, uref4, "u-5e5e5e")]
+if ids:
+    request("/api/todos/delete", "POST", {"ids": ids})
 out = agent_cmd("keyinfo", "测试环境管理员账号", "--field", "账号=admin@example.com", "--secret", "密码=Xy7#k2pQ", "--note", "只在测试环境用")
 key_item = None
 for _ in range(20):

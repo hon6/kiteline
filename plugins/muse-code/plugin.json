@@ -1,7 +1,7 @@
 {
  "id": "muse-code",
  "name": "Muse Code",
- "version": "1.2.0",
+ "version": "1.2.1",
  "summary": "Meta 的终端编程 agent：查看会话、状态和完整对话；在 tmux、Windows 终端窗口中运行或由 Kiteline 在后台运行时，可以从手机回复、确认、回答提问和中断",
  "summaryEn": "Meta's terminal coding agent: view sessions, status and full conversations; when it runs in tmux, a Windows terminal window or in the background through Kiteline, reply, confirm, answer questions and interrupt from your phone",
  "needs": [
@@ -70,13 +70,13 @@
  ],
  "speaker": "Muse",
  "caps": [],
- "notes": "适配 Muse Code 1.4.25：Muse Code 等你确认（运行命令、联网等）时可以在手机上直接选择，提问也可以在手机上回答（选项或自己写）；对话里显示运行的命令和结果；Windows 上在命令行窗口中运行的 Muse Code 也可以从手机回复、确认、回答和中断。新建任务时仍可选 Muse Code 由 Kiteline 在后台运行（Mac、Linux）。需要电脑上的 Kiteline 为 Mac 3.49.36、Windows / Linux 1.0.41 及以上。",
- "notesEn": "Works with Muse Code 1.4.25: when Muse Code asks you to confirm (running a command, network access and more) you can choose from your phone, and you can answer its questions there too (pick an option or write your own); commands it runs and their results show in the conversation; on Windows, Muse Code running in a terminal window can be replied to, confirmed, answered and interrupted from your phone. You can still choose Muse Code when starting a new task and Kiteline runs it in the background (Mac, Linux). Requires Kiteline 3.49.36 on Mac or 1.0.41 on Windows / Linux, or later.",
+ "notes": "适配 Muse Code 1.4.25：Muse Code 等你确认（运行命令、联网、改文件、调用工具等）时可以在手机上直接选择，提问也可以在手机上回答（选项或自己写）；对话里显示运行的命令和结果；Windows 上在命令行窗口中运行的 Muse Code 也可以从手机回复、确认、回答和中断。新建任务时仍可选 Muse Code 由 Kiteline 在后台运行（Mac、Linux）。需要电脑上的 Kiteline 为 Mac 3.49.36、Windows / Linux 1.0.41 及以上。",
+ "notesEn": "Works with Muse Code 1.4.25: when Muse Code asks you to confirm (running a command, network access, file changes, tool calls and more) you can choose from your phone, and you can answer its questions there too (pick an option or write your own); commands it runs and their results show in the conversation; on Windows, Muse Code running in a terminal window can be replied to, confirmed, answered and interrupted from your phone. You can still choose Muse Code when starting a new task and Kiteline runs it in the background (Mac, Linux). Requires Kiteline 3.49.36 on Mac or 1.0.41 on Windows / Linux, or later.",
  "gaps": [
   {
    "kind": "untested",
-   "text": "确认框实测了运行命令和联网两种；改文件、调用工具、写入记忆这几种确认按同样的方式处理，还没有逐一实测",
-   "textEn": "Of the confirmation prompts, running commands and network access are tested; file, tool and memory confirmations work the same way but haven't each been tested"
+   "text": "确认框里运行命令、联网、改文件、调用 MCP 工具四种都实测过；「写入记忆」确认在 Muse Code 1.4.25 里没能触发（写记忆直接放行），按同一套界面处理，没有实测",
+   "textEn": "Command, network, file and MCP tool confirmations are all tested; the memory-write confirmation couldn't be triggered in Muse Code 1.4.25 (memory writes go straight through), so it's handled the same way but untested"
   }
  ]
 }
