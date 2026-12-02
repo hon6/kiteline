@@ -23002,6 +23002,7 @@ if not IS_WINDOWS:
     FEATURES.append("hosted")
     FEATURES.append("hosted_agents")   # hosted_start 认 agent：别家命令行 agent 也能在后台伪终端里起（配方见 AgentPlugin.launch）
     FEATURES.append("hosted_opts")     # hosted_start 认 launch {mode, model, effort} 和 newSessionId（电脑端新会话标签带着设置开、预先定好会话编号）
+    FEATURES.append("handoff")         # hosted_start 认 handoffFrom：额度用完移交给另一家 agent 前，先把原会话写成交接文件（write_handoff）
 
 _SCREEN_CODES = re.compile(rb"\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[=>()][0-9A-Za-z]?|\x1b[@-_]|[\x00-\x08\x0b-\x1f\x7f]")
 
@@ -25149,6 +25150,40 @@ class Watcher:
 
     # --- 请求 ---
 
+    def write_handoff(self, session_id, agent):
+        """交接文件 ~/.ccpulse/handoff/<会话>.md：用户说的话、agent 的回复（用户看得到的那些），最近的在后，最多 60000 字"""
+        plugin = self.plugins.get(agent) if agent != "claude-code" else None
+        if plugin is not None and plugin.normalize is None:
+            items, _ = plugin.history(session_id, None, 400)
+        else:
+            items, _, _ = read_history(self.path_for(session_id), None, 400, plugin.normalize if plugin is not None else None)
+        cwd = (self.sessions.get(session_id) or {}).get("cwd") or ""
+        blocks, total = [], 0
+        for item in reversed(items):
+            kind = item.get("t")
+            text = (item.get("text") or "").strip()
+            if kind not in ("user", "text") or not text:
+                continue
+            if kind == "user" and text.startswith("<"):
+                continue   # 斜杠命令、系统附带的内容
+            stamp = time.strftime("%m-%d %H:%M", time.localtime((item.get("ts") or 0) / 1000)) if item.get("ts") else ""
+            block = "### %s%s\n\n%s\n" % ("用户" if kind == "user" else "agent 回复", " · " + stamp if stamp else "", text)
+            if total + len(block) > 60000:
+                break
+            blocks.append(block)
+            total += len(block)
+        head = ["# 交接记录", "",
+                "原会话：%s（%s）%s" % (session_id, agent, "，项目 " + cwd if cwd else ""),
+                "生成时间：%s" % time.strftime("%Y-%m-%d %H:%M"), "",
+                "原 agent 因为额度用完停下了。下面是这个会话里用户说过的话和它的回复（按时间先后，太早的省略）。"
+                "接手前先检查目录现状、git status 和测试，确认做到哪一步了，再接着做；不要撤掉或覆盖已有的改动。", ""]
+        folder = os.path.join(DATA_DIR, "handoff")
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, re.sub(r"[^A-Za-z0-9_.-]", "_", session_id)[:80] + ".md")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("\n".join(head) + "\n" + "\n".join(reversed(blocks)))
+        return path
+
     def path_for(self, session_id):
         snap = self.sessions.get(session_id)
         if snap and snap.get("transcriptPath"):
@@ -25475,6 +25510,10 @@ class Watcher:
         if cmd == "hosted_start":
             wanted = request.get("agent")
             request.pop("_recipe", None)
+            if request.get("handoffFrom"):
+                # 额度用完移交：原会话里用户说的话和 agent 的回复写成交接文件，提示词里的 {handoff} 换成它的路径
+                path = self.write_handoff(str(request.pop("handoffFrom")), str(request.pop("handoffAgent", "") or "claude-code"))
+                request["prompt"] = str(request.get("prompt") or "").replace("{handoff}", path)
             if wanted and wanted != "claude-code":
                 # 别家命令行 agent：配方由它的插件给（AgentPlugin.launch），在同一套后台伪终端里跑
                 plugin = self.plugins.get(wanted)

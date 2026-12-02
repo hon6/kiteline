@@ -66,6 +66,8 @@ struct SessionInfo: Decodable, Identifiable, Hashable {
     var goal: GoalInfo?
     /// Claude 忙时发的、排队等它读的消息（输入框上方的排队列表，见 QueueStrip）；nil = 电脑端或会话里的插件是老版本，只能强插、改不了
     var queue: [QueuedItem]? = nil
+    /// 额度用完停下后的接续（见 LimitResumeViews.swift）：到点自动继续 / 已移交；老版本电脑端没有
+    var autoResume: AutoResume? = nil
     /// 远端电脑上、在 VS Code 里跑的 Claude Code，能转到后台运行（会话页提示「支持后台托管」，见 HostedViews.swift）
     var hostable: Bool
     /// Claude Code 是从哪儿起的：claude-vscode（VS Code 插件里）/ cli（终端、后台运行）……；老版本电脑端没有（当 VS Code 算，同 Mac 的 isVSCode）
@@ -101,7 +103,7 @@ struct SessionInfo: Decodable, Identifiable, Hashable {
         case key, title, name, sourceId, sourceName, sourceKind, activity, activityText, blocking, reason, preview
         case pendingTool, canReply, cwd, updatedAt, startedAt, usage, error, effort, ultracode, permissionMode, cwdShort, subagents, terminals
         case agent, readOnly, readOnlyReason, caps, pendingOptions, sessionId, branch, worktree, stage, goal, hostable, hostedIssue, viewedAt, fromPeer, queue
-        case browser, entrypoint, seatOf
+        case browser, entrypoint, seatOf, autoResume
     }
 
     init(from decoder: Decoder) throws {
@@ -148,7 +150,15 @@ struct SessionInfo: Decodable, Identifiable, Hashable {
         viewedAt = try? c.decodeIfPresent(Double.self, forKey: .viewedAt)
         fromPeer = ((try? c.decodeIfPresent(Bool.self, forKey: .fromPeer)) ?? nil) ?? false
         browser = (try? c.decodeIfPresent(BrowserInfo.self, forKey: .browser)) ?? nil
+        autoResume = (try? c.decodeIfPresent(AutoResume.self, forKey: .autoResume)) ?? nil
     }
+}
+
+/// 额度用完后的接续：at 自动发「继续」的时间（毫秒）；state = waiting 到点自动继续 / off 不自动继续 / sent 已发 / handoff 已移交给 to
+struct AutoResume: Decodable, Hashable {
+    var at: Double
+    var state: String
+    var to: String?
 }
 
 /// 电脑上后台运行 Claude Code 的提示设置：tipOff =「支持后台托管」的提示选了不再提示（开关按设备，在 SourceInfo.hosted）

@@ -112,9 +112,11 @@ class BoardMixin:
             if any(dep not in finished for dep in task.get("after") or []):
                 continue
             task["state"], task["sent"], task["updatedAt"] = "doing", True, now_ms()
+            brief = self._task_brief(group, task)
+            task["sentAt"] = now_ms()   # 这次派出的时间：以后重新打开时数这之后群里过了几条
             who = self._owner_label(group, task["owner"])
             out.append(self._post(group, [task["owner"]], "%s %s 派给 %s" % (task["id"], task["title"], who), "task_sent",
-                                  [task["id"], task["title"], who], self._task_brief(group, task)))
+                                  [task["id"], task["title"], who], brief))
         return out
 
     def _task_brief(self, group, task):
@@ -124,6 +126,12 @@ class BoardMixin:
             lines.append("说明：" + task["detail"])
         if task.get("reopen"):
             lines.append("（重新打开：%s）" % task["reopen"])
+        if task.get("sentAt"):
+            # 之前派出去过（中断、受阻、被退回后重新打开）：说清楚中间群里过了几条，先查现状再接着做
+            since = [m for m in group.get("messages") or [] if m.get("ts", 0) > task["sentAt"] and m.get("from") != "system"]
+            lines.append("这项任务之前派出去过、做到一半%s。接着做之前先看现状：%s group info 看最新群消息，git status 和改过的文件看已经做了什么、"
+                         "别人在这期间改了什么；在现有基础上继续，不要撤掉或覆盖别人的改动，和分工冲突的先在群里说。"
+                         % ("，之后群里又有 %d 条消息" % len(since) if since else "", self._command_for(task["owner"])))
         deps = [self._task(group, d) for d in task.get("after") or []]
         deps = [d for d in deps if d and d["state"] == "done"]
         if deps:
@@ -460,6 +468,7 @@ class BoardMixin:
         self._wake(gid, pending)
         if after and after[0] == "seat":
             seat = {k: after[1][k] for k in ("agent", "sourceId", "cwd", "role", "duty", "model", "effort") if after[1].get(k)}
+            seat.update(self._lead_cap(gid))   # 负责人拉的人：权限不超过负责人
             problem = self._seat_problem(seat) or self._open_seat(gid, seat)
             if problem:
                 with self._lock:

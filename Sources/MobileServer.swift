@@ -1300,6 +1300,9 @@ final class MobileServer {
                 respond(TabGroupStore.shared.handle(request))
             case (_, let path) where path == "/api/groups" || path.hasPrefix("/api/groups/"):
                 Groups.shared.handle(request, respond: respond)
+            case (_, "/api/limit-resume"):
+                // 额度用完后的接续：自动继续的开关、单个会话（?key=）取消 / 现在继续 / 移交给另一家 agent（见 LimitResume）
+                LimitResume.shared.handle(request, respond: respond)
             default:
                 respond(.error("接口不存在", status: 404))
             }

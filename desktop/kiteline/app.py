@@ -38,7 +38,7 @@ from .store import HOSTED_ISSUES, Store, display_title, hosted_issue
 from . import watcher as watcher_module
 from .watcher import LocalSource, SSHSource
 
-VERSION = "1.0.70"
+VERSION = "1.0.71"
 
 
 class App:
@@ -87,6 +87,9 @@ class App:
         self.tab_groups = TabGroupStore(self.server.publish)
         self.groups = Groups(self)   # 会话群：跨设备、跨项目的会话互相发消息
         self.store.seat_of = self.groups.seat_of
+        from .limit_resume import LimitResume
+        self.limit_resume = LimitResume(self)   # 额度用完后：到恢复时间自动继续，或移交给另一家 agent
+        self.store.auto_resume = self.limit_resume.payload_for
         self.schedules = Schedules(self)
         self.stuck = reminders.StuckWatch(self)
         self.idle_close = IdleClose(self)
@@ -162,6 +165,7 @@ class App:
                     log.write("防火墙：%s" % wall[1])
             threading.Thread(target=check_firewall, daemon=True).start()
         self.alerts.start()   # 到某台机器的连接断了：告诉手机，给「尝试重连」
+        self.limit_resume.start()
         self.updater.start()
         self.stats.start()
         self.plugins.start()
@@ -812,7 +816,7 @@ class App:
         payload["faces"] = self.faces.payload()          # 用户给会话、给某家 agent 设的头像和昵称（见 faces.py）
         # 收手机发来的文件、按路径取回文件；会话群、群里发图和文件；手机上看这台电脑的新版本、让它更新（手机按它决定给不给入口）
         # hostedSetup = 远端项目后台运行：出口检测、开关、把会话转到后台（/api/hosted/*）
-        payload["features"] = ["files", "groups", "groupMedia", "groupRoles", "groupBoard", "hostUpdate", "share", "dirs", "hostedSetup", "translate", "tabGroups", "brag", "renameSource", "restart", "editorWindows", "favoriteEdit", "newSessionOnce", "fileCards", "folder"]
+        payload["features"] = ["files", "groups", "groupMedia", "groupRoles", "groupBoard", "groupTemplates", "groupPrompts", "limitResume", "groupSteer", "hostUpdate", "share", "dirs", "hostedSetup", "translate", "tabGroups", "brag", "renameSource", "restart", "editorWindows", "favoriteEdit", "newSessionOnce", "fileCards", "folder"]
         # editorWindows = 能列出、关掉没有会话在运行的 VS Code 窗口（/api/editor/windows）；closeEditor 是自动关的开关
         payload["hosted"] = {"tipOff": bool(self.cfg.mobile.get("hostedTipOff")), "closeEditor": editor_windows.enabled(self)}
         return payload
@@ -1706,11 +1710,13 @@ def launch_options(raw):
     return out
 
 
-def launch_hosted(cwd, prompt, submit, session_id, source, agent=None, launch=None, new_session_id=None):
+def launch_hosted(cwd, prompt, submit, session_id, source, agent=None, launch=None, new_session_id=None, extra=None):
     """不开 VS Code：请项目所在电脑（本机或远端）上的 watcher 在后台起 claude（watcher/kiteline-watch.py 的 hosted_start，同 Mac 版 Hosted.start）。
     agent：别家命令行 agent（插件 id，见 r_launchable），在同一套后台伪终端里跑。返回 (结果, None) 或 (None, 起不来的原因)"""
     payload = {"cmd": "hosted_start", "cwd": cwd, "prompt": prompt, "submit": bool(submit and prompt),
                "netEnv": remotessh.claude_environment()}
+    if extra:
+        payload.update(extra)   # handoffFrom：额度用完移交时，watcher 先写交接文件（见 limit_resume.py）
     if session_id:
         payload["sessionId"] = session_id
     elif launch and new_session_id and not agent:

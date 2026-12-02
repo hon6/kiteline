@@ -246,6 +246,7 @@ struct GroupChatView: KLView {
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     VStack(spacing: 0) {
                         notice(group, live: live)
+                        GroupPrompts(group: group)
                         composer
                     }
                     .environment(\.chatWidth, chatWidth - rosterInset)
@@ -657,6 +658,7 @@ struct GroupMessageRow: KLView {
     private var delivery: String {
         let name: (String) -> String = { key in group.member(key).map { group.label($0, title: model.title(of: $0)) } ?? L("会话") }
         var parts: [String] = []
+        if message.steer, let to = message.to, !to.isEmpty { parts.append(L("打断并纠偏 %@", to.map(name).joined(separator: L("、")))) }
         let by = Dictionary(grouping: message.states.keys.sorted(), by: { message.states[$0] ?? "" })
         if let keys = by["sent"], !keys.isEmpty { parts.append(L("已送达 %@", keys.map(name).joined(separator: L("、")))) }
         if let keys = by["filled"], !keys.isEmpty { parts.append(L("已填入 %@ 的输入框，未提交", keys.map(name).joined(separator: L("、")))) }
@@ -797,6 +799,8 @@ struct GroupPickerSheet: KLView {
     /// 只列某台设备 / 某个项目的会话（空 = 全部；同会话列表的筛选）。筛掉的已勾选的照样算在里面
     @State private var sourceFilter = ""
     @State private var projectFilter = ""
+    /// 阵容模板（电脑上存的常用成员组合）：点一个就照它建群
+    @State private var templates: [GroupTemplate] = []
 
     init(mode: Mode, done: @escaping (String) -> Void) {
         self.mode = mode
@@ -814,6 +818,7 @@ struct GroupPickerSheet: KLView {
                     Text("把几个会话拉进一个群，它们可以在不同设备、不同项目里互相发消息协作；你在群里能看到全部往来，也能直接发话。")
                         .font(.ui(.footnote)).foregroundStyle(.secondary)
                     joinable
+                    templateList
                 }
                 filters
                 sessions
@@ -830,6 +835,53 @@ struct GroupPickerSheet: KLView {
             .disabled(!ready || busy)
             .keyboardShortcut(.defaultAction)
         }
+    }
+
+    /// 用阵容模板建群：按模板在各自的电脑、项目里开会话，角色、模型、只读、负责人都照模板
+    @ViewBuilder
+    private var templateList: some View {
+        Group {
+            if !templates.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("用阵容模板建群").font(.ui(.caption).weight(.semibold)).foregroundStyle(.secondary)
+                    VStack(spacing: 0) {
+                        ForEach(templates) { template in
+                            Button {
+                                busy = true
+                                Task {
+                                    let id = await model.createGroup(keys: [], topic: topic.trimmingCharacters(in: .whitespacesAndNewlines),
+                                                                     name: template.name, seats: template.seats)
+                                    busy = false
+                                    if let id { dismiss(); done(id) }
+                                }
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "person.3").font(.ui(.subheadline)).foregroundStyle(.secondary).frame(width: 24)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(template.name).font(.ui(.subheadline)).lineLimit(1)
+                                        Text(L("%lld 个成员", count: template.seats.count) + (template.summary.isEmpty ? "" : " · " + template.summary))
+                                            .font(.ui(.caption)).foregroundStyle(.secondary).lineLimit(1)
+                                    }
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(.horizontal, 12).padding(.vertical, 9).contentShape(Rectangle())
+                            }
+                            .buttonStyle(RowButtonStyle())
+                            .disabled(busy)
+                            .contextMenu {
+                                Button(role: .destructive) {
+                                    Task { await model.deleteGroupTemplate(template.id); templates = await model.groupTemplates() }
+                                } label: { Label(L("删除模板"), systemImage: "trash") }
+                            }
+                            if template.id != templates.last?.id { Divider().padding(.leading, 46) }
+                        }
+                    }
+                    .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    Text(L("或者勾选在跑的会话建群：")).font(.ui(.caption).weight(.semibold)).foregroundStyle(.secondary).padding(.top, 6)
+                }
+            }
+        }
+        .task { if model.supportsGroupTemplates { templates = await model.groupTemplates() } }
     }
 
     /// 能选的会话（筛选前）
@@ -1061,17 +1113,21 @@ struct ComposeGroup {
     var key: String { GroupKey.make(id) }
     /// recipients 里放这个 = 明确要发给全部成员（有负责人的群，不选时默认只发给负责人）
     static let everyone = "*"
+    /// recipients 里放这个 = 打断并纠偏：先停下点名的成员手上的事，再把这句话送进去（只在点了名时有效）
+    static let steer = "!steer"
 }
 
 extension AppModel {
     /// 输入栏里点了发送（文字、常用语、语音转好的字）：发到群里；没发出去把字放回输入框
     func send(_ target: ComposeGroup, text: String, images: [(name: String, data: Data, preview: Data)] = [], files: [(name: String, data: Data)] = []) {
         // 有负责人的群：不点名时只发给负责人（由它拆任务、派活）；选了「全部成员」（*）才发给所有人
-        let picked = target.recipients.wrappedValue
+        var picked = target.recipients.wrappedValue
+        let steer = picked.remove(ComposeGroup.steer) != nil && !picked.isEmpty && !picked.contains(ComposeGroup.everyone)
+        if steer { target.recipients.wrappedValue.remove(ComposeGroup.steer) }   // 纠偏只管这一句
         let lead = supportsGroupRoles ? groups.group(target.id)?.lead : nil
         let to: [String]? = picked.contains(ComposeGroup.everyone) ? nil : (picked.isEmpty ? lead.map { [$0] } : Array(picked))
         Task {
-            if !(await sendToGroup(target.id, text: text, to: to, images: images, files: files)), !text.isEmpty, (drafts[target.key] ?? "").isEmpty {
+            if !(await sendToGroup(target.id, text: text, to: to, images: images, files: files, steer: steer)), !text.isEmpty, (drafts[target.key] ?? "").isEmpty {
                 setDraft(target.key, text)
             }
         }
@@ -1091,6 +1147,7 @@ struct GroupRecipientsChip: KLView {
             // 有负责人的群：不选时默认只发给负责人，「全部成员」要点一下
             let lead = model.supportsGroupRoles ? group.lead.flatMap { group.member($0) } : nil
             let everyone = recipients.wrappedValue.contains(ComposeGroup.everyone) || (lead == nil && picked.isEmpty)
+            let steer = !picked.isEmpty && recipients.wrappedValue.contains(ComposeGroup.steer)
             let name: (GroupMember) -> String = { group.label($0, title: model.title(of: $0)) }
             Menu {
                 if lead != nil {
@@ -1110,10 +1167,19 @@ struct GroupRecipientsChip: KLView {
                         if recipients.wrappedValue.contains(member.key) { Label(name(member), systemImage: "checkmark") } else { Text(name(member)) }
                     }
                 }
+                // 打断并纠偏：点了名的成员先停下手上的事（等确认的等于拒绝），再收到这句话，并被提醒先查现状
+                if model.supportsGroupSteer, !picked.isEmpty {
+                    Divider()
+                    Button {
+                        if steer { recipients.wrappedValue.remove(ComposeGroup.steer) } else { recipients.wrappedValue.insert(ComposeGroup.steer) }
+                    } label: {
+                        if steer { Label(L("打断并纠偏"), systemImage: "checkmark") } else { Label(L("打断并纠偏"), systemImage: "hand.raised") }
+                    }
+                }
             } label: {
                 HStack(spacing: 4) {
-                    Image(systemName: picked.isEmpty ? "person.2" : "person").font(.app(size: 11, weight: .semibold))
-                    Text(everyone ? L("发给全部成员") : (picked.isEmpty ? L("发给负责人") : L("只发给 %@", picked.map(name).joined(separator: L("、")))))
+                    Image(systemName: steer ? "hand.raised.fill" : picked.isEmpty ? "person.2" : "person").font(.app(size: 11, weight: .semibold))
+                    Text(everyone ? L("发给全部成员") : (picked.isEmpty ? L("发给负责人") : (steer ? L("打断并纠偏 %@", picked.map(name).joined(separator: L("、"))) : L("只发给 %@", picked.map(name).joined(separator: L("、"))))))
                         .font(.chip).lineLimit(1)
                     Image(systemName: "chevron.down").font(.app(size: 9, weight: .semibold))
                 }
@@ -1702,5 +1768,60 @@ struct GroupInboundMessage: KLView {
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 12)
         .contextMenu { Button { Clipboard.copy(item.text ?? "") } label: { Label(L("复制"), systemImage: "doc.on.doc") } }
+    }
+}
+
+// MARK: - 成员在等确认：输入栏上方直接处理（借鉴 Antumi 的委派请求卡片）
+
+/// 群里有成员停下来等你（权限确认、批准计划、回答提问）：卡片就是对话页输入框上方那张 PromptCard，
+/// 不用点进收在群里的席位会话；几位成员同时在等时上面一排标签，每位一个
+struct GroupPrompts: KLView {
+    @EnvModel private var model
+    let group: GroupInfo
+    @State private var picked: String?
+
+    private var waiting: [(member: GroupMember, session: SessionInfo)] {
+        group.members.compactMap { member in
+            guard let session = model.session(member.key), session.isWaiting, session.canReply else { return nil }
+            return (member, session)
+        }
+    }
+
+    var klBody: some View {
+        let list = waiting
+        if let shown = list.first(where: { $0.member.key == picked }) ?? list.first {
+            VStack(alignment: .leading, spacing: 6) {
+                if list.count > 1 {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(list, id: \.member.key) { entry in
+                                let on = entry.member.key == shown.member.key
+                                Button { picked = entry.member.key } label: {
+                                    Text(entry.member.role ?? entry.member.title)
+                                        .font(.ui(.caption).weight(on ? .semibold : .regular))
+                                        .lineLimit(1)
+                                        .padding(.horizontal, 10).padding(.vertical, 5)
+                                        .background(on ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.05), in: Capsule())
+                                        .overlay(Capsule().strokeBorder(on ? Color.accentColor.opacity(0.45) : .clear, lineWidth: 1))
+                                        .foregroundStyle(on ? Color.accentColor : .primary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                    }
+                } else {
+                    Text(L("%@ 在等你确认", shown.member.role ?? shown.member.title))
+                        .font(.ui(.caption)).foregroundStyle(.secondary)
+                        .padding(.horizontal, 16)
+                }
+                PromptCard(session: shown.session, chat: model.chat(shown.session.key))
+            }
+            .padding(.top, 8)
+            // 确认卡片要看这一轮停在哪个工具上：席位会话没在别处打开过，这里把它的对话取下来
+            .task(id: "\(shown.session.key)|\(shown.session.blocking ?? "")") {
+                await model.loadHistory(shown.session.key, older: false)
+            }
+        }
     }
 }

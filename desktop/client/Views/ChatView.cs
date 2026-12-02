@@ -33,6 +33,8 @@ public sealed class ChatView : Grid
     /// 输入框上方的任务进展条（见 StageStrip）、它上面的目标条（见 GoalStrip）
     readonly StageStrip stageStrip = new();
     readonly GoalStrip goalStrip = new();
+    /// 额度用完停下：几点恢复后自动继续 / 现在继续 / 交给别家 agent（见 LimitStrip）
+    readonly LimitStrip limitStrip = new();
     /// 排队的消息（见 QueueStrip）：在任务进展条上面
     readonly QueueStrip queueStrip = new();
     /// 会话浏览器的小窗 / 放大画面（见 BrowserViews.cs）
@@ -106,6 +108,7 @@ public sealed class ChatView : Grid
         deck.Children.Add(goalStrip);
         deck.Children.Add(queueStrip);
         deck.Children.Add(stageStrip);
+        deck.Children.Add(limitStrip);
         deck.Children.Add(composer);
         var deckBox = new Border { Child = deck, Padding = new Thickness(0, 8, 0, 0) };
         deckBox.Res(Border.BackgroundProperty, "ChatBackground");
@@ -351,6 +354,7 @@ public sealed class ChatView : Grid
         composer.Update(session);
         goalStrip.Update(Key, model.Connected ? session?.Goal : null);
         stageStrip.Update(model.Connected ? session?.LiveStage : null, Bounds.Height);
+        limitStrip.Update(model.Connected ? session : null);
         UpdateQueue();
         UpdateHostedTip();
         browserDock.Update(session);

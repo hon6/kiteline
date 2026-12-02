@@ -35,6 +35,11 @@ public sealed record SessionInfo
     public double? StartedAt { get; init; }
     public Usage? Usage { get; init; }
     public string? Error { get; init; }
+    /// 额度用完停下后的接续（见 Views/LimitStrip.cs）：AutoResumeAt 自动发「继续」的时间（毫秒）；
+    /// AutoResumeState = waiting 到点自动继续 / off 不自动继续 / sent 已发 / handoff 已移交给 AutoResumeTo；老版本后台没有
+    public double? AutoResumeAt { get; init; }
+    public string? AutoResumeState { get; init; }
+    public string? AutoResumeTo { get; init; }
     public string? Effort { get; init; }
     public bool? Ultracode { get; init; }
     /// 权限模式：default / acceptEdits / plan / auto / bypassPermissions
@@ -128,6 +133,9 @@ public sealed record SessionInfo
             StartedAt = n.Num("startedAt"),
             Usage = Usage.Parse(n.Get("usage")),
             Error = n.Str("error"),
+            AutoResumeAt = n.Get("autoResume").Num("at"),
+            AutoResumeState = n.Get("autoResume").Str("state"),
+            AutoResumeTo = n.Get("autoResume").Str("to"),
             Effort = n.Str("effort"),
             Ultracode = n.Bool("ultracode"),
             PermissionMode = n.Str("permissionMode"),

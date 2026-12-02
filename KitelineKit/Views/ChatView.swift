@@ -617,6 +617,11 @@ struct ChatView: KLView {
                 StageStrip(stage: stage, available: chatHeight)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
+            // 额度用完停下：几点恢复后自动继续 / 现在继续 / 交给别家 agent
+            if model.connected, let session, session.error != nil, let resume = session.autoResume, model.supportsLimitResume {
+                LimitStrip(session: session, resume: resume)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
             if let session { PromptCard(session: session, chat: chat) }
             // 竖屏 iPhone：终端放在输入框下面那排按钮共用的浮层里（Composer.chipPanelView），输入栏留着
             if chat.terminalOpen, !chat.chipHostActive, let session, session.can("term") {
@@ -629,6 +634,7 @@ struct ChatView: KLView {
         .animation(.klSnappy, value: session?.isWaiting)
         .animation(.klSnappy, value: session?.liveStage == nil)
         .animation(.klSnappy, value: session?.goal?.state)
+        .animation(.klSnappy, value: session?.autoResume)
         .environment(\.chatWidth, chatWidth)   // 分屏的窄块里：卡片按钮上下叠、打字时收起语音和停止键
         .environment(\.promptCap, promptCap)
         #if os(iOS)

@@ -211,6 +211,7 @@ class Store:
         self.sources = {}          # id → 来源对象
         self.term_count = None     # 会话 key → 开在别的电脑上的终端个数（App 装上 TermRelay.count）
         self.seat_of = None        # 会话 key → 它是哪个群的席位（Kiteline 为群开的会话，App 装上 Groups.seat_of）
+        self.auto_resume = None    # 会话 key → 额度用完后的接续状态（App 装上 LimitResume.payload_for）
         self._previous = {}
         self._notified_needs = {}
         self._notified_conclusions = {}
@@ -457,6 +458,9 @@ class Store:
             if snap.get("error") and record.activity == "idle":
                 item["error"] = error_display(snap["error"])
                 item["errorKind"] = snap["error"].get("kind")
+                resume = self.auto_resume(record.key) if self.auto_resume and snap["error"].get("kind") == "limit" else None
+                if resume:
+                    item["autoResume"] = resume
             if record.activity == "waiting" and blocking(snap):
                 item["blocking"] = blocking(snap)
             updated = snap.get("transcriptUpdatedAt") or snap.get("statusUpdatedAt") or snap.get("updatedAt")

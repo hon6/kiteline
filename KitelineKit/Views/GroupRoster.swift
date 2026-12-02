@@ -136,6 +136,13 @@ struct GroupRosterPanel: KLView {
         var model = ""
         var effort = ""
         var lock = false
+        /// nil = 跟着角色走（评审、调研默认只读，同电脑端 _review_role）
+        var readOnly: Bool?
+    }
+
+    /// 评审、调研这类角色默认只读（判断和电脑端一致）
+    static func reviewRole(_ role: String) -> Bool {
+        role.range(of: "评审|审查|审核|审阅|调研|研究|review|research|audit", options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     /// 名单页的一行：一个 agent、它装在哪几台电脑上、群里哪几个成员是它
@@ -217,6 +224,18 @@ struct GroupRosterPanel: KLView {
             }
             Text("勾选即参与；轻点 agent 设置角色、模型，装在多台电脑上的在里面选电脑。")
                 .font(.ui(.caption)).foregroundStyle(.secondary).padding(.horizontal, 4).padding(.top, 2)
+            // 存成阵容模板：下次新建群时一键照这套成员（电脑、项目、角色、模型、只读、负责人）开会话
+            if model.supportsGroupTemplates, group.members.contains(where: { $0.cwd?.isEmpty == false }) {
+                Button {
+                    Task { _ = await model.saveGroupTemplate(group.id, name: group.name) }
+                } label: {
+                    Label(L("存为阵容模板"), systemImage: "square.and.arrow.down")
+                        .font(.ui(.subheadline)).frame(maxWidth: .infinity).frame(height: 40)
+                        .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .buttonStyle(PressableStyle())
+                .padding(.top, 6)
+            }
         }
         .padding(.horizontal, 14).padding(.top, 6).padding(.bottom, 18)
     }
@@ -299,7 +318,7 @@ struct GroupRosterPanel: KLView {
         var fresh = Draft()
         if let member, let found = group.member(member) {
             fresh = Draft(joined: true, cwd: found.cwd ?? "", lead: group.lead == member, role: found.role ?? "", duty: found.duty ?? "",
-                          model: found.model ?? "", effort: found.effort ?? "", lock: found.lock)
+                          model: found.model ?? "", effort: found.effort ?? "", lock: found.lock, readOnly: found.readOnly)
         }
         sourceId = source
         memberKey = member
@@ -445,6 +464,8 @@ struct GroupRosterPanel: KLView {
                 }
 
                 toggle(L("锁定"), L("角色、模型、思考强度只有我能改"), isOn: $draft.lock).padding(.top, 14)
+                toggle(L("只读"), L("只读代码、给结论，不改文件；评审、调研默认只读"),
+                       isOn: Binding(get: { draft.readOnly ?? Self.reviewRole(draft.role) }, set: { draft.readOnly = $0 })).padding(.top, 10)
 
                 if let member, model.session(member.key)?.isBusy == true, draft.model != base.model || draft.effort != base.effort {
                     note(L("正在进行中：模型和思考强度等这一步结束后生效"))
@@ -502,6 +523,7 @@ struct GroupRosterPanel: KLView {
                     if now.effort != was.effort { changes["effort"] = now.effort.isEmpty ? NSNull() : now.effort as Any }
                     if now.lock != was.lock { changes["lock"] = now.lock }
                     if now.lead != was.lead { changes["lead"] = now.lead }
+                    if let readOnly = now.readOnly, readOnly != (was.readOnly ?? false) { changes["readOnly"] = readOnly }
                     ok = await model.setGroupMember(id, key: member.key, changes: changes)
                 }
             } else if now.joined {
@@ -512,6 +534,7 @@ struct GroupRosterPanel: KLView {
                 if !now.effort.isEmpty { settings["effort"] = now.effort }
                 if now.lock { settings["lock"] = true }
                 if now.lead { settings["lead"] = true }
+                if let readOnly = now.readOnly { settings["readOnly"] = readOnly }
                 ok = await model.seatGroupAgent(id, agent: agent, sourceId: source, cwd: now.cwd, settings: settings)
                 if ok { model.flash(L("正在启动 %@，启动后自动加入群", row.name)) }
             }

@@ -235,7 +235,7 @@ enum Hosted {
     /// launch：新会话标签里选好的权限模式、模型、思考等级（{mode, model, effort}，watcher 拼成 claude 的启动参数）；
     /// newSessionId：新开时用这个会话编号（新会话标签预先定好，草稿里开的终端记在它名下）。老版本 watcher（没有 hosted_opts）不认，照常起
     static func start(source: SourceConfig, cwd: String, prompt: String, submit: Bool, sessionId: String?, agent: String? = nil,
-                      launch: [String: String]? = nil, newSessionId: String? = nil,
+                      launch: [String: String]? = nil, newSessionId: String? = nil, extra: [String: Any] = [:],
                       accepted: ((NewSession.Outcome) -> Void)?,
                       completion: @escaping (Result<NewSession.Outcome, RemoteError>) -> Void) {
         guard let connection = AppState.shared.source(withId: source.id), connection.state.isLive else {
@@ -255,6 +255,7 @@ enum Hosted {
                                       "netEnv": netEnv]
         if let sessionId { payload["sessionId"] = sessionId }
         if let agent { payload["agent"] = agent }
+        payload.merge(extra) { _, new in new }   // handoffFrom：额度用完移交时 watcher 先写交接文件（见 LimitResume）
         if agent == nil, sessionId == nil {
             if let launch, !launch.isEmpty { payload["launch"] = launch }
             if let newSessionId { payload["newSessionId"] = newSessionId }

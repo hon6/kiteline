@@ -539,6 +539,11 @@ class MobileServer:
             if isinstance(result, tuple):
                 return thumb_reply(result[0], result[1], request, "todo|%s" % request.query.get("ref", ""))
             return Response.json(result, status)
+        if path == "/api/limit-resume":
+            # 额度用完后的接续：自动继续的开关、单个会话取消 / 现在继续 / 移交给另一家 agent（见 limit_resume.py）
+            # 会话用 ?key= 指定：互联电脑上的会话整条转给那台（forward_target 认的是 query 里的 key）
+            status, result = self.app.limit_resume.handle(method, dict(request.json or {}, key=request.query.get("key", "")))
+            return Response.json(result, status)
         if path == "/api/tabgroups" or path.startswith("/api/tabgroups/"):
             status, result = self.app.tab_groups.handle(method, path, request.json)
             return Response.json(result, status)

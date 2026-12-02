@@ -1,10 +1,25 @@
 # Kiteline Release Notes
 
+## 3.49.68（2026-12-03）
+
+### New Features
+
+- **Resume automatically after hitting the usage limit** (Mac, iPhone, iPad, WeChat Mini Program): When a session stops because the subscription usage limit was reached, a strip above the input box shows "Usage Limit Reached" and the time it continues automatically after the reset, and Kiteline sends "Continue" once the limit resets. Tap "⋯" to cancel the automatic resume, continue right away, or hand the work to another agent on the same computer: Kiteline prepares a handoff record (what you said and the previous agent's replies), and the new agent reads it, checks the project and tests, and then carries on without undoing existing changes. Sessions that stopped long ago are not woken up automatically.
+- **Handle members' requests in the group** (Mac, iPhone, iPad, WeChat Mini Program): When a group member stops to wait for you to approve a permission, approve a plan, or answer a question, the confirmation card now appears right above the group chat input box, so you no longer need to open that member's session. When several members are waiting, the card shows a tab for each of them.
+- **Team templates** (Mac, iPhone, iPad, WeChat Mini Program): Tap "Save as Team Template" in the group member panel to save each member's computer, project, role, responsibilities, model, and other settings. When creating a group later, pick the template at the top to bring up the same team in one step.
+- **Interrupt and redirect** (Mac, iPhone, iPad, WeChat Mini Program): When you mention members in a group message, turn on "Interrupt and Redirect" in the recipient menu. The mentioned members stop what they are doing, receive your new instructions, check the current state of the project, and continue in the new direction without overwriting other members' changes.
+
+### Improvements
+
+- **Reviewers and researchers are read-only by default** (Mac, iPhone, iPad): Members added with a review or research role are read-only by default: they read the code and report findings without modifying files. You can change this in member settings. Members brought in by the group lead never get more permissions than the lead.
+- **Reassigned tasks pick up where they left off** (Mac, iPhone, iPad): When a group task is sent back or reopened and assigned again, the member is reminded to check how far the earlier work got, the state of the project, and the latest group messages before continuing.
+
 ## 3.49.67（2026-12-03）
 
 ### New Features
 
 - **Connect computers through the relay** (Mac, iPhone, iPad): When two linked computers are not on the same network and neither has a public address, a computer with Kiteline Pro now connects to the other through the Kiteline relay (end-to-end encrypted; the relay cannot read the content), and switches back to a direct connection as soon as one is available. Local network, public IP, and your own mesh network remain free. Computers are not sold separately: after you subscribe on iPhone, iPad, or the WeChat Mini Program, the phone activates Pro for the computer it is connected to, or you can activate it by scanning the code in Settings › Remote Access on the computer. When adding a Kiteline computer whose address you don't know, leave the address blank and enter only the verification code to add it through the relay. The Sources page shows when a computer is connected through the relay.
+- **Manage group members in the WeChat Mini Program** (WeChat Mini Program): The group chat page now shows a member bar at the top, with the lead first; tap a member to view and change its settings. In "Manage Members", tick an agent to add it to the group: choose a computer and project, and Kiteline starts a background session for it and adds it to the group. You can also appoint the lead, set roles and responsibilities, choose the model and thinking effort, lock settings, or remove members, just as on iPhone.
 
 ### Improvements
 
@@ -13,6 +28,7 @@
 
 ### Fixes
 
+- **Project split views are kept after reopening** (Mac): In the new layout, when the same project is on several devices, reopening Kiteline or a device connecting a little later could replace the project's multi-column split view with an old single-tab layout. Your split panes and tabs are now kept as they were.
 - **Voice button and keyboard in the New Task panel** (iPhone, WeChat Mini Program): While recording, "Release to Transcribe" no longer wraps into a vertical column and the button keeps a steady height, filling the space to the right of "+" and "Paste". When the keyboard appears, the whole panel moves above it so "Start" is always tappable, and longer content scrolls inside the panel. Tap an empty area of the panel, drag its content, or tap outside the panel to dismiss the keyboard.
 
 ## 3.49.66（2026-12-03）

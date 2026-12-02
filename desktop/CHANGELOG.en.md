@@ -1,5 +1,19 @@
 # Kiteline for Windows and Linux — Release Notes
 
+## 1.0.71（2026-12-03）
+
+### New Features
+
+- **Resume automatically after hitting the usage limit** (Windows, Linux): When a session stops because the subscription usage limit was reached, a strip above the input box shows "Usage Limit Reached" and the time it continues automatically after the reset, and Kiteline sends "Continue" once the limit resets. Click "⋯" to cancel the automatic resume, continue right away, or hand the work to another agent on the same computer: Kiteline prepares a handoff record (what you said and the previous agent's replies), and the new agent reads it, checks the project and tests, and then carries on without undoing existing changes. Sessions that stopped long ago are not woken up automatically.
+- **Handle members' requests in the group** (Windows, Linux): When a group member stops to wait for you to approve a permission, approve a plan, or answer a question, the confirmation card now appears right above the group chat input box, so you no longer need to open that member's session. When several members are waiting, the card shows a tab for each of them.
+- **Team templates** (Windows, Linux): Click "Save as Team Template" in the group member panel to save each member's computer, project, role, responsibilities, model, and other settings. When creating a group later, pick the template at the top to bring up the same team in one step.
+- **Interrupt and redirect** (Windows, Linux): When you mention members in a group message, turn on "Interrupt and Redirect" in the recipient menu. The mentioned members stop what they are doing, receive your new instructions, check the current state of the project, and continue in the new direction without overwriting other members' changes.
+
+### Improvements
+
+- **Reviewers and researchers are read-only by default** (Windows, Linux): Members added with a review or research role are read-only by default: they read the code and report findings without modifying files. You can change this in member settings. Members brought in by the group lead never get more permissions than the lead.
+- **Reassigned tasks pick up where they left off** (Windows, Linux): When a group task is sent back or reopened and assigned again, the member is reminded to check how far the earlier work got, the state of the project, and the latest group messages before continuing.
+
 ## 1.0.70（2026-12-03）
 
 ### New Features

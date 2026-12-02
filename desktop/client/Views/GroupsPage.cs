@@ -353,6 +353,9 @@ public sealed class GroupChatPage : Panel
     readonly StackPanel messages = new() { Spacing = 12, Margin = new Thickness(18, 12, 18, 16) };
     readonly ScrollViewer scroll;
     readonly ContentControl notice = new();
+    /// 成员在等确认时，输入栏上方的确认卡片（几位同时在等时上面一排标签，每位一个；同 iOS / Mac 版 GroupPrompts）
+    readonly ContentControl prompts = new();
+    string? promptPick, promptSignature, promptLoaded;
     /// 输入栏：就是会话的输入栏（发图、粘贴截图、常用语都一样），发到群里；下面那排是「发给全部成员 ⌄」
     readonly Composer composer;
     int shownCount = -1;
@@ -368,9 +371,11 @@ public sealed class GroupChatPage : Panel
         dock = new DockPanel();
         DockPanel.SetDock(deck, Dock.Bottom);
         DockPanel.SetDock(notice, Dock.Bottom);
+        DockPanel.SetDock(prompts, Dock.Bottom);
         DockPanel.SetDock(strip, Dock.Top);
         DockPanel.SetDock(boardStrip, Dock.Top);
         dock.Children.Add(deck);
+        dock.Children.Add(prompts);
         dock.Children.Add(notice);
         dock.Children.Add(strip);
         dock.Children.Add(boardStrip);
@@ -519,6 +524,53 @@ public sealed class GroupChatPage : Panel
             await GroupState.Shared.Delete(id);   // 开着它的标签由分屏关掉（见 ChatPanesView）
     }
 
+    /// 成员停下来等你（权限确认、批准计划、回答提问）：直接在群里处理，不用点进收在群里的席位会话
+    void UpdatePrompts(GroupInfo group)
+    {
+        var waiting = group.Members.Select(m => (member: m, session: AppModel.Shared.Session(m.Key)))
+            .Where(x => x.session is { IsWaiting: true, CanReply: true }).ToList();
+        if (waiting.Count == 0) { prompts.Content = null; promptSignature = null; return; }
+        var shown = waiting.FirstOrDefault(x => x.member.Key == promptPick);
+        if (shown.member is null) shown = waiting[0];
+        var session = shown.session!;
+        var chat = AppModel.Shared.Chat(session.Key);
+        var signature = string.Join(",", waiting.Select(x => x.member.Key)) + "|" + shown.member.Key + "|" + PromptCard.Current(session.Key, chat) + "|" + chat.AnsweredPrompt;
+        if (signature == promptSignature) return;
+        promptSignature = signature;
+        // 卡片要看这一轮停在哪个工具上：席位会话没在别处打开过，先把它的对话取下来，取完再画一遍
+        var load = session.Key + "|" + session.Blocking;
+        if (load != promptLoaded)
+        {
+            promptLoaded = load;
+            _ = Redraw(session.Key);
+            async Task Redraw(string key)
+            {
+                await AppModel.Shared.LoadHistory(key, false);
+                promptSignature = null;
+                Rebuild();
+            }
+        }
+        var stack = new StackPanel { Spacing = 6, Margin = new Thickness(0, 8, 0, 0) };
+        if (waiting.Count > 1)
+        {
+            var line = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Margin = new Thickness(24, 0) };
+            foreach (var (member, _) in waiting)
+            {
+                var key = member.Key;
+                var on = key == shown.member.Key;
+                var tap = new Tap(Ui.Text(group.Label(member), 12, on ? FontWeight.SemiBold : FontWeight.Normal, on ? "Accent" : "Text").Trim().MaxW(160).Pad(12, 0),
+                    () => { promptPick = key; promptSignature = null; Rebuild(); }, 14) { Height = 28, BorderThickness = new Thickness(on ? 1 : 0.6) };
+                tap.Keys(on ? "AccentFill14" : "Card", "Fill08");
+                tap.Res(Border.BorderBrushProperty, on ? "Accent" : "Fill08");
+                line.Children.Add(tap);
+            }
+            stack.Children.Add(new ScrollViewer { Content = line, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled });
+        }
+        else stack.Children.Add(Ui.Text(L("%@ 在等你确认", group.Label(shown.member)), 12, color: "Text2").Margin(26, 0, 26, 0));
+        if (PromptCard.Make(session, chat, double.PositiveInfinity) is Control card) stack.Children.Add(card);
+        prompts.Content = stack;
+    }
+
     void Rebuild()
     {
         if (GroupState.Shared.Group(id) is not GroupInfo group)
@@ -554,6 +606,7 @@ public sealed class GroupChatPage : Panel
             notice.Content = Ui.H(8, Ui.Sym("clock.arrow.circlepath", 12, "Text2"),
                 Ui.Text(L("成员会话都已关闭。发消息后会在原来的项目里恢复它们，接着协作。"), 12, color: "Text2", lines: 2).Wrap().Shrink()).Pad(16, 8).Res(Border.BackgroundProperty, "Fill03");
         else notice.Content = null;
+        UpdatePrompts(group);
         composer.Update(null);
         // notice 是后台单独说给某个成员的提示（「你是负责人」），不是群里的往来，不显示
         var list = GroupState.Shared.Messages(id).Where(m => m.Event != "notice").ToList();
@@ -623,6 +676,7 @@ public sealed class GroupChatPage : Panel
         string Names(IEnumerable<string> keys) => string.Join(L("、"), keys.Select(Name));
         var by = message.States.GroupBy(p => p.Value).ToDictionary(g => g.Key, g => g.Select(p => p.Key).OrderBy(k => k).ToList());
         var parts = new List<string>();
+        if (message.Steer && message.To is { Count: > 0 } steered) parts.Add(L("打断并纠偏 %@", Names(steered)));
         if (by.TryGetValue("sent", out var sent)) parts.Add(L("已送达 %@", Names(sent)));
         if (by.TryGetValue("filled", out var filled)) parts.Add(L("已填入 %@ 的输入框，未提交", Names(filled)));
         if (by.TryGetValue("pending", out var pending))
@@ -682,6 +736,37 @@ public static class GroupPicker
                     }, 10).Keys("Fill045", "Fill08"));
                 }
                 stack.Children.Add(Ui.Text(L("或者新建一个群："), 11.5, FontWeight.SemiBold, "Text2").Margin(0, 4, 0, 0));
+            }
+            // 用阵容模板建群：按模板在各自的电脑、项目里开会话，角色、模型、只读、负责人都照模板（同 iOS 版 templateList）
+            if (GroupState.TemplatesSupported)
+            {
+                var templateHost = new StackPanel { Spacing = 6, IsVisible = false };
+                stack.Children.Add(templateHost);
+                async void LoadTemplates()
+                {
+                    var templates = await GroupState.Shared.Templates();
+                    templateHost.Children.Clear();
+                    templateHost.IsVisible = templates.Count > 0;
+                    if (templates.Count == 0) return;
+                    templateHost.Children.Add(Ui.Text(L("用阵容模板建群"), 11.5, FontWeight.SemiBold, "Text2"));
+                    var card = new StackPanel { Spacing = 0 };
+                    foreach (var template in templates)
+                    {
+                        var t = template;
+                        var line = L("%@ 个成员", t.Seats.Count) + (t.Summary.Length == 0 ? "" : " · " + t.Summary);
+                        var row = new Tap(Ui.H(10, Ui.Sym("person.2", 14, "Text2"),
+                            Ui.VFill(1, Ui.Text(t.Name, 13).Trim(), Ui.Text(line, 11, color: "Text2").Trim()).Shrink(), new Spacer(4),
+                            new Tap(Ui.Sym("trash", 12, "Text2").Pad(6, 4), async () => { await GroupState.Shared.DeleteTemplate(t.Id); LoadTemplates(); }, 6)
+                                .Keys("Transparent", "Fill08").Tip(L("删除模板"))).Pad(10, 7), async () =>
+                        {
+                            if (await GroupState.Shared.Create([], "", t.Name, t.Seats) is string gid) { window?.Close(); MainModel.Shared.Selection = MainModel.GroupPrefix + gid; }
+                        }, 8).Keys("Transparent", "Fill05");
+                        card.Children.Add(row);
+                    }
+                    templateHost.Children.Add(new Border { Child = card, CornerRadius = new CornerRadius(12), Padding = new Thickness(2) }.Res(Border.BackgroundProperty, "Fill045"));
+                    templateHost.Children.Add(Ui.Text(L("或者勾选在跑的会话建群："), 11.5, FontWeight.SemiBold, "Text2").Margin(0, 4, 0, 0));
+                }
+                LoadTemplates();
             }
         }
         var sessions = model.Sessions;

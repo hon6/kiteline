@@ -40,6 +40,8 @@ struct GroupMember: Decodable, Identifiable, Hashable {
     var effort: String?
     /// Kiteline 为这个群开的会话（拉 agent 进群）
     var seat: Bool
+    /// 只读成员：只读代码、给结论，不改文件（评审、调研默认只读）
+    var readOnly: Bool
 
     var id: String { key }
     var sourceId: String { String(key.split(separator: "#", maxSplits: 1).first ?? "") }
@@ -59,6 +61,7 @@ struct GroupMember: Decodable, Identifiable, Hashable {
         model = c.text("model")
         effort = c.text("effort")
         seat = c.one("seat") ?? false
+        readOnly = c.one("readOnly") ?? false
     }
 
     /// 「gpu-server · content-studio」
@@ -88,6 +91,8 @@ struct GroupMessage: Decodable, Identifiable, Hashable {
     /// 任务板：计划卡片（负责人提交的计划）、拉人卡片（负责人的拉人请求编号）
     var plan: Bool
     var invite: String?
+    /// 用户「打断并纠偏」发的（电脑先停下了收件成员手上的事）
+    var steer: Bool
 
     var mine: Bool { from == "me" }
     var system: Bool { from == "system" }
@@ -146,6 +151,7 @@ struct GroupMessage: Decodable, Identifiable, Hashable {
         files = c.list("files")
         plan = c.one("plan") ?? false
         invite = c.text("invite")
+        steer = c.one("steer") ?? false
     }
 }
 
@@ -488,6 +494,8 @@ extension AppModel {
 
     /// 连着的电脑有群负责人、角色、拉 agent 进群（老版本电脑端没有：群聊页还是原来的成员面板）
     var supportsGroupRoles: Bool { hostFeatures.contains("groupRoles") }
+    /// 电脑支持阵容模板（存成员组合、一键建群）
+    var supportsGroupTemplates: Bool { hostFeatures.contains("groupTemplates") }
 
     /// 连着的电脑有任务板（计划确认、任务、约定、拉人许可）
     var supportsGroupBoard: Bool { hostFeatures.contains("groupBoard") }
@@ -535,11 +543,29 @@ extension AppModel {
     /// 不读整个会话列表：群聊页的每一行都调这个
     func title(of member: GroupMember) -> String { sessionTitles[member.key] ?? member.title }
 
-    /// 建群，返回群 id
-    func createGroup(keys: [String], topic: String, name: String? = nil) async -> String? {
+    /// 阵容模板（电脑上存的常用成员组合）
+    func groupTemplates() async -> [GroupTemplate] {
+        guard let reply = try? await api.get("/api/groups/templates"), let items = reply["items"] as? [[String: Any]] else { return [] }
+        return items.compactMap(GroupTemplate.init)
+    }
+
+    /// 把群现在的成员存成阵容模板
+    func saveGroupTemplate(_ id: String, name: String) async -> Bool {
+        let ok = await groupCall("/api/groups/template/save", ["id": id, "name": name])
+        if ok { flash(L("已存为阵容模板「%@」", name)) }
+        return ok
+    }
+
+    func deleteGroupTemplate(_ template: String) async {
+        _ = await groupCall("/api/groups/template/delete", ["template": template])
+    }
+
+    /// 建群，返回群 id。seats：按阵容模板一个个开会话
+    func createGroup(keys: [String], topic: String, name: String? = nil, seats: [[String: Any]] = []) async -> String? {
         do {
             var body: [String: Any] = ["keys": keys, "topic": topic]
             if let name { body["name"] = name }
+            if !seats.isEmpty { body["seats"] = seats }
             let data = try await api.postData("/api/groups/create", body: body)
             let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
             await groups.load(api)
@@ -595,12 +621,13 @@ extension AppModel {
 
     /// 在群里发话（可带图、文件）：发给全部成员（或 to 里的几个）；关了的成员电脑会先恢复它
     func sendToGroup(_ id: String, text: String, to: [String]?, images: [(name: String, data: Data, preview: Data)] = [],
-                     files: [(name: String, data: Data)] = []) async -> Bool {
+                     files: [(name: String, data: Data)] = [], steer: Bool = false) async -> Bool {
         let shown = text.isEmpty ? (images.isEmpty ? L("[文件]") : L("[图片]")) : text
         groups.markSending(id, shown, on: true)
         defer { groups.markSending(id, shown, on: false) }
         var body: [String: Any] = ["id": id, "text": text]
         if let to, !to.isEmpty { body["to"] = to }
+        if steer { body["steer"] = true }   // 打断并纠偏：电脑先按 Esc 停下这几位手上的事
         if !images.isEmpty { body["images"] = images.map { ["name": $0.name, "data": $0.data.base64EncodedString()] } }
         if !files.isEmpty { body["files"] = files.map { ["name": $0.name, "data": $0.data.base64EncodedString()] } }
         do {
@@ -628,4 +655,28 @@ extension AppModel {
             return false
         }
     }
+}
+
+/// 阵容模板：常用的成员组合，一键建群（GET /api/groups/templates）
+struct GroupTemplate: Identifiable, Hashable {
+    let id: String
+    let name: String
+    /// 原样交回建群接口的 seats（agent、sourceId、cwd、角色、模型、只读、负责人……）
+    let seats: [[String: Any]]
+    /// 一行说明：「负责人 · 前端 · 审查」
+    let summary: String
+
+    init?(_ raw: [String: Any]) {
+        guard let id = raw["id"] as? String, let seats = raw["seats"] as? [[String: Any]], !seats.isEmpty else { return nil }
+        self.id = id
+        name = raw["name"] as? String ?? ""
+        self.seats = seats
+        summary = seats.map { seat in
+            let role = seat["role"] as? String ?? (seat["project"] as? String ?? "")
+            return seat["lead"] as? Bool == true ? L("负责人") + (role.isEmpty ? "" : "·" + role) : role
+        }.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    static func == (a: GroupTemplate, b: GroupTemplate) -> Bool { a.id == b.id }
+    func hash(into hasher: inout Hasher) { hasher.combine(id) }
 }

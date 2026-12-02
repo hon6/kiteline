@@ -19,6 +19,8 @@ public sealed record GroupMember(string Key, string Title, string? Machine, stri
     public string? Effort { get; init; }
     public bool Lock { get; init; }
     public bool Seat { get; init; }
+    /// 只读成员：只读代码、给结论，不改文件（评审、调研默认只读）
+    public bool ReadOnly { get; init; }
     public string SourceId => Key.Split('#', 2)[0];
     public string AgentId => string.IsNullOrEmpty(Agent) ? Agents.DefaultId : Agent;
 
@@ -32,7 +34,7 @@ public sealed record GroupMember(string Key, string Title, string? Machine, stri
         n.Str("key") is string key ? new GroupMember(key, n.Str("title") ?? "", n.Str("machine"), n.Str("project"), n.Str("agent"))
         {
             Cwd = n.Str("cwd"), Role = n.Str("role"), Duty = n.Str("duty"), Model = n.Str("model"), Effort = n.Str("effort"),
-            Lock = n.Truthy("lock"), Seat = n.Truthy("seat"),
+            Lock = n.Truthy("lock"), Seat = n.Truthy("seat"), ReadOnly = n.Truthy("readOnly"),
         } : null;
 }
 
@@ -63,6 +65,8 @@ public sealed class GroupMessage
     /// 任务板：计划卡片（负责人提交的计划）、拉人卡片（请求编号）
     public bool Plan;
     public string? Invite;
+    /// 用户「打断并纠偏」发的（后台先停下了收件成员手上的事）
+    public bool Steer;
 
     public bool Mine => From == "me";
     public bool System => From == "system";
@@ -78,7 +82,7 @@ public sealed class GroupMessage
             To = n.Get("to") is JsonArray ? n.Strings("to") : null, States = Map(n.Get("states")), Notes = Map(n.Get("notes")),
             ItemId = n.Str("itemId"), Event = n.Str("event"), Args = n.Get("args") is JsonArray ? n.Strings("args") : [],
             Images = GroupMedia.List(n.Get("images")), Files = GroupMedia.List(n.Get("files")),
-            Plan = n.Truthy("plan"), Invite = n.Str("invite"),
+            Plan = n.Truthy("plan"), Invite = n.Str("invite"), Steer = n.Truthy("steer"),
         };
     }
 
@@ -359,13 +363,38 @@ public sealed partial class GroupState : ObservableObject
 
     // MARK: 操作
 
-    /// 建群，返回群 id
-    public async Task<string?> Create(IEnumerable<string> keys, string topic, string? name = null)
+    /// 电脑支持阵容模板（存成员组合、一键建群）
+    public static bool TemplatesSupported => AppModel.Shared.Features.Contains("groupTemplates");
+
+    /// 阵容模板（电脑上存的常用成员组合）
+    public async Task<List<GroupTemplate>> Templates()
+    {
+        try
+        {
+            var reply = await AppModel.Shared.Api.Get("/api/groups/templates");
+            return (reply.Arr("items") ?? []).Select(GroupTemplate.Parse).OfType<GroupTemplate>().ToList();
+        }
+        catch { return []; }
+    }
+
+    /// 把群现在的成员存成阵容模板
+    public async Task<bool> SaveTemplate(string id, string name)
+    {
+        var ok = await Call("/api/groups/template/save", new JsonObject { ["id"] = id, ["name"] = name });
+        if (ok) AppModel.Shared.Flash(L("已存为阵容模板「%@」", name));
+        return ok;
+    }
+
+    public Task<bool> DeleteTemplate(string template) => Call("/api/groups/template/delete", new JsonObject { ["template"] = template });
+
+    /// 建群，返回群 id。seats：按阵容模板一个个开会话
+    public async Task<string?> Create(IEnumerable<string> keys, string topic, string? name = null, JsonArray? seats = null)
     {
         try
         {
             var body = new JsonObject { ["keys"] = new JsonArray(keys.Select(k => (JsonNode)k).ToArray()), ["topic"] = topic };
             if (!string.IsNullOrEmpty(name)) body["name"] = name;
+            if (seats is { Count: > 0 }) body["seats"] = seats.DeepClone();
             var reply = await AppModel.Shared.Api.Post("/api/groups/create", body);
             await Load();
             return reply.Get("group").Str("id");
@@ -401,10 +430,11 @@ public sealed partial class GroupState : ObservableObject
     public static bool MediaSupported => AppModel.Shared.Features.Contains("groupMedia");
 
     /// 在群里发话（可带图）：发给全部成员（或 to 里的几个）；关了的成员后台会先恢复它
-    public async Task<bool> Send(string id, string text, IReadOnlyCollection<string>? to, IReadOnlyList<ComposeAttachment>? images = null)
+    public async Task<bool> Send(string id, string text, IReadOnlyCollection<string>? to, IReadOnlyList<ComposeAttachment>? images = null, bool steer = false)
     {
         var body = new JsonObject { ["id"] = id, ["text"] = text };
         if (to is { Count: > 0 }) body["to"] = new JsonArray(to.Select(k => (JsonNode)k).ToArray());
+        if (steer) body["steer"] = true;   // 打断并纠偏：后台先按 Esc 停下这几位手上的事
         if (images is { Count: > 0 })
             body["images"] = new JsonArray(images.Select(i => (JsonNode)new JsonObject { ["name"] = i.Name, ["data"] = Convert.ToBase64String(i.Data) }).ToArray());
         try
@@ -471,5 +501,20 @@ public static class GroupText
         if (a < 0) return "";
         var b = text.IndexOf(close, a + open.Length, StringComparison.Ordinal);
         return b < 0 ? "" : text[(a + open.Length)..b];
+    }
+}
+
+/// 阵容模板：常用的成员组合，一键建群（GET /api/groups/templates；同 iOS 版 GroupTemplate）
+public sealed record GroupTemplate(string Id, string Name, JsonArray Seats, string Summary)
+{
+    public static GroupTemplate? Parse(JsonNode? n)
+    {
+        if (n.Str("id") is not string id || n.Arr("seats") is not { Count: > 0 } seats) return null;
+        var summary = string.Join(" · ", seats.Select(seat =>
+        {
+            var role = seat.Str("role") ?? seat.Str("project") ?? "";
+            return seat.Truthy("lead") ? Lang.L("负责人") + (role.Length == 0 ? "" : "·" + role) : role;
+        }).Where(x => x.Length > 0));
+        return new GroupTemplate(id, n.Str("name") ?? "", (JsonArray)seats.DeepClone(), summary);
     }
 }

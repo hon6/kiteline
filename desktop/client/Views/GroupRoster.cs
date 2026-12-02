@@ -36,8 +36,14 @@ public sealed class GroupRosterPanel : StackPanel
     sealed record Draft
     {
         public bool Joined, Lead, Lock;
+        /// null = 跟着角色走（评审、调研默认只读，同电脑端 _review_role）
+        public bool? ReadOnly;
         public string Cwd = "", Role = "", Duty = "", Model = "", Effort = "";
     }
+
+    /// 评审、调研这类角色默认只读（判断和电脑端一致）
+    static bool ReviewRole(string role) =>
+        System.Text.RegularExpressions.Regex.IsMatch(role, "评审|审查|审核|审阅|调研|研究|review|research|audit", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
     /// 名单页的一行：一个 agent、它装在哪几台电脑上、群里哪几个成员是它
     sealed record Row(string Id, string Name, List<GroupAgentDevice> Devices, List<GroupMember> Members)
@@ -159,6 +165,14 @@ public sealed class GroupRosterPanel : StackPanel
         foreach (var row in rows) Children.Add(AgentCard(group, row));
         if (rows.Count == 0) Children.Add(Ui.Text(L("正在读取…"), 12, color: "Text2").HAlign(HorizontalAlignment.Center).Margin(0, 20, 0, 20));
         Children.Add(Ui.Text(L("勾选即参与；轻点 agent 设置角色、模型，装在多台电脑上的在里面选电脑。"), 11, color: "Text2", lines: 0).Wrap().Margin(2, 2, 2, 0));
+        // 存成阵容模板：下次新建群时一键照这套成员（电脑、项目、角色、模型、只读、负责人）开会话（同 iOS 版）
+        if (GroupState.TemplatesSupported && group.Members.Any(m => !string.IsNullOrEmpty(m.Cwd)))
+        {
+            var gid = group.Id;
+            var name = group.Name;
+            Children.Add(new Tap(Ui.H(6, Ui.Sym("square.and.arrow.down", 13, "Text"), Ui.Text(L("存为阵容模板"), 13)).HAlign(HorizontalAlignment.Center).Pad(10, 9),
+                () => _ = GroupState.Shared.SaveTemplate(gid, name), 10).Keys("Card", "Fill08").Margin(0, 6, 0, 0));
+        }
     }
 
     Control AgentCard(GroupInfo group, Row row)
@@ -221,7 +235,7 @@ public sealed class GroupRosterPanel : StackPanel
             fresh = new Draft
             {
                 Joined = true, Cwd = m.Cwd ?? "", Lead = group.Lead == member, Role = m.Role ?? "", Duty = m.Duty ?? "",
-                Model = m.Model ?? "", Effort = m.Effort ?? "", Lock = m.Lock,
+                Model = m.Model ?? "", Effort = m.Effort ?? "", Lock = m.Lock, ReadOnly = m.ReadOnly,
             };
         agentId = agent;
         sourceId = source;
@@ -314,6 +328,8 @@ public sealed class GroupRosterPanel : StackPanel
                     .Select(e => (L(Effort.Levels.FirstOrDefault(l => l.Id == (e.Length == 0 ? "auto" : e)).Name ?? e), draft.Effort == e, (Action)(() => Set(d => d with { Effort = e }))))));
 
             Children.Add(Switch(L("锁定"), L("角色、模型、思考强度只有我能改"), draft.Lock, v => Set(d => d with { Lock = v })).Margin(0, 14, 0, 0));
+            Children.Add(Switch(L("只读"), L("只读代码、给结论，不改文件；评审、调研默认只读"), draft.ReadOnly ?? ReviewRole(draft.Role),
+                v => Set(d => d with { ReadOnly = v })).Margin(0, 10, 0, 0));
 
             if (member is not null && session?.IsBusy == true && (draft.Model != baseline.Model || draft.Effort != baseline.Effort))
                 Children.Add(Note(L("正在进行中：模型和思考强度等这一步结束后生效")));
@@ -360,6 +376,7 @@ public sealed class GroupRosterPanel : StackPanel
                 if (now.Effort != was.Effort) changes["effort"] = now.Effort.Length == 0 ? null : now.Effort;
                 if (now.Lock != was.Lock) changes["lock"] = now.Lock;
                 if (now.Lead != was.Lead) changes["lead"] = now.Lead;
+                if (now.ReadOnly is bool readOnly && readOnly != (was.ReadOnly ?? false)) changes["readOnly"] = readOnly;
                 ok = await GroupState.Shared.SetMember(id, member.Key, changes);
             }
         }
@@ -372,6 +389,7 @@ public sealed class GroupRosterPanel : StackPanel
             if (now.Effort.Length > 0) settings["effort"] = now.Effort;
             if (now.Lock) settings["lock"] = true;
             if (now.Lead) settings["lead"] = true;
+            if (now.ReadOnly is bool readOnly) settings["readOnly"] = readOnly;
             ok = await GroupState.Shared.Seat(id, row.Id, sourceId, now.Cwd, settings);
             if (ok) AppModel.Shared.Flash(L("正在启动 %@，启动后自动加入群", row.Name));
         }

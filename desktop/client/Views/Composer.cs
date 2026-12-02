@@ -172,9 +172,11 @@ public sealed class Composer : StackPanel
         // 有负责人的群：不选时默认只发给负责人，「全部成员」要点一下
         var hasLead = GroupState.RolesSupported && info?.Lead is string leadKey && info.Member(leadKey) is not null;
         var everyone = target.Recipients.Contains(ComposeGroup.Everyone) || (!hasLead && picked.Count == 0);
-        var icon = Ui.Sym(picked.Count == 0 ? "person.2" : "person", 11, picked.Count == 0 ? "Text" : "Accent");
+        var steer = picked.Count > 0 && target.Recipients.Contains(ComposeGroup.Steer);
+        var icon = Ui.Sym(steer ? "hand.raised" : picked.Count == 0 ? "person.2" : "person", 11, picked.Count == 0 ? "Text" : "Accent");
         icon.FontWeight = FontWeight.SemiBold;
-        var label = Ui.Text(everyone ? L("发给全部成员") : picked.Count == 0 ? L("发给负责人") : L("只发给 %@", string.Join(L("、"), picked)), 11.5, color: picked.Count == 0 ? "Text" : "Accent");
+        var label = Ui.Text(everyone ? L("发给全部成员") : picked.Count == 0 ? L("发给负责人")
+            : steer ? L("打断并纠偏 %@", string.Join(L("、"), picked)) : L("只发给 %@", string.Join(L("、"), picked)), 11.5, color: picked.Count == 0 ? "Text" : "Accent");
         var content = Ui.H(4, icon, label.Shrink(), Ui.Sym("chevron.down", 9, picked.Count == 0 ? "Text" : "Accent"));
         if (picked.Count == 0) content.Opacity = 0.75;
         content.VerticalAlignment = VerticalAlignment.Center;
@@ -197,6 +199,12 @@ public sealed class Composer : StackPanel
                     if (!target.Recipients.Remove(m.Key)) target.Recipients.Add(m.Key);
                     Changed();
                 }, check: target.Recipients.Contains(m.Key) ? "checkmark" : null)),
+                // 打断并纠偏：点了名的成员先停下手上的事（等确认的等于拒绝），再收到这句话，并被提醒先查现状
+                .. ComposeGroup.SteerSupported && !none ? [Ui.Divider(), (Control)Ui.Item(L("打断并纠偏"), () =>
+                {
+                    if (!target.Recipients.Remove(ComposeGroup.Steer)) target.Recipients.Add(ComposeGroup.Steer);
+                    Changed();
+                }, check: target.Recipients.Contains(ComposeGroup.Steer) ? "checkmark" : null)] : Array.Empty<Control>(),
             ];
         });
         chip.Click = () => chip.ContextMenu?.Open(chip);
@@ -211,15 +219,19 @@ public sealed class Composer : StackPanel
         var target = group;
         // 有负责人的群：不点名时只发给负责人（由它拆任务、派活）；选了「全部成员」才发给所有人
         var lead = GroupState.RolesSupported ? GroupState.Shared.Group(target.Id)?.Lead : null;
+        var steer = target.Recipients.Remove(ComposeGroup.Steer);   // 纠偏只管这一句
+        if (steer) UpdateChips();
+        var picked = target.Recipients.ToList();
+        steer = steer && picked.Count > 0 && !picked.Contains(ComposeGroup.Everyone);
         var to = target.Recipients.Contains(ComposeGroup.Everyone) ? null
-            : target.Recipients.Count > 0 ? target.Recipients.ToList() : lead is not null ? new List<string> { lead } : null;
-        _ = SendToGroup(target, text, to, images);
+            : picked.Count > 0 ? picked : lead is not null ? new List<string> { lead } : null;
+        _ = SendToGroup(target, text, to, images, steer);
     }
 
-    async Task SendToGroup(ComposeGroup target, string text, List<string>? to, IReadOnlyList<ComposeAttachment> images)
+    async Task SendToGroup(ComposeGroup target, string text, List<string>? to, IReadOnlyList<ComposeAttachment> images, bool steer = false)
     {
         // 没发出去：把字放回输入框（输入框这时还空着的话）
-        if (!await GroupState.Shared.Send(target.Id, text, to, images) && text.Length > 0 && (input.Text ?? "").Length == 0) input.Text = text;
+        if (!await GroupState.Shared.Send(target.Id, text, to, images, steer) && text.Length > 0 && (input.Text ?? "").Length == 0) input.Text = text;
     }
 
     /// 常用语：点一下直接发，右键放进输入框；最后一个铅笔去编辑
@@ -357,6 +369,9 @@ public sealed class ComposeGroup(string id)
     public string Key => MainModel.GroupPrefix + Id;
     /// Recipients 里放这个 = 明确要发给全部成员（有负责人的群，不选时默认只发给负责人）
     public const string Everyone = "*";
+    /// Recipients 里放这个 = 打断并纠偏：先停下点名的成员手上的事，再把这句话送进去（只在点了名时有效）
+    public const string Steer = "!steer";
+    public static bool SteerSupported => AppModel.Shared.Features.Contains("groupSteer");
 }
 
 /// 细线圆圈里一个方块（停止）或加号（同 Mac 版 CircleGlyph）：圈 30，占位 34×38

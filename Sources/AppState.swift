@@ -73,6 +73,7 @@ final class AppState {
             P2P.shared.start(relay: config.mobile.effectiveRelay, httpsPort: config.mobile.effectiveHTTPSPort)
         }
         DailyReport.shared.start()
+        LimitResume.shared.start()   // 额度用完后：到恢复时间自动继续，或移交给另一家 agent
         BudgetWatch.shared.start()
         Scheduler.shared.start()
         WaitingReminder.shared.start()
@@ -456,6 +457,7 @@ final class AppState {
             if let error = snap.error, snap.act == .idle {
                 item["error"] = error.display
                 item["errorKind"] = error.kind
+                if error.kind == "limit", let resume = LimitResume.shared.payload(record.key) { item["autoResume"] = resume }
             }
             if let value = snap.blockingDescription, snap.act == .waiting { item["blocking"] = value }
             if let value = snap.pendingTool { item["pendingTool"] = value }
@@ -503,7 +505,7 @@ final class AppState {
             // translate = 能代手机翻译消息（/api/translate）；translateLocal = 能只在电脑本机翻（macOS 26 起的系统翻译）
             // renameSource = 手机能给设备起别名（/api/sources/rename，记在设备所在的电脑上）
             // editorWindows = 能列出、关掉没有会话在运行的 VS Code 窗口（/api/editor/windows，hosted.closeEditor 是自动关的开关）
-            "features": ["files", "groups", "groupMedia", "groupRoles", "groupBoard", "hostUpdate", "share", "dirs", "hostedSetup", "translate", "tabGroups", "brag", "renameSource", "restart", "editorWindows", "favoriteEdit", "newSessionOnce", "fileCards", "folder"]
+            "features": ["files", "groups", "groupMedia", "groupRoles", "groupBoard", "groupTemplates", "groupPrompts", "limitResume", "groupSteer", "hostUpdate", "share", "dirs", "hostedSetup", "translate", "tabGroups", "brag", "renameSource", "restart", "editorWindows", "favoriteEdit", "newSessionOnce", "fileCards", "folder"]
                 + (HostTranslate.localAvailable ? ["translateLocal"] : []),
             "hosted": ["tipOff": config.mobile.hostedTipOff, "closeEditor": config.mobile.hostedCloseEditor],
         ]

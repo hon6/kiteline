@@ -45,7 +45,7 @@ JSON
 CCPULSE_CONFIG_DIR="$TMP/config" CCPULSE_DRY_RUN=1 CCPULSE_FAKE_TRANSCRIPT="帮我看一下首页的按钮" \
   CCPULSE_SESSIONS_DIR="$TMP/fake/sessions" CCPULSE_DATA_DIR="$TMP/fake/data" CLAUDE_CONFIG_DIR="$TMP/fake/claude" CODEX_HOME="$TMP/codex" DSH_HOME="$TMP/dsh" CCPULSE_PROMA_DIR="$TMP/proma" \
   XDG_CONFIG_HOME="$TMP/xdg-config" XDG_DATA_HOME="$TMP/xdg-data" \
-  "$APP/Contents/MacOS/Kiteline" --selftest-exit 300 >/dev/null 2>&1 &
+  "$APP/Contents/MacOS/Kiteline" --selftest-exit 600 >/dev/null 2>&1 &
 APP_PID=$!
 for _ in $(seq 1 40); do
   curl -s -o /dev/null "http://127.0.0.1:$PORT/" && break
