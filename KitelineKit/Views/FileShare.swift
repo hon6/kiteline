@@ -163,8 +163,10 @@ final class FileOpener {
     private var source: PreviewSource?
     #endif
 
-    /// path：消息里写的路径（绝对、~/ 开头，或相对会话目录）；share = 取回后直接弹分享面板，不先预览
-    func open(_ model: AppModel, key: String, path: String, share: Bool = false, reveal: Bool = false) {
+    /// path：消息里写的路径（绝对、~/ 开头，或相对会话目录）；share = 取回后直接弹分享面板，不先预览；
+    /// download = 存下来（手机：存到「文件」App；Mac：存进「下载」文件夹并在访达中选中，本机的文件直接在访达中显示）
+    /// forward = 取回后放进「发送到会话」面板（手机），选个会话转发过去
+    func open(_ model: AppModel, key: String, path: String, share: Bool = false, reveal: Bool = false, download: Bool = false, forward: Bool = false) {
         let cwd = model.session(key)?.cwd ?? model.pastMeta[key]?.cwd
         #if os(macOS)
         // 会话就在这台 Mac 上：原文件直接用默认的 App 打开（改了存回原处），不用取一份副本
@@ -172,9 +174,17 @@ final class FileOpener {
             var local = (path as NSString).expandingTildeInPath
             if !local.hasPrefix("/"), let cwd { local = (cwd as NSString).appendingPathComponent(local) }
             if FileManager.default.fileExists(atPath: local) {
-                NSWorkspace.shared.open(URL(fileURLWithPath: local))
+                if download { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: local)]) } else { NSWorkspace.shared.open(URL(fileURLWithPath: local)) }
                 return
             }
+        }
+        #endif
+        #if os(iOS)
+        // 转发到会话：电脑那头一个文件最多收 25 MB（图片会压缩，不受限），大的先说清楚，不白取一趟
+        if forward, let size = FileCardStore.shared.info(key, path)?.size, size > InboundFiles.maxFile,
+           UTType(filenameExtension: (path as NSString).pathExtension)?.conforms(to: .image) != true {
+            model.flash(L("文件超过 25 MB，无法转发到会话；可以转发到其他 App"))
+            return
         }
         #endif
         task?.cancel()
@@ -187,6 +197,15 @@ final class FileOpener {
             guard let model else { return }
             let progress = Progress()
             do {
+                // 超过 45 MB 的（录屏、大视频）：整份取有 50 MB 上限，电脑端支持时一段一段取（每段 8 MB），直接写进文件
+                let known = FileCardStore.shared.info(key, path)
+                if model.hostFeatures.contains("fileCards"), let size = known?.size, size > 45 * 1024 * 1024, known?.secret != true {
+                    let file = try await Self.fetchInChunks(model, query: query, size: size, name: name)
+                    guard !Task.isCancelled else { return }
+                    model.hold(nil)
+                    finish(file, model: model, share: share, download: download, forward: forward)
+                    return
+                }
                 let data = try await model.api.data("/api/download", query) { received, total in
                     guard total > 0 else { return }
                     let percent = Int(received * 100 / total)
@@ -200,17 +219,42 @@ final class FileOpener {
                 guard !Task.isCancelled else { return }
                 let file = try Self.save(data, name: name)
                 model.hold(nil)
-                present(file, share: share)
+                finish(file, model: model, share: share, download: download, forward: forward)
             } catch is CancellationError {
             } catch let error as APIError where error.data["secret"] as? Bool == true {
                 model.hold(nil)
-                confirmSecret(name) { self.open(model, key: key, path: path, share: share, reveal: true) }
+                confirmSecret(name) { self.open(model, key: key, path: path, share: share, reveal: true, download: download, forward: forward) }
             } catch {
                 guard !Task.isCancelled else { return }
                 model.hold(nil)
                 model.flash(L("无法取回文件：%@", error.localizedDescription))
             }
         }
+    }
+
+    /// 大文件分段取回，边取边写进临时文件（不整份放在内存里），进度每 5% 刷一次提示
+    private static func fetchInChunks(_ model: AppModel, query: [String: String], size: Int, name: String) async throws -> URL {
+        let file = try save(Data(), name: name)
+        let handle = try FileHandle(forWritingTo: file)
+        defer { try? handle.close() }
+        var offset = 0, shown = -1
+        let chunk = 8 * 1024 * 1024
+        while offset < size {
+            try Task.checkCancellation()
+            var q = query
+            q["offset"] = "\(offset)"
+            q["length"] = "\(min(chunk, size - offset))"
+            let data = try await model.api.data("/api/download", q)
+            guard !data.isEmpty else { break }
+            handle.write(data)
+            offset += data.count
+            let percent = offset * 100 / max(size, 1)
+            if percent / 5 != shown {
+                shown = percent / 5
+                model.hold(L("正在从电脑取回「%@」… %@%%", name, "\(percent)"))
+            }
+        }
+        return file
     }
 
     /// 群里发的文件（存在电脑上）：取回后预览，同上
@@ -253,6 +297,39 @@ final class FileOpener {
         return file
     }
 
+    private func finish(_ file: URL, model: AppModel, share: Bool, download: Bool, forward: Bool) {
+        #if os(iOS)
+        if forward { Haptics.tap(); InboundFiles.shared.receive(file); return }
+        #endif
+        if download { keep(file, model: model) } else { present(file, share: share) }
+    }
+
+    /// 下载：手机上弹「存储到文件」（选位置存一份）；Mac 上放进「下载」文件夹（重名加序号）并在访达中选中
+    private func keep(_ file: URL, model: AppModel) {
+        #if os(iOS)
+        Haptics.tap()
+        let picker = UIDocumentPickerViewController(forExporting: [file], asCopy: true)
+        SystemShare.show(picker)
+        #else
+        let fm = FileManager.default
+        let folder = fm.urls(for: .downloadsDirectory, in: .userDomainMask).first ?? fm.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")
+        let base = file.deletingPathExtension().lastPathComponent, ext = file.pathExtension
+        var target = folder.appendingPathComponent(file.lastPathComponent)
+        var n = 2
+        while fm.fileExists(atPath: target.path) {
+            target = folder.appendingPathComponent(ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)")
+            n += 1
+        }
+        do {
+            try fm.copyItem(at: file, to: target)
+            NSWorkspace.shared.activateFileViewerSelecting([target])
+            model.flash(L("已存到「下载」文件夹：%@", target.lastPathComponent))
+        } catch {
+            model.flash(L("无法保存文件：%@", error.localizedDescription))
+        }
+        #endif
+    }
+
     private func present(_ file: URL, share: Bool) {
         #if os(iOS)
         Haptics.tap()
@@ -270,7 +347,7 @@ final class FileOpener {
         let source = PreviewSource(file)
         self.source = source
         controller.dataSource = source
-        SystemShare.top?.present(controller, animated: true)
+        SystemShare.show(controller)
         #else
         NSWorkspace.shared.open(file)
         #endif
@@ -283,7 +360,7 @@ final class FileOpener {
         let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: L("取消"), style: .cancel))
         alert.addAction(UIAlertAction(title: L("仍然取回"), style: .default) { _ in proceed() })
-        SystemShare.top?.present(alert, animated: true)
+        SystemShare.show(alert)
         #else
         let alert = NSAlert()
         alert.messageText = message

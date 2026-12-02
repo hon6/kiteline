@@ -104,7 +104,7 @@ class P2P:
         if self._lib:
             self._lib.tars_p2p_allow(",".join(self.devices.p2p_ids).encode("utf-8"))
 
-    def open_pairing(self, code=None, fingerprint=None, on_conflict=None, current_code=None):
+    def open_pairing(self, code=None, fingerprint=None, on_conflict=None, current_code=None, mk=None):
         """显示配对码时：10 分钟内放没绑定的手机经中继连进来配对，并把配对码的哈希和本机公钥报给 Kiteline 服务器。
         服务器回 409（这个码正被别的电脑占着）就调 on_conflict 换码"""
         if not self._lib:
@@ -122,7 +122,10 @@ class P2P:
             if not node or not relay or (current_code and current_code() != code):
                 return
             key = hashlib.sha256(("kiteline-pair/%s" % code).encode("utf-8")).hexdigest()
-            body = json.dumps({"key": key, "id": node, "relay": relay, "fp": fingerprint or ""}).encode("utf-8")
+            entry = {"key": key, "id": node, "relay": relay, "fp": fingerprint or ""}
+            if mk:
+                entry["mk"] = mk() if callable(mk) else mk   # 小程序通道公钥：别的 Kiteline 电脑凭验证码经中继添加本机时用（peers.add）
+            body = json.dumps(entry).encode("utf-8")
             request = urllib.request.Request(PAIR_GATEWAY + "/announce", data=body, method="POST",
                                              headers={"Content-Type": "application/json"})
             try:

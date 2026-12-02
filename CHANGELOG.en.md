@@ -1,5 +1,49 @@
 # Kiteline Release Notes
 
+## 3.49.67（2026-12-03）
+
+### New Features
+
+- **Connect computers through the relay** (Mac, iPhone, iPad): When two linked computers are not on the same network and neither has a public address, a computer with Kiteline Pro now connects to the other through the Kiteline relay (end-to-end encrypted; the relay cannot read the content), and switches back to a direct connection as soon as one is available. Local network, public IP, and your own mesh network remain free. Computers are not sold separately: after you subscribe on iPhone, iPad, or the WeChat Mini Program, the phone activates Pro for the computer it is connected to, or you can activate it by scanning the code in Settings › Remote Access on the computer. When adding a Kiteline computer whose address you don't know, leave the address blank and enter only the verification code to add it through the relay. The Sources page shows when a computer is connected through the relay.
+
+### Improvements
+
+- **Project blank page lists active sessions first** (Mac): In the new layout, when a project has no open tabs, or you open a blank tab or split pane, sessions in this project that are still running but not open in a tab now appear above "History", with those awaiting confirmation first. Click one to open it in place.
+- **Group members can no longer impersonate you** (Mac, iPhone, iPad): Messages that agents post in a session group are now clearly marked as member messages, so other members will not mistake them for your requests even if they imitate the format of your messages. Before deleting data, pushing or publishing, or changing permissions, members check with you first.
+
+### Fixes
+
+- **Voice button and keyboard in the New Task panel** (iPhone, WeChat Mini Program): While recording, "Release to Transcribe" no longer wraps into a vertical column and the button keeps a steady height, filling the space to the right of "+" and "Paste". When the keyboard appears, the whole panel moves above it so "Start" is always tappable, and longer content scrolls inside the panel. Tap an empty area of the panel, drag its content, or tap outside the panel to dismiss the keyboard.
+
+## 3.49.66（2026-12-03）
+
+### New Features
+
+- **Group lead and roles** (Mac, iPhone, iPad): appoint one member of a session group as the lead to break down the work, assign the other members, and review results. Each member can have a role (front end, back end, testing, or a custom one) and a one-sentence responsibility. With a lead in place, your messages go to the lead by default and members report back to the lead first; you can still address everyone or specific members.
+- **Add agents to a group directly** (Mac, iPhone, iPad): the members panel lists every agent available on your computers. Tick one and Kiteline starts a background session for it on the computer and project you choose, then adds it to the group. Agents on another computer linked to this one can join the same way; that computer starts the session with its own settings. These sessions stay inside the group instead of the session list, and you can open their progress from the member settings.
+- **Group task board** (Mac, iPhone, iPad): the lead breaks the work into tasks, notes who does each one and which tasks must finish first, assigns them in order, and reviews what members deliver. Agreements such as APIs and folders are recorded in the group and sent to members with their tasks. The top of the group page shows overall progress and any tasks awaiting review or blocked; tap it to open the task board, where you can also mark tasks as done, reopen them or cancel them. Plans from the lead come to you for approval first and are assigned only after you approve, or you can comment so the lead revises them; whenever the lead wants to add another agent to the group, it needs your permission. When everything is done you are notified and the lead reports the results to you.
+- **@ mentions in groups** (Mac, iPhone, iPad): type "@" in the group message box to list the members above it; tap one to send the message only to that member, or choose Everyone to send it to all members.
+- **Model and thinking effort per member** (Mac, iPhone, iPad): choose a model and thinking effort for each member in its settings; the model list follows the computer that member runs on. Changes apply after you select OK.
+- **Group pages are easier to tell apart** (Mac, iPhone, iPad): group pages and their tabs use a slightly warmer background, member avatars show each agent's logo, and a row at the top shows the lead and every member's role.
+- **Files in conversations appear as cards** (Mac, iPhone, iPad): files mentioned in replies and attachments you send now show as cards with the file name, size, modification time and location. Tap a PDF, Word document, spreadsheet or presentation to preview it, or download it to keep a copy; images are shown directly. Cards appear only for files that actually exist on the computer, so a file name mentioned in a reply that can’t be found there no longer shows up as a card.
+- **Play audio and video right in the card** (Mac, iPhone, iPad): videos show a poster, duration and dimensions, with a progress bar, skip back and forward, playback speed, rotation and full screen; audio cards have a progress bar and playback speed. Playback starts while the file is still downloading, and large files download in parts so transfers are less likely to fail.
+- **Show a file in its folder** (Mac, iPhone, iPad): touch and hold or right-click a file card and choose “Show in Folder”. If the file is on this Mac, it’s selected in Finder; on iPhone and iPad, or when the file is on another computer, Kiteline lists that folder with the file selected, where you can open subfolders, go up a level and tap other files to preview them.
+- **Forward files to another session or app** (iPhone, iPad): touch and hold a file card and choose “Forward to Session” to add the file to the Send to Session panel, add a note and send it to any session or a new one; choose “Forward to Another App” to send it to WeChat, AirDrop and more.
+- **Find in chat history** (Mac, iPhone, iPad): browse what has appeared in a conversation by category — images, files, video, audio, links, web pages and replies — with a count on each tab; filter by name, path, URL or text in the search field, and tap any item to jump to it in the conversation.
+
+### Improvements
+
+- **Faster switching between projects and session groups** (Mac): with several columns open, switching between the projects at the top or between session groups no longer waits for every column to lay out again; the projects you viewed most recently stay ready and appear at once when you switch back. While the computer is idle, Kiteline also prepares the other projects you have opened, so even the first switch to one of them no longer waits
+- **The limits panel can be hovered and clicked** (Mac, new layout): the limits panel that appears when you rest the pointer on the usage area of the status bar now opens where the pointer is. You can move the pointer into the panel without it closing, and clicking it opens the usage report
+
+### Fixes
+
+- **“Send to Session” and other panels appeared light in Dark Mode** (iPhone, iPad): when Kiteline was set to dark but the system was light, panels such as Send to Session, Share, Save to Files and file previews still appeared light. They now follow Kiteline’s appearance.
+- **Switching the model of a background session no longer gets stuck** (Mac): newer versions of Claude Code ask for confirmation when switching models, and with nobody at the computer to answer, later messages and effort changes could not be delivered. When you switch the model from your phone or in group member settings, Kiteline now confirms it for you; switches you make yourself in the terminal still ask as usual.
+- **Blank conversation after reopening Kiteline** (Mac, iPhone, iPad): if the computer hosting a session had not connected yet at launch, a restored conversation could stay blank. Kiteline now reloads it automatically, and shows an explanation with a Retry button when it still cannot be loaded
+- **Blank conversation after opening another session's notification** (iPhone): opening a notification for a different session while viewing a conversation could show an empty page; the conversation now appears as expected
+- **Session groups created in the new layout are no longer emptied when you return to the classic layout** (Mac), and switching projects in the new layout no longer changes the sessions in your classic-layout groups
+
 ## 3.49.65（2026-12-02）
 
 ### New Features

@@ -507,7 +507,7 @@ struct TermScreen: UIViewRepresentable {
             })
             var top = view?.window?.rootViewController
             while let next = top?.presentedViewController { top = next }
-            top?.present(alert, animated: true)
+            SystemShare.show(alert, from: top)
         }
         TerminalColors.style(view, dark: dark)
         context.coordinator.attach(view)

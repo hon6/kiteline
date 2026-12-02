@@ -804,8 +804,66 @@ public sealed class SettingsWindow : Window
             Form.Row(L("连接"), Ui.H(6, Ui.Dot(7, dot), Ui.Text(text, 13, color: "Text2"))),
         ]));
         page.Children.Add(Form.Section(L("中继服务器"), [Form.Row(L("中继地址"), relay), Form.Row("", apply)]));
+        // 电脑之间经中继要 Kiteline Pro（同 Mac 版 RemotePane.peerRelaySection）；老版本的电脑端没有这个接口，不显示
+        JsonNode? pro = null;
+        try { pro = await Api.Get("/api/desktop/pro"); } catch (Kiteline.Net.ApiError) { }
+        if (pro is not null) page.Children.Add(ProSection(pro));
         return page;
     });
+
+    static readonly HttpClient codeHttp = new() { Timeout = TimeSpan.FromSeconds(15) };
+
+    /// 这台电脑的 Kiteline Pro：电脑端不卖，在 iPhone / iPad / 小程序上订阅过、连一次这台电脑就自动开通；没订阅的扫小程序码订阅
+    Control ProSection(JsonNode pro)
+    {
+        var on = pro.Truthy("pro");
+        var until = DateTimeOffset.FromUnixTimeSeconds((long)(pro.Num("until") ?? 0)).LocalDateTime;
+        var rows = new List<Control?>
+        {
+            Form.Row("Kiteline Pro", Ui.H(6, Ui.Dot(7, on ? "Green" : "Text3"),
+                Ui.Text(on ? L("已开通，有效期至 %@", L("%@年%@月%@日", until.Year, until.Month, until.Day)) : L("未开通"), 13, color: "Text2"))),
+        };
+        if (!on)
+        {
+            var code = new Image { Stretch = Stretch.Uniform };
+            var hint = Ui.Text(L("正在加载小程序码…"), 10.5, color: "Text2", lines: 0).Wrap().HAlign(HorizontalAlignment.Center).VAlign(VerticalAlignment.Center);
+            hint.TextAlignment = TextAlignment.Center;
+            var tile = new Border { Width = 112, Height = 112, CornerRadius = new CornerRadius(8), ClipToBounds = true, Padding = new Thickness(6), Child = new Panel { Children = { hint, code } } }
+                .Res(Border.BackgroundProperty, "Fill05");
+            if (pro.Str("bindcode") is { Length: > 0 } url)
+            {
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        var bytes = await codeHttp.GetByteArrayAsync(url);
+                        Dispatcher.UIThread.Post(() =>
+                        {
+                            try { code.Source = new Bitmap(new MemoryStream(bytes)); hint.IsVisible = false; }
+                            catch (Exception) { hint.Text = L("小程序码加载失败，请点「刷新状态」重试"); }
+                        });
+                    }
+                    catch (Exception) { Dispatcher.UIThread.Post(() => hint.Text = L("小程序码加载失败，请点「刷新状态」重试")); }
+                });
+            }
+            rows.Add(Form.Block(Ui.HTop(14, tile, Ui.VFill(6,
+                Ui.Text(L("开通方式"), 12, FontWeight.SemiBold),
+                Ui.Text(L("1. 已在 iPhone 或 iPad 上订阅：打开 Kiteline 连接这台电脑一次，即自动开通。"), 12, color: "Text2", lines: 0).Wrap(),
+                Ui.Text(L("2. 已在微信小程序中订阅：在小程序中连接这台电脑一次，即自动开通。"), 12, color: "Text2", lines: 0).Wrap(),
+                Ui.Text(L("3. 尚未订阅：用微信扫描左侧小程序码，订阅后即为这台电脑开通。"), 12, color: "Text2", lines: 0).Wrap()).Shrink())));
+        }
+        if (pro.Str("error") is { Length: > 0 } error) rows.Add(Form.Block(Ui.Text(error, 11.5, color: "Orange", lines: 0).Wrap()));
+        var refresh = Form.Button(L("刷新状态"), () => { });
+        refresh.Click = () =>
+        {
+            refresh.IsEnabled = false;
+            if (refresh.Child is TextBlock t) t.Text = L("正在查询…");
+            Post("/api/desktop/pro/refresh", new JsonObject(), _ => Select("remote"));
+        };
+        rows.Add(Form.Row("", refresh));
+        return Form.Section(L("电脑之间经中继"), rows,
+            L("互联的电脑在同一网络中，或可通过公网地址、自建组网直接连接时，免费使用。都无法直接连接时，经 Kiteline 中继连接（端到端加密），需要 Kiteline Pro。电脑端不单独购买，在 iPhone、iPad 或微信小程序上订阅即可。"));
+    }
 
     // MARK: 设备
 
@@ -923,7 +981,7 @@ public sealed class SettingsWindow : Window
                     new StackPanel { Spacing = 2, Children = {
                         Ui.Text(peer.Str("name") ?? "", 12.5, FontWeight.SemiBold).Trim(),
                         Ui.H(5, Ui.Dot(6, problem is null ? "Green" : "Red"),
-                             Ui.Text(problem is null ? L("已互联 · %@", (peer.Str("address") ?? "").Split(':')[0]) : problem, 11, color: "Text2").Trim().Shrink()) } }.Grow(),
+                             Ui.Text(problem is not null ? problem : peer.Str("via") == "relay" ? L("已互联 · 经 Kiteline 中继") : L("已互联 · %@", (peer.Str("address") ?? "").Split(':')[0]), 11, color: "Text2").Trim().Shrink()) } }.Grow(),
                     remove).Pad(8, 7));
                 if (i < peers.Count - 1) box.Children.Add(Ui.Rule("Separator", 0.5).Margin(46, 0, 0, 0));
             }
@@ -971,7 +1029,7 @@ public sealed class SettingsWindow : Window
         var reconnect = Form.Button(L("全部重新连接"), () => Post("/api/desktop/sources/reconnect", new JsonObject(), _ => { AppModel.Shared.Flash(L("正在重新连接")); Reload(); }));
         // 添加 Kiteline 电脑：输那台电脑的地址和它「手机访问」页上的 6 位验证码，那台电脑上点「允许」（同 Mac 版 AddPeerCard）
         var peerForm = new StackPanel { Spacing = 10, IsVisible = false };
-        var addressBox = Form.Field("", L("地址（IP 或域名，如 192.168.1.20；端口不是 8766 时写成 IP:端口）"), 460);
+        var addressBox = Form.Field("", L("地址（IP 或域名，如 192.168.1.20；端口不是 8766 时写成 IP:端口；留空则经中继）"), 460);
         var codeBox = Form.Field("", L("6 位验证码"), 460);
         var peerConfirm = Form.Button(L("添加"), () => { }, prominent: true);
         var openPeer = new Tap(Ui.H(6, Ui.Sym("desktopcomputer", 12, "Text"), Ui.Text(L("添加 Kiteline 电脑"), 13)).Pad(12, 0), null, 6) { Height = 28 }.Keys("Fill10", "Fill15")
@@ -981,11 +1039,11 @@ public sealed class SettingsWindow : Window
         {
             var address = (addressBox.Text ?? "").Trim();
             var code = new string((codeBox.Text ?? "").Where(char.IsDigit).ToArray());
-            if (address.Length == 0 || code.Length != 6) { message.IsVisible = true; message.Text = L("请输入对方电脑上显示的 6 位验证码"); return; }
+            if (code.Length != 6) { message.IsVisible = true; message.Text = L("请输入对方电脑上显示的 6 位验证码"); return; }
             peerConfirm.IsEnabled = false;
             if (peerConfirm.Child is TextBlock t) t.Text = L("等待对方电脑确认…");
             message.IsVisible = true;
-            message.Text = L("已发出请求，请在那台电脑上点「允许」（60 秒内）");
+            message.Text = address.Length == 0 ? L("正在经 Kiteline 中继查找这个验证码对应的电脑…") : L("已发出请求，请在那台电脑上点「允许」（60 秒内）");
             try
             {
                 await Api.Post("/api/desktop/sources/peer/add", new JsonObject { ["address"] = address, ["code"] = code });
@@ -1000,7 +1058,7 @@ public sealed class SettingsWindow : Window
         };
         codeBox.KeyDown += (_, e) => { if (e.Key == Key.Enter) peerConfirm.Click?.Invoke(); };
         peerForm.Children.Add(Ui.Text(L("添加 Kiteline 电脑"), 13, FontWeight.SemiBold));
-        peerForm.Children.Add(Ui.Text(L("在那台电脑上打开 Kiteline「设置 → 手机访问」，填入它的地址和页面上显示的 6 位验证码，再到那台电脑上点「允许」。两台电脑之间直接连接（局域网、公网 IP 或你自己的组网），不经过 Kiteline 的中继。"), 11.5, color: "Text2", lines: 0).Wrap());
+        peerForm.Children.Add(Ui.Text(L("在那台电脑上打开 Kiteline「设置 → 手机访问」，填入它的地址和页面上显示的 6 位验证码，再到那台电脑上点「允许」。两台电脑之间先直接连接（局域网、公网 IP 或你自己的组网，免费），都连不上（不在同一网络、对方没有公网地址）时，开通了 Kiteline Pro 的电脑会自动经 Kiteline 中继连接；不知道地址时，地址留空、只填验证码，也会经中继添加。"), 11.5, color: "Text2", lines: 0).Wrap());
         peerForm.Children.Add(addressBox);
         peerForm.Children.Add(codeBox);
         peerForm.Children.Add(Ui.H(10, new Spacer(), Form.Button(L("取消"), () => { peerForm.IsVisible = false; bottom.IsVisible = true; message.IsVisible = false; }), peerConfirm));

@@ -58,6 +58,44 @@ public static partial class FileLinks
         return DocumentExtensions.Contains(ext) ? text : null;
     }
 
+    [GeneratedRegex("`([^`\n]+)`")] private static partial Regex CodeSpan();
+    [GeneratedRegex("`[^`\n]*`")] private static partial Regex CodeSpanAll();
+
+    /// 一条消息里提到的文件：`代码` 里的和正文里的绝对路径，去重、按出现顺序（同 iOS / Mac 版 FileLink.mentions）
+    public static List<string> Mentions(string text)
+    {
+        var found = new List<string>();
+        foreach (Match m in CodeSpan().Matches(text))
+            if (Candidate(m.Groups[1].Value) is string path) found.Add(path);
+        var bare = CodeSpanAll().Replace(text, " ");
+        foreach (Match m in PlainPattern().Matches(bare)) found.Add(m.Value);
+        return found.Distinct().ToList();
+    }
+
+    /// 文件按什么样子显示（同 iOS / Mac 版 FileKind）
+    public static string Kind(string path) => Ext(path) switch
+    {
+        "png" or "jpg" or "jpeg" or "gif" or "heic" or "heif" or "webp" or "bmp" or "tif" or "tiff" or "svg" => "image",
+        "mp4" or "mov" or "m4v" or "avi" or "mkv" or "webm" or "3gp" or "wmv" or "flv" or "mpg" or "mpeg" => "video",
+        "mp3" or "m4a" or "wav" or "aac" or "flac" or "ogg" or "opus" or "aiff" or "aif" or "amr" or "wma" or "caf" => "audio",
+        "pdf" => "pdf",
+        "doc" or "docx" or "pages" or "rtf" or "odt" => "word",
+        "xls" or "xlsx" or "xlsm" or "csv" or "numbers" or "ods" or "tsv" => "sheet",
+        "ppt" or "pptx" or "key" or "odp" => "slides",
+        "html" or "htm" => "html",
+        "txt" or "md" or "markdown" or "log" or "json" or "jsonl" or "yaml" or "yml" or "xml" or "srt" or "vtt" or "epub" => "text",
+        "zip" or "rar" or "7z" or "gz" or "tgz" or "bz2" or "xz" or "tar" or "dmg" or "pkg" or "apk" or "ipa" or "exe" or "msi" or "deb" or "appimage" => "archive",
+        _ => "other",
+    };
+
+    /// 回复里提到了就画卡片的：办公文档、图片、音视频、网页、压缩包；代码文件不画，文本类只认绝对路径（同 iOS / Mac 版 FileKind.wantsCard）
+    public static bool WantsCard(string path) => Kind(path) switch
+    {
+        "other" => false,
+        "text" => IsAbsolute(path),
+        _ => true,
+    };
+
     /// 我发的消息里「[附件] 路径」那几行拆出来（画成文件卡片），剩下的是正文
     public static (string Text, List<string> Files) SplitAttached(string text)
     {

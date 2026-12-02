@@ -15,6 +15,8 @@ enum NewSession {
         var submitted: Bool
         var openedWindow: Bool
         var message: String
+        /// 后台起的会话的编号（会话群拉 agent 进群要用它认成员）
+        var sessionId: String? = nil
     }
 
     /// 自检用：最近一次（dry-run）要开的会话

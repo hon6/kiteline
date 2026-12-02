@@ -127,8 +127,8 @@ from urllib.parse import quote as url_quote
 from urllib.request import pathname2url
 
 PROTOCOL = 2
-WATCHER_VERSION = "2.38.20"
-FEATURES = ["rpc", "entries", "history", "media", "put_file", "tmux", "outbox", "git", "tests", "usage", "digest", "projects", "history_any", "search", "usage_report", "files", "worktree", "project_overview", "agents", "sys", "peers", "plugins", "skills", "machine_info", "todos", "todo_asks", "get_file", "fs", "repo", "limits", "term", "stage", "groups", "goal", "dirs", "brag", "bridge_bid", "term_run", "live", "bridge_wait", "landed"]
+WATCHER_VERSION = "2.38.22"
+FEATURES = ["rpc", "entries", "history", "media", "put_file", "tmux", "outbox", "git", "tests", "usage", "digest", "projects", "history_any", "search", "usage_report", "files", "worktree", "project_overview", "agents", "sys", "peers", "plugins", "skills", "machine_info", "todos", "todo_asks", "get_file", "fs", "repo", "limits", "term", "stage", "groups", "goal", "dirs", "brag", "bridge_bid", "term_run", "live", "bridge_wait", "landed", "file_cards", "finds", "folder"]
 TICK_SECONDS = 1.0
 HEARTBEAT_SECONDS = 10.0
 MESSAGE_MAX_CHARS = 600
@@ -2586,6 +2586,16 @@ def outbox_item(offset, entry):
             item["to"] = [str(x) for x in entry["to"]][:20]
         if entry.get("name"):
             item["name"] = str(entry["name"])[:40]
+        return item
+    if kind == "group_op":
+        # 群负责人对群的操作（group role：调整成员的角色、职责、模型、思考强度）：电脑端照做；对话里不认识的客户端显示 text
+        item = {"id": "o%d" % offset, "ts": entry.get("ts"), "t": "group_op", "op": str(entry.get("op") or ""), "group": entry.get("group") or "",
+                "target": str(entry.get("target") or ""), "text": entry.get("text") or ""}
+        # 任务板（group task / plan / note / invite，12-02 第二期）：action 哪种操作、task 任务编号、owner 执行者……
+        for field in ("role", "duty", "model", "effort", "action", "task", "title", "detail", "owner", "after", "note",
+                      "agent", "machine", "cwd", "why"):
+            if field in entry:
+                item[field] = entry[field]
         return item
     files = entry.get("files") if isinstance(entry.get("files"), list) else []
     if kind == "page":
@@ -6688,12 +6698,27 @@ HOST_GROUPS_FILE = os.path.join(DATA_DIR, "groups.json")
 GROUP_TEXT_MAX = 8000
 
 
-def save_host_groups(items):
-    """电脑端推来的会话群存一份（整份换掉）。一个群 = {id, name, autoName, topic?, paused?, members:[{key, sessionId, title, machine, project, live}], recent:[…]}"""
+def save_host_groups(items, owner=""):
+    """电脑端推来的会话群存一份。一个群 = {id, name, autoName, topic?, paused?, members:[{key, sessionId, title, machine, project, live}], recent:[…]}
+    owner：哪台 Kiteline 电脑推来的（电脑互联时，这台机器上的会话可能在另一台电脑建的群里；两台各推各的、各换各的那份，
+    不带 owner 的老版本电脑端算一台）。两周没再推的那份丢掉（那台电脑已经不连这里了）"""
     rows = [item for item in items or [] if isinstance(item, dict) and item.get("id")]
+    owner = str(owner or "")[:64]
+    try:
+        with open(HOST_GROUPS_FILE, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        data = {}
+    now = _now_ms()
+    owners = data.get("owners") if isinstance(data.get("owners"), dict) else {}
+    if not owners and data.get("items"):
+        owners = {"": {"at": data.get("at") or now, "items": data.get("items")}}   # 老格式：只有一份
+    owners = {key: value for key, value in owners.items()
+              if isinstance(value, dict) and now - (value.get("at") or 0) < 14 * 86400 * 1000 and key != owner}
+    owners[owner] = {"at": now, "items": rows}
     os.makedirs(DATA_DIR, exist_ok=True)
     with open(HOST_GROUPS_FILE + ".tmp", "w", encoding="utf-8") as handle:
-        handle.write(json.dumps({"at": _now_ms(), "items": rows}, ensure_ascii=False))
+        handle.write(json.dumps({"at": now, "owners": owners}, ensure_ascii=False))
     os.replace(HOST_GROUPS_FILE + ".tmp", HOST_GROUPS_FILE)
     return len(rows)
 
@@ -6705,6 +6730,9 @@ def _host_groups():
             data = json.load(handle)
     except (OSError, ValueError):
         return [], 0
+    if isinstance(data.get("owners"), dict):
+        rows = [g for value in data["owners"].values() if isinstance(value, dict) for g in value.get("items") or [] if isinstance(g, dict)]
+        return rows, data.get("at") or 0
     return [g for g in data.get("items") or [] if isinstance(g, dict)], data.get("at") or 0
 
 
@@ -6714,9 +6742,21 @@ def _my_groups(session_id):
             if any(isinstance(m, dict) and m.get("sessionId") == session_id for m in g.get("members") or [])]
 
 
-def _group_member_label(member):
+def _group_member_label(member, group=None):
+    """名单里的一个成员：角色（没有就用会话标题）+ 在哪 + 职责；负责人、用户锁定的标出来（带 group 时）"""
+    name = member.get("role") or member.get("title") or "会话"
+    if group and group.get("lead") and group.get("lead") == member.get("key") and name != "负责人":
+        name = "负责人·" + name
     where = " · ".join(x for x in (member.get("machine"), member.get("project")) if x)
-    return "%s（%s）" % (member.get("title") or "会话", where) if where else (member.get("title") or "会话")
+    text = "%s（%s）" % (name, where) if where else name
+    if group and member.get("duty"):
+        text += "：" + str(member["duty"])
+    if group and member.get("lock"):
+        text += "［用户锁定］"
+    return text
+
+
+GROUP_EVERYONE = ("all", "*", "全部", "全体", "所有人")
 
 
 def _pick_group(groups, wanted):
@@ -6737,7 +6777,15 @@ def _match_members(group, names, me):
     keys, unknown = [], []
     for name in names:
         low = name.strip().lower()
-        hits = [m for m in members if low and (low in (m.get("title") or "").lower() or low == (m.get("project") or "").lower()
+        if low in ("负责人", "lead", "leader"):
+            if group.get("lead") and any(m.get("key") == group["lead"] for m in members):
+                keys.append(group["lead"])
+            else:
+                unknown.append(name)
+            continue
+        # 先按角色认（群里按角色称呼），再按会话标题、项目、电脑名、会话 id 开头
+        hits = [m for m in members if low and low == str(m.get("role") or "").lower()] \
+            or [m for m in members if low and (low in (m.get("title") or "").lower() or low == (m.get("project") or "").lower()
                                                or low == (m.get("machine") or "").lower() or (m.get("sessionId") or "").startswith(low))]
         if len(hits) == 1:
             keys.append(hits[0].get("key"))
@@ -6755,7 +6803,8 @@ def _print_group(group, me, recent=8):
         if not isinstance(member, dict):
             continue
         tag = "你" if member.get("sessionId") == me else ("运行中" if member.get("live") else "已关闭（用户在群里发消息时会恢复）")
-        print("  · %s　%s" % (_group_member_label(member), tag))
+        print("  · %s　%s" % (_group_member_label(member, group), tag))
+    _print_board(group, me)
     rows = [r for r in group.get("recent") or [] if isinstance(r, dict)][-recent:]
     if rows:
         print("最近的群消息：")
@@ -6765,22 +6814,317 @@ def _print_group(group, me, recent=8):
             print("  [%s] %s：%s" % (when, row.get("fromTitle") or "?", text[:300] + ("…" if len(text) > 300 else "")))
 
 
+GROUP_TASK_STATES = {"todo": "待派发", "doing": "进行中", "review": "等验收", "done": "已完成", "blocked": "受阻", "dropped": "已取消"}
+
+
+def _print_board(group, me, full=False):
+    """任务板：每项任务一行（编号、状态、执行者、等哪几项），再是群约定"""
+    tasks = [t for t in group.get("tasks") or [] if isinstance(t, dict)]
+    members = {m.get("key"): m for m in group.get("members") or [] if isinstance(m, dict)}
+    if tasks:
+        done = sum(1 for t in tasks if t.get("state") == "done")
+        live = sum(1 for t in tasks if t.get("state") != "dropped")
+        plan = {"pending": "　计划等用户确认", "revise": "　用户对计划提了意见，改好后再 group plan"}.get(group.get("plan") or "", "")
+        if not plan and group.get("plan") != "approved" and group.get("confirmPlan") is not False and any(t.get("state") == "todo" for t in tasks):
+            plan = "　还没提交计划（拆完用 group plan 提交给用户确认，确认后才派发）"
+        print("任务板（%d/%d 完成）%s：" % (done, live, plan))
+        for task in tasks:
+            owner = members.get(task.get("owner"))
+            who = "你" if owner and owner.get("sessionId") == me else ((owner.get("role") or owner.get("title") or "会话") if owner else "未指派")
+            wait = [d for d in task.get("after") or [] if any(t.get("id") == d and t.get("state") not in ("done", "dropped") for t in tasks)]
+            tail = "　等 %s" % "、".join(wait) if wait and task.get("state") == "todo" else ""
+            print("  %s　[%s]　%s　· %s%s" % (task.get("id"), GROUP_TASK_STATES.get(task.get("state"), task.get("state")), task.get("title"), who, tail))
+            if task.get("note") and (full or task.get("state") in ("blocked", "review")):
+                print("      %s：%s" % ("原因" if task.get("state") == "blocked" else "交付", re.sub(r"\s+", " ", str(task["note"]))[:300]))
+    if group.get("agreements"):
+        print("群约定：")
+        for text in group["agreements"]:
+            print("  · %s" % text)
+
+
+def _group_board(action, groups, wanted, session_id, words, opts):
+    """group task / plan / note / invite：任务板。这里先照电脑端推来的那份核对（编号、谁能做），真正生效在电脑端（它再核对一遍）"""
+    me_cmd = self_command()
+    if not groups:
+        print("这个会话不在任何会话群里", file=sys.stderr)
+        return 4
+    group = _pick_group(groups, wanted)
+    if group is None:
+        print("这个会话在不止一个群里（或 --group 对不上），请用 --group 指定群", file=sys.stderr)
+        return 4
+    me = next((m for m in group.get("members") or [] if isinstance(m, dict) and m.get("sessionId") == session_id), {})
+    is_lead = bool(group.get("lead")) and group.get("lead") == me.get("key")
+    tasks = [t for t in group.get("tasks") or [] if isinstance(t, dict)]
+    sub = words[0] if action == "task" and words else ""
+    args = words[1:] if action == "task" else words
+    if action == "task" and sub in ("", "list", "ls"):
+        if not tasks and not group.get("agreements"):
+            print("任务板是空的%s" % ("：用 %s group task add \"标题\" --to 角色 加任务" % me_cmd if is_lead else "（负责人还没加任务）"))
+            return 0
+        _print_board(group, session_id, full=True)
+        return 0
+    own = action == "task" and sub in ("start", "done", "block")
+    if not own and not is_lead:
+        print("只有群负责人可以这样做（这个群%s）" % ("的负责人不是你" if group.get("lead") else "还没有负责人，由用户在 Kiteline 里指定"), file=sys.stderr)
+        return 4
+    entry = {"kind": "group_op", "op": action, "group": group.get("id") or ""}
+
+    def member_key(name):
+        if name.strip().lower() in ("我", "me", "self"):
+            return me.get("key")
+        keys, unknown = _match_members(group, [name], session_id)
+        if unknown or len(keys) != 1:
+            print("群里找不到「%s」（或不止一个对得上）。成员：" % name, file=sys.stderr)
+            for m in group.get("members") or []:
+                if isinstance(m, dict) and m.get("sessionId") != session_id:
+                    print("  · %s" % _group_member_label(m, group), file=sys.stderr)
+            return None
+        return keys[0]
+
+    def find(tid):
+        tid = (tid or "").strip().upper()
+        if not re.match(r"^T\d{1,4}$", tid):
+            print("任务编号写成 T1、T2 这样（group task list 看任务板）", file=sys.stderr)
+            return None
+        task = next((t for t in tasks if t.get("id") == tid), None)
+        if task is None and tid not in _local_task_ids(group.get("id")):
+            print("没有任务 %s（group task list 看任务板）" % tid, file=sys.stderr)
+            return None
+        return task or {"id": tid}
+
+    if action == "task" and sub == "add":
+        title = " ".join(args).strip()
+        if title == "-":
+            title = sys.stdin.read().strip()
+        if not title:
+            print("用法：%s group task add \"标题\" [--to 角色] [--after T1,T2] [--detail \"说明\"]" % me_cmd, file=sys.stderr)
+            return 2
+        entry.update(action="add", title=title[:80])
+        if opts.get("to"):
+            key = member_key(opts["to"])
+            if not key:
+                return 4
+            entry["owner"] = key
+        after = [x.strip().upper() for x in re.split(r"[,，\s]+", opts.get("after") or "") if x.strip()]
+        for tid in after:
+            if not find(tid):
+                return 4
+        if after:
+            entry["after"] = after
+        if opts.get("detail"):
+            entry["detail"] = opts["detail"].strip()[:1000]
+        entry["task"] = _next_task_id(group)
+        entry["text"] = "加任务 %s：%s" % (entry["task"], entry["title"])
+        append_outbox(session_id, entry)
+        ready = group.get("confirmPlan") is False or group.get("plan") == "approved"
+        print("已加任务 %s：%s%s。%s" % (entry["task"], entry["title"], "（%s）" % opts["to"] if opts.get("to") else "（还没指派，用 group task assign %s 角色）" % entry["task"],
+                                       "前置任务都完成后自动派发" if ready else "拆完后用 %s group plan \"一句话说明\" 提交给用户确认，确认后按依赖自动派发" % me_cmd))
+        return 0
+    if action == "task":
+        if sub not in ("start", "done", "block", "accept", "reject", "assign", "drop"):
+            print("不认识的任务操作：%s。用法：\n%s" % (sub, command_group.__doc__), file=sys.stderr)
+            return 2
+        task = find(args[0] if args else "")
+        if task is None:
+            return 4
+        rest = " ".join(args[1:]).strip()
+        if rest == "-":
+            rest = sys.stdin.read().strip()
+        if own and task.get("owner") and task.get("owner") != me.get("key") and not is_lead:
+            print("%s 不是派给你的" % task["id"], file=sys.stderr)
+            return 4
+        if sub in ("block", "reject") and not rest:
+            print("请写上原因：%s group task %s %s \"原因\"" % (me_cmd, sub, task["id"]), file=sys.stderr)
+            return 2
+        entry.update(action=sub, task=task["id"])
+        if sub == "assign":
+            key = member_key(rest or opts.get("to") or "")
+            if not key:
+                return 4
+            entry["owner"] = key
+        elif rest:
+            entry["note"] = rest[:1000]
+        said = {"start": "开始做", "done": "交付", "block": "报告受阻", "accept": "验收通过", "reject": "打回", "assign": "改派", "drop": "取消"}[sub]
+        entry["text"] = "%s %s%s" % (said, task["id"], "：" + rest[:200] if rest else "")
+        append_outbox(session_id, entry)
+        follow = {"done": "（负责人验收后算完成）" if not is_lead else "", "accept": "（等着它的任务会自动派发）", "block": "（负责人和用户会收到）"}.get(sub, "")
+        print("已提交：%s%s" % (entry["text"], follow))
+        return 0
+    if action == "plan":
+        note = " ".join(args).strip()
+        todo = [t for t in tasks if t.get("state") == "todo"] or _local_task_ids(group.get("id"))
+        if not todo:
+            print("任务板上没有待派发的任务：先用 %s group task add 加任务，再提交计划" % me_cmd, file=sys.stderr)
+            return 4
+        if note:
+            entry["note"] = note[:1000]
+        entry["text"] = "提交计划" + ("：" + note[:200] if note else "")
+        append_outbox(session_id, entry)
+        if group.get("confirmPlan") is False:
+            print("已提交（用户设为不用确认）：任务会按依赖自动派发")
+        else:
+            print("已提交给用户确认：用户点「确认派发」后按依赖自动派发；提了意见会作为用户的话发给你。等用户确认期间不用做别的")
+        return 0
+    if action == "note":
+        text = " ".join(args).strip()
+        if text == "-":
+            text = sys.stdin.read().strip()
+        if not text:
+            print("用法：%s group note \"约定（接口、目录、规范……）\"" % me_cmd, file=sys.stderr)
+            return 2
+        entry["text"] = text[:300]
+        append_outbox(session_id, entry)
+        print("已记下约定：%s（各成员下次收到群消息时会带上）" % entry["text"])
+        return 0
+    if action == "invite":
+        agent = (args[0] if args else "").strip().lower()
+        if not agent:
+            print("用法：%s group invite agent（claude-code、codex……）[--on 电脑] [--cwd 目录] [--role 角色] [--duty \"职责\"] [--model 模型] "
+                  "[--effort low|medium|high] [--why \"理由\"]" % me_cmd, file=sys.stderr)
+            return 2
+        entry["agent"] = agent
+        for field, key in (("on", "machine"), ("cwd", "cwd"), ("role", "role"), ("duty", "duty"), ("model", "model"), ("effort", "effort"), ("why", "why")):
+            if opts.get(field):
+                entry[key] = opts[field].strip()
+        entry["text"] = "请用户拉 %s 进群%s" % (agent, "：" + entry["why"] if entry.get("why") else "")
+        append_outbox(session_id, entry)
+        print("已请用户允许（每次拉人都要用户点允许）；允许后它会作为新成员加入，名单更新会跟着下一条群消息带给你")
+        return 0
+    return 2
+
+
+GROUP_TASK_SEQ_FILE = os.path.join(DATA_DIR, "group-task-seq.json")
+
+
+def _local_task_ids(gid):
+    """这台电脑上刚加、电脑端还没推回来的任务编号（连着加几项、后一项 --after 前一项时用）"""
+    try:
+        with open(GROUP_TASK_SEQ_FILE, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return []
+    row = data.get(gid) if isinstance(data, dict) else None
+    return ["T%d" % n for n in range(1, int(row.get("last") or 0) + 1)] if isinstance(row, dict) and _now_ms() - (row.get("at") or 0) < 3600 * 1000 else []
+
+
+def _next_task_id(group):
+    """新任务的编号：电脑端推来的最大编号和这里刚发出去的取大的再加一（电脑端认这个编号，被占了才另给）"""
+    numbers = [int(t["id"][1:]) for t in group.get("tasks") or [] if isinstance(t, dict) and re.match(r"^T\d{1,4}$", str(t.get("id") or ""))]
+    gid = group.get("id") or ""
+    try:
+        with open(GROUP_TASK_SEQ_FILE, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        data = {}
+    data = data if isinstance(data, dict) else {}
+    row = data.get(gid) if isinstance(data.get(gid), dict) else {}
+    local = int(row.get("last") or 0) if _now_ms() - (row.get("at") or 0) < 3600 * 1000 else 0
+    number = max(numbers + [local]) + 1
+    data[gid] = {"last": number, "at": _now_ms()}
+    data = dict(sorted(data.items(), key=lambda kv: (kv[1] or {}).get("at") or 0)[-50:])
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        with open(GROUP_TASK_SEQ_FILE + ".tmp", "w", encoding="utf-8") as handle:
+            json.dump(data, handle)
+        os.replace(GROUP_TASK_SEQ_FILE + ".tmp", GROUP_TASK_SEQ_FILE)
+    except OSError:
+        pass
+    return "T%d" % number
+
+
+def _group_role(groups, wanted, session_id, label, words, tune):
+    """group role：群负责人调整成员的角色、职责、模型、思考强度。这里先照电脑端推来的名单核对（不是负责人、对不上人、被用户锁定的当场说），
+    真正生效在电脑端（它再核对一遍）"""
+    usage = "用法：%s group role 成员 [新角色] [--duty \"一句话职责\"] [--model 模型] [--effort low|medium|high|xhigh|max|auto]" % self_command()
+    if not groups:
+        print("这个会话不在任何会话群里", file=sys.stderr)
+        return 4
+    group = _pick_group(groups, wanted)
+    if group is None:
+        print("这个会话在不止一个群里（或 --group 对不上），请用 --group 指定群", file=sys.stderr)
+        return 4
+    me = next((m for m in group.get("members") or [] if isinstance(m, dict) and m.get("sessionId") == session_id), {})
+    if not group.get("lead") or group.get("lead") != me.get("key"):
+        print("只有群负责人可以调整成员（这个群%s）" % ("的负责人不是你" if group.get("lead") else "还没有负责人，由用户在 Kiteline 里指定"), file=sys.stderr)
+        return 4
+    if not words or (len(words) < 2 and not tune):
+        print(usage, file=sys.stderr)
+        return 2
+    keys, unknown = _match_members(group, [words[0]], session_id)
+    if unknown or len(keys) != 1:
+        print("群里找不到「%s」（或不止一个对得上）。成员：" % words[0], file=sys.stderr)
+        for m in group.get("members") or []:
+            if isinstance(m, dict) and m.get("sessionId") != session_id:
+                print("  · %s" % _group_member_label(m, group), file=sys.stderr)
+        return 4
+    target = next(m for m in group.get("members") or [] if isinstance(m, dict) and m.get("key") == keys[0])
+    if target.get("lock"):
+        print("「%s」由用户锁定，负责人不能调整（需要改请在群里告诉用户）" % (target.get("role") or target.get("title") or "会话"), file=sys.stderr)
+        return 4
+    entry = {"kind": "group_op", "op": "role", "group": group.get("id") or "", "target": keys[0]}
+    said = []
+    if len(words) > 1:
+        entry["role"] = " ".join(words[1:]).strip()[:12]
+        said.append("角色「%s」" % entry["role"])
+    if "duty" in tune:
+        entry["duty"] = tune["duty"].strip()[:120]
+        said.append("职责「%s」" % entry["duty"])
+    if "model" in tune:
+        entry["model"] = tune["model"].strip()
+        said.append("模型 %s" % entry["model"])
+    if "effort" in tune:
+        level = tune["effort"].strip().lower()
+        if level not in ("low", "medium", "high", "xhigh", "max", "auto"):
+            print("--effort 只认 low / medium / high / xhigh / max / auto", file=sys.stderr)
+            return 2
+        entry["effort"] = None if level == "auto" else level
+        said.append("思考强度 %s" % level)
+    who = target.get("role") or target.get("title") or "会话"
+    entry["text"] = "调整成员「%s」：%s" % (who, "，".join(said))
+    append_outbox(session_id, entry)
+    print("已提交：%s（生效后群里会有一行提示；模型、思考强度在它这一轮结束后切换）" % entry["text"])
+    return 0
+
+
 def command_group(argv):
     """会话群（用户在 Kiteline 里把几个会话拉进一个群，它们可以在不同电脑、不同项目里）：
     group say "内容" [--to 成员] [--group 群] [--name 群名]   发群消息：默认发给群里其他所有会话，--to 只发给某一个（可写多次）；
-                                                          内容写 - 从标准输入读（长内容、带引号的内容）
-    group info [--group 群]                                  群成员和最近的群消息
-    group list                                               这个会话在哪些群里"""
+                                                          内容写 - 从标准输入读（长内容、带引号的内容）。
+                                                          群里有负责人时：成员不写 --to 只发给负责人，--to all 发给全部；
+                                                          --to 可以写角色（后端、测试……）或「负责人」
+    group role 成员 [新角色] [--duty "一句话职责"] [--model 模型] [--effort low|medium|high|xhigh|max|auto]
+                                                          只有群负责人能用：按分工调整成员（用户锁定的成员改不了）
+    group info [--group 群]                                  群成员、任务板和最近的群消息
+    group list                                               这个会话在哪些群里
+    任务板（群里有负责人时）：
+    group task list                                          看任务板
+    group task add "标题" [--to 角色] [--after T1,T2] [--detail "说明"]   负责人：加任务（编号 T1、T2……）
+    group plan ["一句话说明"]                                 负责人：把任务板提交给用户确认，确认后按依赖自动派发
+    group task accept T1 / reject T1 "原因" / assign T1 角色 / drop T1     负责人：验收、打回、改派、取消
+    group task done T1 "交付说明" / block T1 "原因" / start T1            执行者：交付（等负责人验收）、报告受阻
+    group note "约定"                                         负责人：记一条全员要守的约定（接口、目录、规范）
+    group invite agent [--on 电脑] [--cwd 目录] [--role 角色] [--why "理由"]   负责人：请用户拉新 agent 进群（每次都要用户允许）
+    group say 的 --to 用户：只给用户看（负责人向用户汇报），不转给成员"""
     action = argv[0] if argv else "info"
     rest = argv[1:] if argv else []
     if action in ("-h", "--help", "help"):
         print(command_group.__doc__)
         return 0
     text, wanted, name, session, to = None, None, None, None, []
+    words, tune, board_opts = [], {}, {}
     index = 0
     while index < len(rest):
         arg = rest[index]
         value = rest[index + 1] if index + 1 < len(rest) else None
+        if action == "role" and arg in ("--duty", "--model", "--effort") and value is not None:
+            tune[arg[2:]] = value; index += 2; continue
+        if action == "role" and not arg.startswith("--"):
+            words.append(arg); index += 1; continue
+        if action in ("task", "plan", "note", "invite") and arg in ("--to", "--after", "--detail", "--on", "--cwd", "--role", "--duty",
+                                                                     "--model", "--effort", "--why") and value is not None:
+            board_opts[arg[2:]] = value; index += 2; continue
+        if action in ("task", "plan", "note", "invite") and (not arg.startswith("--") or arg == "-"):
+            words.append(arg); index += 1; continue
         if arg == "--group" and value is not None:
             wanted = value; index += 2; continue
         if arg == "--name" and value is not None:
@@ -6817,6 +7161,10 @@ def command_group(argv):
         print("发群消息：%s group say \"内容\"（只发给某一个加 --to 名字）" % self_command())
         return 0
 
+    if action == "role":
+        return _group_role(groups, wanted, session_id, label, words, tune)
+    if action in ("task", "plan", "note", "invite"):
+        return _group_board(action, groups, wanted, session_id, words, board_opts)
     if action != "say":
         print("不认识的操作：%s。用法：\n%s" % (action, command_group.__doc__), file=sys.stderr)
         return 2
@@ -6841,13 +7189,17 @@ def command_group(argv):
             for g in groups:
                 print("  --group %s　「%s」" % (g.get("id"), g.get("name") or "未命名"), file=sys.stderr)
             return 4
-        if to:
+        if to and all(name.strip().lower() in ("用户", "user") for name in to):
+            to = ["user"]   # 只给用户看（负责人汇报）
+        elif any(name.strip().lower() in GROUP_EVERYONE for name in to):
+            to = ["all"]
+        elif to:
             keys, unknown = _match_members(group, to, session_id)
             if unknown:
                 print("群里找不到这些成员（或不止一个对得上）：%s。成员：" % "、".join(unknown), file=sys.stderr)
                 for m in group.get("members") or []:
                     if isinstance(m, dict) and m.get("sessionId") != session_id:
-                        print("  · %s" % _group_member_label(m), file=sys.stderr)
+                        print("  · %s" % _group_member_label(m, group), file=sys.stderr)
                 return 4
             to = keys
     entry = {"kind": "group", "text": text, "group": (group or {}).get("id") or wanted or ""}
@@ -6859,11 +7211,19 @@ def command_group(argv):
     if group is None:
         print("已发到会话群（会话 %s）" % (label or session_id[:8]))
         return 0
-    others = [m for m in group.get("members") or [] if isinstance(m, dict) and m.get("sessionId") != session_id
-              and (not to or m.get("key") in to)]
+    others = [m for m in group.get("members") or [] if isinstance(m, dict) and m.get("sessionId") != session_id]
+    lead = group.get("lead")
+    only_lead = not to and lead and any(m.get("key") == lead for m in others)   # 有负责人的群：成员不指名只发给负责人
+    if only_lead:
+        others = [m for m in others if m.get("key") == lead]
+    elif to and to != ["all"]:
+        others = [m for m in others if m.get("key") in to]
     closed = [m for m in others if not m.get("live")]
-    print("已发到群「%s」：%s 会收到%s" % (entry.get("name") or group.get("name") or "未命名", "、".join(m.get("title") or "会话" for m in others) or "（没有其他成员）",
-                                       "（%s 已关闭，用户在群里发消息恢复它时会一并看到）" % "、".join(m.get("title") or "会话" for m in closed) if closed else ""))
+    called = lambda m: m.get("role") or m.get("title") or "会话"
+    print("已发到群「%s」：%s 会收到%s" % (entry.get("name") or group.get("name") or "未命名", "、".join(called(m) for m in others) or "（没有其他成员）",
+                                       "（%s 已关闭，用户在群里发消息恢复它时会一并看到）" % "、".join(called(m) for m in closed) if closed else ""))
+    if only_lead:
+        print("（群里有负责人：不写 --to 只发给负责人；要全群都看到加 --to all）")
     if group.get("paused"):
         print("注意：这个群的转发已暂停（往来太多条，等用户在 Kiteline 里点继续），消息先记在群里，暂时不会投递。")
     return 0
@@ -9134,6 +9494,156 @@ def search_sessions(query, limit=60, per_session=3, budget=12.0, paths=None):
 
 
 # ---------------------------------------------------------------------------
+# 会话内按类别查找（对话页「查找聊天记录」的页签：图片、文件、视频、音频、链接、网页、回复）
+# 文件路径的认法同各端的 FileLink.candidate / mentions（KitelineKit/Views/FileShare.swift），类别同 FileKind
+# ---------------------------------------------------------------------------
+
+FIND_KINDS = ("image", "file", "video", "audio", "link", "html", "reply")
+FIND_CAP = 400
+_FIND_DOC_EXTS = frozenset((
+    "pdf", "xlsx", "xls", "xlsm", "csv", "numbers", "docx", "doc", "pages", "rtf", "pptx", "ppt", "key", "epub",
+    "png", "jpg", "jpeg", "gif", "heic", "webp", "bmp", "tif", "tiff",
+    "mp4", "mov", "m4v", "avi", "mkv", "webm", "3gp", "mp3", "m4a", "wav", "aac", "flac", "ogg", "opus", "aiff", "amr",
+    "zip", "rar", "7z", "gz", "tgz", "dmg", "apk", "ipa"))
+_FIND_EXT_KIND = {}
+for _kind, _exts in (
+        ("image", "png jpg jpeg gif heic heif webp bmp tif tiff svg"),
+        ("video", "mp4 mov m4v avi mkv webm 3gp wmv flv mpg mpeg"),
+        ("audio", "mp3 m4a wav aac flac ogg opus aiff aif amr wma caf"),
+        ("html", "html htm"),
+        ("doc", "pdf doc docx pages rtf odt xls xlsx xlsm csv numbers ods tsv ppt pptx key odp "
+                "zip rar 7z gz tgz bz2 xz tar dmg pkg apk ipa exe msi deb appimage"),
+        ("text", "txt md markdown log json jsonl yaml yml xml srt vtt epub")):
+    for _ext in _exts.split():
+        _FIND_EXT_KIND[_ext] = _kind
+_FIND_CODE_RE = re.compile(r"`([^`\n]+)`")
+_FIND_PLAIN_RE = re.compile(r"(?<![\w/.~:\\-])(?:~/|/|[A-Za-z]:[\\/])[^\s`'\"<>()（）【】「」『』，。；：！？、*|]+\.[A-Za-z][A-Za-z0-9]{0,7}(?![A-Za-z0-9_])")
+_FIND_URL_RE = re.compile(r"https?://[^\s`'\"<>()（）【】「」『』，。；！？、]+")
+_FIND_NOT_PATH = set("()[]{}<>=,;\"'`*?|$&!@#^+")
+_FIND_LINE_SUFFIX = re.compile(r":\d+(-\d+)?$")
+_FIND_EXT_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]{0,7}$")
+_FIND_ABS_RE = re.compile(r"^(/|~/|[A-Za-z]:[\\/])")
+
+
+def _find_ext(path):
+    name = re.split(r"[\\/]", path)[-1]
+    dot = name.rfind(".")
+    return name[dot + 1:].lower() if dot > 0 else ""
+
+
+def _find_candidate(raw):
+    """`代码` 整段像不像一个文件路径（同 FileLink.candidate）"""
+    text = _FIND_LINE_SUFFIX.sub("", raw.strip())
+    if not 3 <= len(text) <= 400 or "\n" in text or "://" in text:
+        return None
+    ext = _find_ext(text)
+    if not ext or not _FIND_EXT_RE.match(ext):
+        return None
+    if _FIND_ABS_RE.match(text):
+        return None if _FIND_NOT_PATH & set(text) else text
+    if " " in text or _FIND_NOT_PATH & set(text) or text.startswith("-") \
+            or (text.startswith(".") and not (text.startswith("./") or text.startswith("../"))):
+        return None
+    if "/" in text:
+        return text
+    return text if ext in _FIND_DOC_EXTS else None
+
+
+def _find_mentions(text):
+    """一条消息里提到的文件：`代码` 里的和正文里的绝对路径，去重、按出现顺序（同 FileLink.mentions）"""
+    found = [p for p in (_find_candidate(m) for m in _FIND_CODE_RE.findall(text)) if p]
+    found += _FIND_PLAIN_RE.findall(_FIND_CODE_RE.sub(" ", text))
+    seen = set()
+    return [p for p in found if not (p in seen or seen.add(p))]
+
+
+def _find_file_kind(path):
+    """提到的文件归哪个页签；None = 不列（代码文件、相对路径的文本文件，同 FileKind.wantsCard）"""
+    kind = _FIND_EXT_KIND.get(_find_ext(path))
+    if kind is None:
+        return None
+    if kind == "text":
+        return "file" if _FIND_ABS_RE.match(path) else None
+    return "file" if kind == "doc" else kind
+
+
+def _find_snippet(text, limit=140):
+    text = " ".join((text or "").replace("`", "").split())
+    return text[:limit] + ("…" if len(text) > limit else "")
+
+
+def session_finds(items, cwd=None):
+    """一段对话里的东西按页签分好：图片（发的、截图、提到的图片文件）、文件、视频、音频、链接、网页（send-page 和提到的 .html）、回复。
+    新的在前，同一个文件 / 网址只留最近一次；每类最多 FIND_CAP 条，counts 是实际数目。
+    提到的文件只列这台电脑上还在的（只写了个文件名、在别的目录或别的电脑上的不列，同对话里的文件卡片）"""
+    found = {kind: [] for kind in FIND_KINDS}
+    seen = set()
+    exists = {}
+
+    def present(path):
+        if path not in exists:
+            full = os.path.expanduser(path)
+            if not os.path.isabs(full):
+                full = os.path.join(cwd, full) if cwd else None
+            try:
+                exists[path] = bool(full) and os.path.isfile(full)
+            except (OSError, ValueError):
+                exists[path] = False
+        return exists[path]
+
+    def add(kind, entry, key=None):
+        if key is not None:
+            if (kind, key) in seen:
+                return
+            seen.add((kind, key))
+        found[kind].append(entry)
+
+    ordered = sorted((i for i in items if isinstance(i, dict) and i.get("id") is not None),
+                     key=lambda i: i.get("ts") or 0, reverse=True)
+    for item in ordered:
+        t = item.get("t")
+        base = {"id": item["id"], "ts": item.get("ts"), "t": t}
+        text = item.get("text") if isinstance(item.get("text"), str) else ""
+        if t == "agent_page":
+            for page in item.get("images") or []:
+                if isinstance(page, dict) and page.get("ref"):
+                    add("html", dict(base, ref=page["ref"], name=page.get("name") or "", title=item.get("title") or "",
+                                     text=_find_snippet(item.get("caption") or "")), page["ref"])
+            continue
+        for image in item.get("images") or []:
+            if isinstance(image, dict) and image.get("ref") and str(image.get("mime") or "image/").startswith("image/"):
+                add("image", dict(base, ref=image["ref"], mime=image.get("mime") or "image/png",
+                                  text=_find_snippet(text, 80), tool=t == "result"), image["ref"])
+        if t not in ("user", "text") or not text:
+            continue
+        if t == "text":
+            add("reply", dict(base, text=text[:600].replace("`", "")))
+        body = text
+        paths = []
+        if t == "user" and "[附件] " in text:
+            keep = []
+            for line in text.split("\n"):
+                stripped = line.strip()
+                if stripped.startswith("[附件] ") and stripped[5:].strip():
+                    paths.append(stripped[5:].strip())
+                else:
+                    keep.append(line)
+            body = "\n".join(keep)
+        paths += [p for p in _find_mentions(body) if p not in paths]
+        snippet = _find_snippet(body)
+        for path in paths:
+            kind = _find_file_kind(path)
+            if kind and present(path):
+                add(kind, dict(base, path=path, name=re.split(r"[\\/]", path)[-1], text=snippet), path)
+        for url in _FIND_URL_RE.findall(_FIND_CODE_RE.sub(" ", body)):
+            url = url.rstrip(".,;:!?)]}>*_")
+            if len(url) > 10:
+                add("link", dict(base, url=url, text=snippet), url)
+    return {"kinds": {kind: entries[:FIND_CAP] for kind, entries in found.items()},
+            "counts": {kind: len(entries) for kind, entries in found.items()}}
+
+
+# ---------------------------------------------------------------------------
 # 用量报表（类似 ccusage）：按天 / 模型 / 项目汇总 token 和花费
 #   token：每条 assistant 消息的 usage（按 message.id 去重，含子代理记录）
 #   花费：Claude Code 自己写的 cost-state.modelUsage 给出每个模型累计的 token 和 costUSD，
@@ -10289,7 +10799,8 @@ def find_by_name(root, rel, seconds=1.5, cap=40000):
     return best[1] if best else None
 
 
-def get_file(path, cwd=None, reveal=False):
+def resolve_get_path(path, cwd=None):
+    """消息里写的路径 → 电脑上真实的文件（绝对、~/、相对会话目录、只写了名字的按名字找）。找不到抛「文件不存在：…」"""
     raw = str(path or "").strip()
     if not raw or len(raw) > 4096 or "\0" in raw:
         raise RuntimeError("文件路径无效")
@@ -10311,12 +10822,86 @@ def get_file(path, cwd=None, reveal=False):
             raise RuntimeError("文件不存在：%s（在电脑 %s 的会话目录 %s 及其子目录中都没有找到，可能在别的目录或别的电脑上）"
                                % (raw, socket.gethostname(), cwd.replace(HOME, "~", 1) if cwd.startswith(HOME) else cwd))
         raise RuntimeError("文件不存在：%s（电脑 %s 上没有这个文件）" % (raw, socket.gethostname()))
+    return full
+
+
+def folder_list(path, cwd=None, hidden=False):
+    """文件卡片「打开所在文件夹」：path 是文件就列它所在的文件夹（select = 这个文件的名字，界面上选中它），是文件夹就列这个文件夹。
+    不限项目目录（同 get_file：消息里提到的文件常在下载、桌面这些地方）。找不到也以「文件不存在：」开头：Mac / 电脑端据此再去本机找"""
+    raw = str(path or "").strip()
+    if not raw or len(raw) > 4096 or "\0" in raw:
+        raise RuntimeError("文件路径无效")
+    full = os.path.expanduser(raw)
+    if not is_abs_path(full) and is_abs_path(cwd):
+        full = os.path.join(cwd, full)
+    # 照消息里写的路径显示（Mac 的 /tmp 不展开成 /private/tmp）；只写了名字、要按名字找的才用找到的实际位置
+    full = os.path.abspath(full) if is_abs_path(full) else full
+    select = None
+    if not os.path.isdir(full):
+        found = full if os.path.isfile(full) else resolve_get_path(raw, cwd)
+        select = os.path.basename(found)
+        full = os.path.dirname(found)
+    try:
+        names = os.listdir(full)
+    except PermissionError:
+        raise RuntimeError("没有权限读取该文件夹")
+    except OSError as error:
+        raise RuntimeError("无法读取该文件夹：%s" % (error.strerror or error))
+    entries = []
+    for name in names:
+        if not hidden and name != select and (name.startswith(".") or (IS_WINDOWS and (name.startswith("$") or name in ("desktop.ini", "Thumbs.db")))):
+            continue
+        item_path = os.path.join(full, name)
+        try:
+            stat = os.stat(item_path)
+        except OSError:
+            continue
+        is_dir = os.path.isdir(item_path)
+        item = {"name": name, "path": item_path, "dir": is_dir, "mtime": int(stat.st_mtime * 1000)}
+        if not is_dir:
+            item["size"] = stat.st_size
+            if SECRET_RE.search(name):
+                item["secret"] = True
+        entries.append(item)
+    entries.sort(key=lambda e: (not e["dir"], e["name"].lower()))
+    truncated = len(entries) > 2000
+    if truncated:
+        keep = entries[:2000]
+        if select and not any(e["name"] == select for e in keep):
+            keep[-1:] = [e for e in entries if e["name"] == select]
+        entries = keep
+    parent = os.path.dirname(full)
+    return {"path": full, "parent": parent if parent != full else None, "home": HOME, "sep": os.sep, "host": socket.gethostname(),
+            "select": select, "entries": entries, "truncated": truncated}
+
+
+def file_meta(full):
     name = os.path.basename(full)
-    size = os.path.getsize(full)
-    out = {"path": full, "name": name, "size": size, "mtime": int(os.path.getmtime(full) * 1000),
-           "mime": mimetypes.guess_type(name)[0] or "application/octet-stream"}
+    return {"path": full, "name": name, "size": os.path.getsize(full), "mtime": int(os.path.getmtime(full) * 1000),
+            "mime": mimetypes.guess_type(name)[0] or "application/octet-stream"}
+
+
+# 边下边播（对话里的音视频卡片）一段最多读这么多；分段读不受 DOWNLOAD_MAX 限制（几百 MB 的录屏也能在手机上拖着看）
+FILE_CHUNK_MAX = 8 * 1024 * 1024
+
+
+def get_file(path, cwd=None, reveal=False, offset=None, length=None):
+    full = resolve_get_path(path, cwd)
+    out = file_meta(full)
+    name, size = out["name"], out["size"]
     if SECRET_RE.search(name) and not reveal:
         out["secret"] = True
+        return out
+    if offset is not None:
+        offset = max(0, int(offset))
+        length = max(0, min(int(length or FILE_CHUNK_MAX), FILE_CHUNK_MAX))
+        try:
+            with open(full, "rb") as handle:
+                handle.seek(offset)
+                out["data"] = base64.b64encode(handle.read(length)).decode("ascii")
+        except OSError as error:
+            raise RuntimeError("无法读取文件：%s" % (error.strerror or error))
+        out["offset"] = offset
         return out
     if size > DOWNLOAD_MAX:
         raise RuntimeError("文件超过 50 MB，请在电脑上查看：%s" % name)
@@ -10326,6 +10911,139 @@ def get_file(path, cwd=None, reveal=False):
     except OSError as error:
         raise RuntimeError("无法读取文件：%s" % (error.strerror or error))
     return out
+
+
+def files_info(paths, cwd=None):
+    """对话里文件卡片要的：一条消息提到的几个文件各自在哪、多大、什么类型（不传内容）。找不到的带 error（以「文件不存在」开头）"""
+    out, started = [], time.time()
+    for raw in list(paths or [])[:24]:
+        item = {"ref": raw}
+        try:
+            if time.time() - started > 8:
+                raise RuntimeError("查找超时")
+            full = resolve_get_path(raw, cwd)
+            item.update(file_meta(full))
+            if SECRET_RE.search(item["name"]):
+                item["secret"] = True
+        except (RuntimeError, OSError, ValueError) as error:
+            item["error"] = str(error)
+        out.append(item)
+    return {"files": out}
+
+
+THUMB_DIR = os.path.join(DATA_DIR, "cache", "file-thumbs")
+VIDEO_EXTS = (".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm", ".3gp", ".wmv", ".flv", ".mpg", ".mpeg", ".ts")
+AUDIO_EXTS = (".mp3", ".m4a", ".aac", ".wav", ".flac", ".ogg", ".opus", ".aiff", ".aif", ".amr", ".wma")
+
+
+def _media_meta(full):
+    """音视频的时长、画面大小：有 ffprobe 用它，Mac 上退回 Spotlight（mdls，没建索引的目录拿不到）"""
+    meta = {}
+    if shutil.which("ffprobe"):
+        code, out = _run_quiet(["ffprobe", "-v", "error", "-show_entries", "format=duration:stream=codec_type,width,height:stream_tags=rotate",
+                                "-of", "json", full], timeout=8)
+        try:
+            info = json.loads(out.decode("utf-8", "replace")) if code == 0 else {}
+        except ValueError:
+            info = {}
+        try:
+            meta["duration"] = round(float((info.get("format") or {}).get("duration") or 0), 2) or None
+        except (TypeError, ValueError):
+            pass
+        for stream in info.get("streams") or []:
+            if stream.get("codec_type") == "video" and stream.get("width"):
+                w, h = int(stream["width"]), int(stream["height"])
+                if str((stream.get("tags") or {}).get("rotate") or "0") in ("90", "270", "-90"):
+                    w, h = h, w
+                meta.update({"w": w, "h": h})
+                break
+    elif sys.platform == "darwin":
+        code, out = _run_quiet(["mdls", "-raw", "-name", "kMDItemDurationSeconds", "-name", "kMDItemPixelWidth",
+                                "-name", "kMDItemPixelHeight", full], timeout=5)
+        parts = out.decode("utf-8", "replace").split("\0") if code == 0 else []
+        def num(i):
+            try:
+                return float(parts[i])
+            except (IndexError, ValueError):
+                return None
+        if num(0):
+            meta["duration"] = round(num(0), 2)
+        if num(1) and num(2):
+            meta.update({"w": int(num(1)), "h": int(num(2))})
+    return {k: v for k, v in meta.items() if v}
+
+
+def file_thumb(path, cwd=None, size=480):
+    """文件卡片的预览图：视频封面、PDF / 文稿第一页、图片缩小版（JPEG，长边不超过 size），顺带视频时长和画面大小。
+    Mac 用系统的 QuickLook（qlmanage，什么类型都能出图）；别的系统视频用 ffmpeg、PDF 用 pdftoppm、图片用 ffmpeg，没装就只回 meta。
+    做好的存在 cache/file-thumbs，按路径 + 修改时间 + 大小认，下回直接给"""
+    full = resolve_get_path(path, cwd)
+    name = os.path.basename(full)
+    if SECRET_RE.search(name):
+        raise RuntimeError("不为可能含密钥的文件生成预览")
+    size = max(64, min(int(size or 480), 1280))
+    st = os.stat(full)
+    ext = os.path.splitext(name)[1].lower()
+    video = ext in VIDEO_EXTS
+    meta = _media_meta(full) if video or ext in AUDIO_EXTS else {}
+    out = {"path": full, "name": name, "size": st.st_size}
+    out.update(meta)
+    if ext in AUDIO_EXTS:
+        return out
+    digest = hashlib.sha1(("%s|%d|%d|%d" % (full, int(st.st_mtime), st.st_size, size)).encode("utf-8")).hexdigest()[:20]
+    os.makedirs(THUMB_DIR, exist_ok=True)
+    cached = os.path.join(THUMB_DIR, digest + ".jpg")
+    data = None
+    if os.path.exists(cached):
+        with open(cached, "rb") as handle:
+            data = handle.read()
+    else:
+        work = tempfile.mkdtemp(prefix="klthumb-")
+        try:
+            data = _make_thumb(full, ext, size, work, video)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        if data:
+            try:
+                with open(cached, "wb") as handle:
+                    handle.write(data)
+                # 留最近 400 张
+                olds = sorted((os.path.join(THUMB_DIR, n) for n in os.listdir(THUMB_DIR)), key=os.path.getmtime)
+                for old in olds[:-400]:
+                    os.remove(old)
+            except OSError:
+                pass
+    if data:
+        out.update({"mime": "image/jpeg", "data": base64.b64encode(data).decode("ascii")})
+    return out
+
+
+def _make_thumb(full, ext, size, work, video):
+    jpeg = os.path.join(work, "thumb.jpg")
+    if sys.platform == "darwin" and shutil.which("qlmanage"):
+        # QuickLook：视频取画面、PDF / Office / Keynote 取第一页、图片缩小；出的是 PNG，再用 sips 转 JPEG
+        _run_quiet(["qlmanage", "-t", "-s", str(size), "-o", work, full], timeout=20)
+        made = [os.path.join(work, n) for n in os.listdir(work) if n.endswith(".png")]
+        if made:
+            code, _ = _run_quiet(["sips", "-s", "format", "jpeg", "-s", "formatOptions", "72", "-Z", str(size), made[0], "--out", jpeg], timeout=10)
+            if code == 0 and os.path.exists(jpeg):
+                return open(jpeg, "rb").read()
+    if (video or ext in IMAGE_EXTS or ext in (".bmp", ".tif", ".tiff", ".heic")) and shutil.which("ffmpeg"):
+        scale = "scale='min(%d,iw)':'min(%d,ih)':force_original_aspect_ratio=decrease" % (size, size)
+        for seek in ([["-ss", "1"], []] if video else [[]]):
+            code, out = _run_quiet(["ffmpeg", "-loglevel", "error", "-y"] + seek + ["-i", full, "-frames:v", "1", "-vf", scale,
+                                    "-q:v", "5", "-f", "image2", "-c:v", "mjpeg", "pipe:1"], timeout=20)
+            if code == 0 and out[:2] == b"\xff\xd8":
+                return out
+    if ext == ".pdf" and shutil.which("pdftoppm"):
+        code, _ = _run_quiet(["pdftoppm", "-jpeg", "-singlefile", "-f", "1", "-l", "1", "-scale-to", str(size), full,
+                              os.path.join(work, "thumb")], timeout=20)
+        if code == 0 and os.path.exists(jpeg):
+            return open(jpeg, "rb").read()
+    if ext in (".png", ".jpg", ".jpeg", ".gif", ".webp") and os.path.getsize(full) <= 6 * 1024 * 1024:
+        # 没有工具缩小（Linux / Windows 没装 ffmpeg）：小图原样给，电脑端（大于 300 KB 的）和手机自己缩
+        return open(full, "rb").read()
+    return None
 
 
 def find_files(root, query, limit=200):
@@ -22566,6 +23284,13 @@ def hosted_launch_flags(claude, launch):
     effort = launch.get("effort")
     if isinstance(effort, str) and effort in ("low", "medium", "high", "xhigh", "max") and "--effort" in text:
         args += ["--effort", effort]
+    # allow：会话群的席位（Kiteline 替群开的后台会话）免确认跑群命令（group say / info / role），不然负责人每派一次活都要用户点一次允许。
+    # 只收「Bash(某个命令前缀:*)」这一种，命令里不能有分号、管道、$ 这些能接别的命令的字符
+    allow = launch.get("allow")
+    rules = [allow] if isinstance(allow, str) else allow if isinstance(allow, list) else []
+    rules = [r for r in rules if isinstance(r, str) and re.match(r"^Bash\([^()\n;&|`$<>]{1,280}:\*\)$", r)][:4]
+    if rules and "--allowedTools" in text:
+        args += ["--allowedTools"] + rules
     return args
 
 
@@ -22920,6 +23645,10 @@ def hosted_sock_path(hid):
     folder = os.path.join(tempfile.gettempdir(), "kl-hosted-%d" % os.getuid())
     os.makedirs(folder, mode=0o700, exist_ok=True)
     return os.path.join(folder, hid + ".sock")
+
+
+# Kiteline 替用户键入的切模型命令（见 HostedHolder._confirm_switch）
+HOSTED_MODEL_CMD = re.compile(r"^/model\s+[A-Za-z0-9][A-Za-z0-9._\-\[\]]{0,80}$")
 
 
 def hosted_call(entry, request, timeout=10):
@@ -23442,6 +24171,7 @@ class HostedHolder:
             # （这是按 Claude Code 的画面认的；别家 agent 的确认框由它的插件读屏判断）
             if self._clear_nags():
                 raise RuntimeError(DIALOG_REFUSED)
+        mark = self.end
         if text:
             # 括号粘贴：多行内容不会逐行提交（同 tmux paste-buffer -p）；去掉 ESC，免得内容里的「粘贴结束」提前收尾、后面变成按键
             body = text.replace("\r\n", "\n").replace("\x1b", "")
@@ -23455,6 +24185,30 @@ class HostedHolder:
         if submit:
             time.sleep(0.3 + min(len(text or "") / 40000.0, 1.5) if text else 0.15)
             self.write(b"\r")
+            if text and not self.recipe and HOSTED_MODEL_CMD.match(text.strip()):
+                self._confirm_switch(mark)
+
+    def _confirm_switch(self, mark):
+        """Kiteline 替用户键入的 /model（手机上切模型、会话群里改成员的模型，mod 没接上时走终端）：新版 Claude Code
+        在对话缓存还热时弹「Switch model?」（换模型要重读整段对话，问一句），后台会话没人在电脑前，框一直挂着、
+        后面的话和 /effort 都送不进去（12-02 用 2.1.332 实测）。切换是用户在 Kiteline 里点的，同 mod 的 PreModelSwitch 放行：
+        框出来、默认选中的是「Yes, switch to …」就回车。只看这一次键入之后的画面，最多等 3 秒；电脑前自己打的 /model 不经这里，照常弹框"""
+        deadline = time.time() + 3.0
+        while time.time() < deadline and self.proc and self.proc.poll() is None:
+            time.sleep(0.2)
+            text = screen_text(self._since(mark))   # 去掉空白、转小写的字（见 screen_text）
+            if "setmodelto" in text:
+                return False          # 没弹框，已经切过去了
+            if "switchmodel?" in text and "\u276f1.yes,switchto" in text:
+                time.sleep(0.3)       # 框画完再按
+                self.write(b"\r")
+                log("托管会话 %s：切换模型的确认框替用户选了「是」（切换是在 Kiteline 里点的）" % self.id)
+                # 等框关掉再回：紧跟着的 /effort 这类话才不会被当成「停在选择框上」拒收
+                until = time.time() + 2.0
+                while time.time() < until and self._dialog():
+                    time.sleep(0.2)
+                return True
+        return False
 
     def screen_now(self, lines=0):
         """现在屏幕上的字（等于 tmux capture-pane -p）。攒下的输出这时才喂给屏幕模拟；太久没问、中间的输出已经丢了就从头算
@@ -24420,7 +25174,13 @@ class Watcher:
             return {"ok": True, "count": save_host_todos(request.get("items"), request.get("asks"))}
         if cmd == "groups":
             # 会话群变了（或刚连上）：存一份给 group 子命令核对成员、看最近的群消息
-            return {"ok": True, "count": save_host_groups(request.get("items"))}
+            return {"ok": True, "count": save_host_groups(request.get("items"), request.get("owner"))}
+        if cmd == "groups_peer":
+            # 电脑互联：另一台 Kiteline 电脑的群里有这台机器上的会话，它推来那几个群（另存一份，不动这台自己电脑端推的）。
+            # 单独一个命令：老版本 watcher 不认它（直接报错），不会把自己那份整个换掉
+            if not request.get("owner"):
+                return {"ok": False, "error": "缺少 owner"}
+            return {"ok": True, "count": save_host_groups(request.get("items"), request.get("owner"))}
         agent = self.agents.get(request.get("sessionId"), "claude-code")
         if cmd == "agent_close":
             # 在后台伪终端里跑的别家 agent：关闭会话 = 结束后台这一份（各家自己的退出命令不一定有，进程收掉最干净）
@@ -24643,7 +25403,14 @@ class Watcher:
         if cmd == "find_files":
             return call_with_timeout(15, find_files, request.get("root"), request.get("q"))
         if cmd == "get_file":
-            return call_with_timeout(60, get_file, request.get("path"), request.get("cwd"), bool(request.get("reveal")))
+            return call_with_timeout(60, get_file, request.get("path"), request.get("cwd"), bool(request.get("reveal")),
+                                     request.get("offset"), request.get("length"))
+        if cmd == "files_info":
+            return call_with_timeout(30, files_info, request.get("paths"), request.get("cwd"))
+        if cmd == "folder":
+            return call_with_timeout(20, folder_list, request.get("path"), request.get("cwd"), bool(request.get("hidden")))
+        if cmd == "file_thumb":
+            return call_with_timeout(40, file_thumb, request.get("path"), request.get("cwd"), request.get("size") or 480)
         if cmd == "brag":
             # 分享战绩：按天的数字（sessionId 给了就只算这一个会话）
             if request.get("sessionId"):
@@ -24668,6 +25435,10 @@ class Watcher:
                                         "title": snap.get("title") or snap.get("name") or ""}}
                 raise RuntimeError("找不到这个会话的记录")
             return {"session": session_meta(path)}
+        if cmd == "finds":
+            # 对话页「查找聊天记录」的页签：整段对话里的图片、文件、视频、音频、链接、网页、回复
+            snap = self.sessions.get(request.get("sessionId")) or {}
+            return session_finds(self.find_items(request.get("sessionId")), snap.get("cwd"))
         if cmd == "search":
             if request.get("sessionId"):
                 # 对话内搜索：只搜这一份，命中都要
@@ -24860,6 +25631,50 @@ class Watcher:
         else:
             threading.Thread(target=work, name="bridge", daemon=True).start()
         return DEFERRED
+
+    _FIND_CACHE = {}   # 对话文件 -> (读到的位置, 精简过的对话项)：同一会话再查只读新增的部分
+    _FIND_LOCK = threading.Lock()
+
+    def find_items(self, session_id):
+        """按类别查找用的整段对话项（只留用得着的：你说的、回复、带图的、网页），再并上 agent 发来的图和网页"""
+        def slim(item):
+            if item.get("t") not in ("user", "text", "agent_page") and not item.get("images"):
+                return None
+            out = {k: item[k] for k in ("id", "ts", "t", "images", "title", "caption") if k in item}
+            if isinstance(item.get("text"), str):
+                out["text"] = item["text"][:20000]
+            return out
+        plugin = self.plugins.get(self.agents.get(session_id))
+        if plugin is not None and plugin.normalize is None:
+            items = [x for x in (slim(i) for i in plugin.items(session_id, 2000)) if x]
+        else:
+            path = self.path_for(session_id)
+            normalize = self.normalizer(session_id)
+            with self._FIND_LOCK:
+                start, items = self._FIND_CACHE.get(path) or (0, [])
+            try:
+                size = os.path.getsize(path)
+            except OSError:
+                size = 0
+            if size < start:
+                start, items = 0, []
+            items = list(items)
+            with open(path, "rb") as handle:
+                handle.seek(start)
+                offset = start
+                for raw in handle:
+                    if not raw.endswith(b"\n"):
+                        break   # 还没写完的最后一行，下次再读
+                    entry = parse_line(raw)
+                    if entry is not None:
+                        items.extend(x for x in (slim(i) for i in normalize(offset, entry)) if x)
+                    offset += len(raw)
+            with self._FIND_LOCK:
+                self._FIND_CACHE.pop(path, None)
+                self._FIND_CACHE[path] = (offset, items)
+                while len(self._FIND_CACHE) > 6:
+                    self._FIND_CACHE.pop(next(iter(self._FIND_CACHE)))
+        return items + [x for x in (slim(i) for i in read_outbox(session_id)) if x]
 
     def search_agent(self, plugin, session_id, query):
         """插件的会话里搜：在规整好的对话项里找（结果格式同 search_sessions 的 hits）"""
@@ -25468,7 +26283,7 @@ def fast_lane(line):
 # 要等用量报表、战绩、简报都算完才轮到，项目栏转几十秒（11-29）。它自己一个闸，一次算一个
 HEAVY_CMDS = frozenset(("usage_report", "brag", "digest", "sessions_list", "search"))
 SLOW_CMDS = HEAVY_CMDS | frozenset((
-    "projects", "project_overview", "session_info", "tests", "ls", "dirs", "read_file", "find_files", "get_file", "repo_info", "worktree_add",
+    "finds", "projects", "project_overview", "session_info", "tests", "ls", "dirs", "read_file", "find_files", "get_file", "files_info", "file_thumb", "folder", "repo_info", "worktree_add",
     "git_status", "git_diff", "machine_info", "put_file",
     # 执行过程、子 agent 列表、后台任务输出：大会话头一次要一两秒（11-13 实测 570 MB 的记录：trace 1.5 秒、agents 1.4 秒），只读文件
     "trace", "agents", "task_output",

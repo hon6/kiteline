@@ -68,6 +68,31 @@ public static class World
         catch (Exception e) { AppModel.Shared.Flash(L("无法打开浏览器：%@", e.Message)); }
     }
 
+    /// 任意一个后台网页开成应用窗口（对话里音视频卡片的播放窗口用）：同 OpenWindow
+    public static void OpenApp(string url, string opened)
+    {
+        foreach (var exe in AppBrowsers())
+        {
+            try
+            {
+                var start = new ProcessStartInfo(exe) { UseShellExecute = false };
+                start.ArgumentList.Add("--app=" + url);
+                start.ArgumentList.Add("--new-window");
+                start.Environment.Remove("LD_LIBRARY_PATH");
+                Process.Start(start);
+                AppModel.Shared.Flash(opened);
+                return;
+            }
+            catch { }
+        }
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+            AppModel.Shared.Flash(opened);
+        }
+        catch (Exception e) { AppModel.Shared.Flash(L("无法打开浏览器：%@", e.Message)); }
+    }
+
     static IEnumerable<string> AppBrowsers()
     {
         if (OperatingSystem.IsWindows())

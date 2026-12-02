@@ -109,12 +109,14 @@ struct InboundShareHost: KLViewModifier {
             }
         }
         #if DEBUG || SNAPSHOT
-        // 调试遥控：openfile / sharefile <会话 key> <路径> = 当作在消息里点了这个文件路径 / 长按「转发文件」
+        // 调试遥控：openfile / sharefile / forwardfile <会话 key> <路径> = 当作在消息里点了这个文件路径 / 长按「转发文件」/ 卡片「转发到会话」；
+        // folder <路径> = 对话里这张文件卡片「打开所在文件夹」
         .onReceive(NotificationCenter.default.publisher(for: DebugRemote.command)) { note in
             guard let line = note.object as? String else { return }
+            if line.hasPrefix("folder ") { NotificationCenter.default.post(name: FileCard.folderRequest, object: String(line.dropFirst(7))); return }
             let parts = line.split(separator: " ", maxSplits: 2).map(String.init)
-            guard parts.count == 3, parts[0] == "openfile" || parts[0] == "sharefile" else { return }
-            FileOpener.shared.open(model, key: parts[1], path: parts[2], share: parts[0] == "sharefile")
+            guard parts.count == 3, ["openfile", "sharefile", "forwardfile"].contains(parts[0]) else { return }
+            FileOpener.shared.open(model, key: parts[1], path: parts[2], share: parts[0] == "sharefile", forward: parts[0] == "forwardfile")
         }
         #endif
     }
@@ -127,7 +129,7 @@ struct InboundShareHost: KLViewModifier {
         presented = host
         // 有文件时不让下拉关掉（一不小心就得回微信重新选），要点「取消」
         host.isModalInPresentation = true
-        top.present(host, animated: true)
+        SystemShare.show(host, from: top)
     }
 }
 

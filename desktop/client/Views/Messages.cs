@@ -218,7 +218,6 @@ public static class UserMessage
             var (shown, files) = FileLinks.SplitAttached(text);
             var content = new StackPanel { Spacing = 6 };
             if (item.Images is { Count: > 0 } images) content.Children.Add(new MessageImages(key, images));
-            if (files.Count > 0) content.Children.Add(FileOpen.Chips(key, files));
             if (shown.Length > 0) content.Children.Add(new TranslatedContent(item.Id, shown, t => new RichText(t, ChatType.Size, color: Bubble.TextColor(true))));
             stack.Children.Add(new Bubble(true, first, content, shown, text.Length == 0 ? null :
             [
@@ -232,6 +231,8 @@ public static class UserMessage
                 .. (model.Session(key)?.Can("rewind") == true && item.Queued != true && Offset(item) > 0
                     ? new[] { (L("撤回这一轮起的改动"), (Action)(() => RewindSheet.Show(key, Offset(item)))) } : []),
             ], () => FavoriteState.Shared.MenuAction(key, item, true), () => TranslateUi.MenuAction(item.Id, shown)));
+            // 发过去的文件画成卡片放在气泡下面（同助手回复里提到的文件）
+            if (files.Count > 0) stack.Children.Add(FileCards.Make(key, files, mine: true));
         }
         if (item.Queued == true) stack.Children.Add(Ui.Text(L("Claude 工作时插入"), 11, color: "Text2").HAlign(HorizontalAlignment.Right));
         return stack;
@@ -259,8 +260,13 @@ public static class BotText
             (L("加入待办"), () => TodoActions.Add(key, item)),
             (L("朗读"), () => Speaker.Toggle(text, item.Id)),
         ], () => FavoriteState.Shared.MenuAction(key, item, false), () => TranslateUi.MenuAction(item.Id, text));
-        if (item.Asks is not { Count: > 0 } asks) return bubble;
-        return new StackPanel { Spacing = 8, Children = { bubble, AskPrompt.Make(key, item, asks) } };
+        // 回复里提到的办公文档、图片、音视频、网页：气泡下面画成文件卡片（代码文件不画）
+        var cards = FileLinks.Mentions(text).Where(FileLinks.WantsCard).ToList();
+        if (item.Asks is not { Count: > 0 } asks && cards.Count == 0) return bubble;
+        var stack = new StackPanel { Spacing = 8, Children = { bubble } };
+        if (cards.Count > 0) stack.Children.Add(FileCards.Make(key, cards));
+        if (item.Asks is { Count: > 0 } list) stack.Children.Add(AskPrompt.Make(key, item, list));
+        return stack;
     }
 }
 

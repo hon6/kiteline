@@ -22,6 +22,7 @@ struct MacComposer: KLView {
     /// 发到群里（群聊页）：没有停止键、权限模式那排
     var group: ComposeGroup? = nil
     @Environment(\.chatPane) private var pane
+    @Environment(\.paneSpace) private var space
     /// 常用语展开着（每个会话各记各的：分屏时点哪块只展开哪块）
     private var quickShown: Bool {
         get { chat.quickRepliesShown }
@@ -49,6 +50,11 @@ struct MacComposer: KLView {
 
     var klBody: some View {
         VStack(spacing: Bar.spacing) {
+            // 群：打了「@」就在上面浮出一排成员，选了补全名字并加进收件人（见 GroupBoard.swift 的 GroupMention）
+            if let group, enabled, let query = GroupMention.query(model.drafts[key] ?? "") {
+                GroupMentionList(target: group, query: query, done: { model.setDraft(key, $0) }, text: model.drafts[key] ?? "")
+                    .padding(.horizontal, -12).padding(.top, -8)   // 那一排自带的边距在这里不要（这里外面已留边）
+            }
             if quickShown, quickAvailable, !hasContent, !(session?.isWaiting ?? false) {
                 quickRow.transition(.opacity.combined(with: .move(edge: .bottom)))
             }
@@ -90,6 +96,8 @@ struct MacComposer: KLView {
         .frame(maxWidth: .infinity)
         // 点开一个会话就能直接打字（分屏时只有当前块抢输入焦点）
         .onAppear { if pane?.isFocused ?? true { focusToken += 1 } }
+        // 所在的那套分屏切回来了（切走时视图留着，见 ChatPanes.Warm）：同刚点开，当前块接着能打字
+        .klOnChange(of: space?.dormant ?? false) { _, hidden in if !hidden, pane?.isFocused ?? true { focusToken += 1 } }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.image], allowsMultipleSelection: true) { result in
             guard case .success(let urls) = result else { return }
             add(urls.compactMap { url in try? Data(contentsOf: url) })

@@ -38,7 +38,7 @@ from .store import HOSTED_ISSUES, Store, display_title, hosted_issue
 from . import watcher as watcher_module
 from .watcher import LocalSource, SSHSource
 
-VERSION = "1.0.68"
+VERSION = "1.0.70"
 
 
 class App:
@@ -86,6 +86,7 @@ class App:
         self.favorites = Favorites(self.store, self.server.publish)
         self.tab_groups = TabGroupStore(self.server.publish)
         self.groups = Groups(self)   # 会话群：跨设备、跨项目的会话互相发消息
+        self.store.seat_of = self.groups.seat_of
         self.schedules = Schedules(self)
         self.stuck = reminders.StuckWatch(self)
         self.idle_close = IdleClose(self)
@@ -106,6 +107,8 @@ class App:
         self.updater = Updater(self)
         self.stats = UsageStats(self)
         self.plugins = PluginStore(self)   # Agent 插件：设置 → 插件；关掉的插件带进 watcher 的环境变量
+        from .pro import Pro
+        self.pro = Pro()                 # 这台电脑的 Kiteline Pro（买在小程序 / iPhone 上，电脑凭设备码取通行证），电脑之间经中继要用
         from .peers import Peers
         self.peers = Peers(self)
         delivery.PEERS[0] = self.peers   # 互联的别的 Kiteline 电脑（peers.py）：它的来源同步成本机的 kind = kiteline 来源
@@ -149,6 +152,7 @@ class App:
             self._start_mpgate()
         threading.Thread(target=self._ticker, daemon=True).start()
         self.peers.start()
+        self.pro.start()
         if m["enabled"]:
             # 先查一遍防火墙（Windows 上要几秒）：就绪检查打开时直接用结果，被拦着的话日志里也留一句
             from . import firewall
@@ -253,8 +257,9 @@ class App:
                 items[-1]["hosted"] = "on" if self.hosted_on(entry.get("id")) else "off"
         added = {(entry.get("sshHost") or "").lower() for entry in self.cfg.sources}
         suggestions = [h for h in remotessh.recent_hosts() if h["host"].lower() not in added]
-        peers = [{"id": p["id"], "name": p.get("name"), "address": (p.get("addresses") or [""])[0].replace("https://", ""),
-                  "problem": self.peers.problems.get(p["id"])} for p in self.peers.all]
+        peers = [{"id": p["id"], "name": p.get("name"),
+                  "address": (p.get("addresses") or [""])[0].replace("https://", "") or ("经中继" if self.peers.via.get(p["id"]) == "relay" else ""),
+                  "problem": self.peers.problems.get(p["id"]), "via": self.peers.via.get(p["id"]) or ""} for p in self.peers.all]
         return {"sources": items, "suggestions": suggestions, "peers": peers}
 
     def _make_source(self, entry):
@@ -621,8 +626,8 @@ class App:
                 self.todos.update_agent_task(item["ref"], item.get("status") or "doing", item.get("progress") or "", key)
             elif kind == "agent_key":
                 self.server.notify("keyinfo", title, "%s 发来关键信息：%s。可在对话中查看、收藏。" % (self._speaker(record), item.get("title") or ""), key)
-            elif kind == "group_say":
-                # 发到会话群的（watcher 的 group say）：转给群里其他会话
+            elif kind in ("group_say", "group_op"):
+                # 发到会话群的（watcher 的 group say）：转给群里其他会话；group_op 是负责人对群的操作（group role 调整成员）
                 self.groups.agent_said(key, item)
 
     def set_marked(self, key, on):
@@ -807,7 +812,7 @@ class App:
         payload["faces"] = self.faces.payload()          # 用户给会话、给某家 agent 设的头像和昵称（见 faces.py）
         # 收手机发来的文件、按路径取回文件；会话群、群里发图和文件；手机上看这台电脑的新版本、让它更新（手机按它决定给不给入口）
         # hostedSetup = 远端项目后台运行：出口检测、开关、把会话转到后台（/api/hosted/*）
-        payload["features"] = ["files", "groups", "groupMedia", "hostUpdate", "share", "dirs", "hostedSetup", "translate", "tabGroups", "brag", "renameSource", "restart", "editorWindows", "favoriteEdit", "newSessionOnce"]
+        payload["features"] = ["files", "groups", "groupMedia", "groupRoles", "groupBoard", "hostUpdate", "share", "dirs", "hostedSetup", "translate", "tabGroups", "brag", "renameSource", "restart", "editorWindows", "favoriteEdit", "newSessionOnce", "fileCards", "folder"]
         # editorWindows = 能列出、关掉没有会话在运行的 VS Code 窗口（/api/editor/windows）；closeEditor 是自动关的开关
         payload["hosted"] = {"tipOff": bool(self.cfg.mobile.get("hostedTipOff")), "closeEditor": editor_windows.enabled(self)}
         return payload
@@ -995,7 +1000,8 @@ class App:
     def new_code(self):
         code = self.pairing.new_code()
         if self.cfg.mobile["remoteEnabled"]:
-            self.p2p.open_pairing(code, tls.ca_fingerprint(), on_conflict=self.new_code, current_code=lambda: self.pairing.code)
+            self.p2p.open_pairing(code, tls.ca_fingerprint(), on_conflict=self.new_code, current_code=lambda: self.pairing.code,
+                                  mk=self.peers.self_mk)
         return code
 
     def pairing_link(self, token):

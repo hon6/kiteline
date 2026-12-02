@@ -14,11 +14,8 @@ struct GroupMemberFace: KLView {
     var size: CGFloat = 36
 
     var klBody: some View {
-        if let face = model.faces.sessions[member.key], !face.avatar.isEmpty {
-            AgentFaceView(agent: member.agent ?? Agents.defaultID, face: face, size: size, corner: 0.23)
-        } else {
-            Avatar(text: Format.initials(model.title(of: member)), size: size)
-        }
+        // 会话换过头像就画它，没换是 agent 的标志（一眼看出是哪家 agent）
+        AgentFaceView(agent: member.agent ?? Agents.defaultID, face: model.faces.sessions[member.key], size: size, corner: 0.23)
     }
 }
 
@@ -110,7 +107,7 @@ struct GroupRow: KLView {
             let names = group.members.map { model.title(of: $0) }.joined(separator: L("、"))
             return Text(names).foregroundColor(.secondary)
         }
-        let who = last.mine ? L("我") : (group.member(last.from).map { model.title(of: $0) } ?? last.fromTitle)
+        let who = last.mine ? L("我") : (group.member(last.from).map { group.label($0, title: model.title(of: $0)) } ?? last.fromTitle)
         let text = last.text.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
         return Text("\(who)：\(text)").foregroundColor(.secondary)
     }
@@ -158,6 +155,31 @@ struct GroupChatView: KLView {
     @State private var homeBottom: CGFloat = 0
     #endif
     @State private var chatWidth: CGFloat = 0
+    /// 成员面板（连着的电脑有 groupRoles 时用它）：开在名单页还是某个成员的设置页；nil = 收着
+    @State private var roster: GroupRosterRoute?
+    /// 够宽时进来自动把成员栏放在右边（只自动一次，用户收起后不再弹）
+    @State private var autoOpened = false
+
+    /// 手机：成员面板从底部弹出；电脑、iPad 上放在群聊右边（这一列窄的时候从顶上落下来）
+    private var phoneLayout: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .phone
+        #else
+        false
+        #endif
+    }
+    /// 够宽：成员栏常驻在右边，不盖对话
+    private var pinnedRoster: Bool { !phoneLayout && chatWidth >= 900 }
+
+    private var rosterInset: CGFloat { pinnedRoster && roster != nil ? 348 : 0 }
+
+    private func toggleMembers() {
+        if model.supportsGroupRoles {
+            withAnimation(.klSnappy(duration: 0.3)) { roster = roster == nil ? .list : nil }
+        } else {
+            withAnimation(.klSnappy(duration: 0.28)) { showMembers.toggle() }
+        }
+    }
 
     /// 右边滑出的成员面板（同 QQ 群）：记在 model 上，标签栏上的成员按钮跟着变实心
     private var showMembers: Bool {
@@ -184,7 +206,10 @@ struct GroupChatView: KLView {
 
     private func page(_ group: GroupInfo) -> some View {
         let live = model.isLive(group)
-        let messages = model.groups.messages[id] ?? []
+        // notice 是电脑单独说给某个成员的提示（「你是负责人」），不是群里的往来，不显示
+        let messages = (model.groups.messages[id] ?? []).filter { $0.event != "notice" }
+        // 还在等确认的计划：最新那张计划卡片带按钮
+        let activePlan = group.planState == "pending" ? messages.last(where: \.plan)?.id : nil
         return ScrollViewReader { proxy in
                 ScrollView {
                     // 不用 LazyVStack（同会话的对话页，见 ChatView）：懒加载的行高是估算的，消息异步取回来后贴底滚动
@@ -194,7 +219,7 @@ struct GroupChatView: KLView {
                             Text(topic).font(.ui(.footnote)).foregroundStyle(.secondary)
                         }
                         ForEach(messages) { message in
-                            GroupMessageRow(group: group, message: message).id(message.id)
+                            GroupMessageRow(group: group, message: message, activePlan: message.id == activePlan).id(message.id)
                         }
                         ForEach(Array((model.groups.sending[id] ?? []).enumerated()), id: \.offset) { _, text in
                             GroupBubbleMine(text: text, footnote: L("发送中…"), failed: false)
@@ -223,10 +248,32 @@ struct GroupChatView: KLView {
                         notice(group, live: live)
                         composer
                     }
-                    .environment(\.chatWidth, chatWidth)
+                    .environment(\.chatWidth, chatWidth - rosterInset)
+                }
+                // 顶上一排成员：负责人、各自的角色，点一下进它的设置
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    VStack(spacing: 0) {
+                        if model.supportsGroupRoles, !(pinnedRoster && roster != nil && roster != .board) {   // 名单常驻在右边时不再重复摆一排（右边是任务板时照摆）
+                            GroupMemberStrip(group: group, pick: { member in withAnimation(.klSnappy(duration: 0.3)) { roster = .member(member.key) } },
+                                             manage: { withAnimation(.klSnappy(duration: 0.3)) { roster = .list } })
+                        }
+                        // 任务板的进度（有任务或计划等确认时）：轻点打开任务板
+                        if model.supportsGroupBoard, GroupBoardStrip.shows(group) {
+                            GroupBoardStrip(group: group) { withAnimation(.klSnappy(duration: 0.3)) { roster = roster == .board ? nil : .board } }
+                        }
+                    }
                 }
         }
-        .klOnGeometryChange(for: CGFloat.self) { $0.size.width } action: { chatWidth = $0 }
+        // 成员栏常驻在右边时，对话、输入栏整块让出它的位置
+        .padding(.trailing, rosterInset)
+        .klOnGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+            chatWidth = width
+            if width >= 900, !autoOpened, !phoneLayout, model.supportsGroupRoles {
+                autoOpened = true
+                roster = .list
+            }
+        }
+        .klOnChange(of: roster != nil && roster != .board) { _, open in if model.supportsGroupRoles { showMembers = open } }
         #if os(iOS)
         .klOnGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { homeBottom = $0 }
         .environment(\.homeBottom, homeBottom)
@@ -240,9 +287,9 @@ struct GroupChatView: KLView {
             return true
         }
         #endif
-        .background(Theme.chatBackground)
+        .background(Theme.groupBackground)
         // 成员：右边滑出来的面板（同 QQ 群），盖在对话上
-        .overlay { drawer(group) }
+        .overlay { if model.supportsGroupRoles { rosterLayer(group) } else { drawer(group) } }
         // 把别的会话拖进群聊页：松开直接进群（开在分屏里时由分屏接：拖到中间进群、拖到四边分屏，见 PaneView）
         .overlay { if dropping { dropHint(group) } }
         .modifier(GroupJoinDrop(enabled: pane == nil, dropping: $dropping) { join($0) })
@@ -267,10 +314,13 @@ struct GroupChatView: KLView {
             guard let request = model.groupAction, request.id == id else { return }
             model.groupAction = nil
             switch request.action {
-            case .members: withAnimation(.klSnappy(duration: 0.28)) { showMembers.toggle() }
+            case .members: toggleMembers()
             case .add: showAdd = true
             case .rename: showRename = true
             case .disband: confirmDelete = true
+            case .board: withAnimation(.klSnappy(duration: 0.3)) { roster = .board }
+            case .firstMember:
+                if let key = model.groups.group(id)?.members.first?.key { withAnimation(.klSnappy(duration: 0.3)) { roster = .member(key) } }
             }
         }
         .task(id: id) { await model.groups.loadMessages(id, api: model.api) }
@@ -292,7 +342,7 @@ struct GroupChatView: KLView {
 
     /// 群成员：人形图标 + 人数，点开右边滑出成员面板
     private func membersButton(_ group: GroupInfo) -> some View {
-        Button { withAnimation(.klSnappy(duration: 0.28)) { showMembers.toggle() } } label: {
+        Button { toggleMembers() } label: {
             HStack(spacing: 3) {
                 Image(systemName: showMembers ? "person.2.fill" : "person.2")
                 Text("\(group.members.count)").font(.ui(.subheadline).monospacedDigit())
@@ -304,6 +354,9 @@ struct GroupChatView: KLView {
     private func menu(_ group: GroupInfo) -> some View {
         Menu {
             Button { showAdd = true } label: { Label(L("添加成员"), systemImage: "person.badge.plus") }
+            if model.supportsGroupBoard {
+                Button { withAnimation(.klSnappy(duration: 0.3)) { roster = .board } } label: { Label(L("任务板"), systemImage: "checklist") }
+            }
             Button { showRename = true } label: { Label(L("修改群名"), systemImage: "pencil") }
             Button { model.markGroup(id, !group.marked) } label: {
                 Label(group.marked ? L("取消标记") : L("标记"), systemImage: group.marked ? "star.slash" : "star")
@@ -348,6 +401,69 @@ struct GroupChatView: KLView {
                 .background(Theme.claude, in: Capsule())
         }
         .allowsHitTesting(false)
+    }
+
+    /// 新的成员面板放哪：手机从底部弹出；电脑、iPad 在群聊右边（够宽常驻、不盖对话；窄的一列从顶上落下来，只盖这一列）
+    @ViewBuilder
+    private func rosterLayer(_ group: GroupInfo) -> some View {
+        if roster != nil {
+            let close = { withAnimation(.klSnappy(duration: 0.28)) { roster = nil } }
+            let board = roster == .board
+            if phoneLayout {
+                GroupRosterSheet(close: close) { rosterContent(board, inSheet: true) }
+            } else if chatWidth < 560 {
+                GroupRosterSheet(top: true, close: close) { rosterContent(board, inSheet: true) }
+            } else {
+                ZStack(alignment: .trailing) {
+                    if !pinnedRoster {
+                        Color.black.opacity(0.12).contentShape(Rectangle()).onTapGesture(perform: close).transition(.opacity)
+                    }
+                    VStack(spacing: 0) {
+                        HStack {
+                            if board {
+                                Text("任务板").font(.ui(.headline))
+                                if group.boardTotal > 0 {
+                                    Text(L("%lld/%lld 完成", group.boardDone, group.boardTotal)).font(.ui(.subheadline).monospacedDigit()).foregroundStyle(.secondary)
+                                }
+                            } else {
+                                Text("群成员").font(.ui(.headline))
+                                Text("\(group.members.count)").font(.ui(.subheadline).monospacedDigit()).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button(action: close) {
+                                Image(systemName: "xmark").font(.ui(.footnote).weight(.semibold)).foregroundStyle(.secondary)
+                                    .frame(width: 28, height: 28).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(L("收起"))
+                        }
+                        .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 4)
+                        ScrollView { rosterContent(board, inSheet: false) }
+                    }
+                    .frame(width: 332)
+                    .frame(maxHeight: .infinity)
+                    .background {
+                        // 实底的栏：里面是名单和一页设置项，透着对话看不清
+                        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        shape.fill(Theme.groupPanel).overlay(shape.stroke(Color.primary.opacity(0.1), lineWidth: 1))
+                    }
+                    .shadow(color: .black.opacity(pinnedRoster ? 0.06 : 0.16), radius: 18, y: 4)
+                    .padding(.vertical, 8).padding(.trailing, 8)
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+            }
+        }
+    }
+
+    /// 成员面板或任务板（同一处放：手机底部弹出、电脑和 iPad 右边一栏）
+    @ViewBuilder
+    private func rosterContent(_ board: Bool, inSheet: Bool) -> some View {
+        if board {
+            GroupBoardPanel(id: id, showsTitle: inSheet)
+        } else {
+            GroupRosterPanel(id: id, route: $roster) { recipients = [$0] }
+        }
     }
 
     /// 成员面板（同 QQ 群）：从群聊页右边滑出的一张液态玻璃卡片，只占群聊这一块（不盖标题栏、不贴满整个窗口）。
@@ -483,9 +599,15 @@ struct GroupMessageRow: KLView {
     @Environment(\.openRoute) private var open
     let group: GroupInfo
     let message: GroupMessage
+    /// 这是群里最新的、还在等确认的计划卡片（带「确认派发 / 提意见」）
+    var activePlan = false
 
     var klBody: some View {
-        if message.system {
+        if message.system, message.plan {
+            GroupPlanCard(group: group, message: message, active: activePlan)
+        } else if message.system, message.invite != nil {
+            GroupInviteCard(group: group, message: message)
+        } else if message.system {
             Text(message.eventText).font(.ui(.caption)).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 .padding(.horizontal, 10).padding(.vertical, 4)
                 .background(Color.primary.opacity(0.05), in: Capsule())
@@ -507,10 +629,10 @@ struct GroupMessageRow: KLView {
             .buttonStyle(.plain)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 5) {
-                    Text(member.map { model.title(of: $0) } ?? message.fromTitle).font(.ui(.caption).weight(.semibold)).lineLimit(1)
+                    Text(member.map { group.label($0, title: model.title(of: $0)) } ?? message.fromTitle).font(.ui(.caption).weight(.semibold)).lineLimit(1)
                     if let place = member?.place, !place.isEmpty { Text(place).font(.ui(.caption2)).foregroundStyle(.tertiary).lineLimit(1) }
                     if let to = message.to, !to.isEmpty {
-                        Text(L("→ %@", to.compactMap { group.member($0).map { model.title(of: $0) } }.joined(separator: L("、"))))
+                        Text(L("→ %@", to.compactMap { group.member($0).map { group.label($0, title: model.title(of: $0)) } }.joined(separator: L("、"))))
                             .font(.ui(.caption2)).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Text(Format.listTime(message.ts)).font(.ui(.caption2)).foregroundStyle(.tertiary).fixedSize()
@@ -533,7 +655,7 @@ struct GroupMessageRow: KLView {
 
     /// 「已送达 A、B」「A 已关闭，恢复时补上」「未送达 A：原因」……
     private var delivery: String {
-        let name: (String) -> String = { key in group.member(key).map { model.title(of: $0) } ?? L("会话") }
+        let name: (String) -> String = { key in group.member(key).map { group.label($0, title: model.title(of: $0)) } ?? L("会话") }
         var parts: [String] = []
         let by = Dictionary(grouping: message.states.keys.sorted(), by: { message.states[$0] ?? "" })
         if let keys = by["sent"], !keys.isEmpty { parts.append(L("已送达 %@", keys.map(name).joined(separator: L("、")))) }
@@ -937,12 +1059,17 @@ struct ComposeGroup {
 
     /// 草稿、附图、「+」面板开没开记在这个 key 上（同会话按会话 key 记）
     var key: String { GroupKey.make(id) }
+    /// recipients 里放这个 = 明确要发给全部成员（有负责人的群，不选时默认只发给负责人）
+    static let everyone = "*"
 }
 
 extension AppModel {
     /// 输入栏里点了发送（文字、常用语、语音转好的字）：发到群里；没发出去把字放回输入框
     func send(_ target: ComposeGroup, text: String, images: [(name: String, data: Data, preview: Data)] = [], files: [(name: String, data: Data)] = []) {
-        let to = target.recipients.wrappedValue.isEmpty ? nil : Array(target.recipients.wrappedValue)
+        // 有负责人的群：不点名时只发给负责人（由它拆任务、派活）；选了「全部成员」（*）才发给所有人
+        let picked = target.recipients.wrappedValue
+        let lead = supportsGroupRoles ? groups.group(target.id)?.lead : nil
+        let to: [String]? = picked.contains(ComposeGroup.everyone) ? nil : (picked.isEmpty ? lead.map { [$0] } : Array(picked))
         Task {
             if !(await sendToGroup(target.id, text: text, to: to, images: images, files: files)), !text.isEmpty, (drafts[target.key] ?? "").isEmpty {
                 setDraft(target.key, text)
@@ -961,22 +1088,32 @@ struct GroupRecipientsChip: KLView {
         if let group = model.groups.group(target.id) {
             let recipients = target.recipients
             let picked = group.members.filter { recipients.wrappedValue.contains($0.key) }
+            // 有负责人的群：不选时默认只发给负责人，「全部成员」要点一下
+            let lead = model.supportsGroupRoles ? group.lead.flatMap { group.member($0) } : nil
+            let everyone = recipients.wrappedValue.contains(ComposeGroup.everyone) || (lead == nil && picked.isEmpty)
+            let name: (GroupMember) -> String = { group.label($0, title: model.title(of: $0)) }
             Menu {
-                Button { recipients.wrappedValue = [] } label: {
-                    if picked.isEmpty { Label(L("全部成员"), systemImage: "checkmark") } else { Text(L("全部成员")) }
+                if lead != nil {
+                    Button { recipients.wrappedValue = [] } label: {
+                        if picked.isEmpty && !everyone { Label(L("负责人（默认）"), systemImage: "checkmark") } else { Text(L("负责人（默认）")) }
+                    }
+                }
+                Button { recipients.wrappedValue = lead == nil ? [] : [ComposeGroup.everyone] } label: {
+                    if everyone { Label(L("全部成员"), systemImage: "checkmark") } else { Text(L("全部成员")) }
                 }
                 Divider()
-                ForEach(group.members) { member in
+                ForEach(group.roster) { member in
                     Button {
+                        recipients.wrappedValue.remove(ComposeGroup.everyone)
                         if recipients.wrappedValue.contains(member.key) { recipients.wrappedValue.remove(member.key) } else { recipients.wrappedValue.insert(member.key) }
                     } label: {
-                        if recipients.wrappedValue.contains(member.key) { Label(model.title(of: member), systemImage: "checkmark") } else { Text(model.title(of: member)) }
+                        if recipients.wrappedValue.contains(member.key) { Label(name(member), systemImage: "checkmark") } else { Text(name(member)) }
                     }
                 }
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: picked.isEmpty ? "person.2" : "person").font(.app(size: 11, weight: .semibold))
-                    Text(picked.isEmpty ? L("发给全部成员") : L("只发给 %@", picked.map { model.title(of: $0) }.joined(separator: L("、"))))
+                    Text(everyone ? L("发给全部成员") : (picked.isEmpty ? L("发给负责人") : L("只发给 %@", picked.map(name).joined(separator: L("、")))))
                         .font(.chip).lineLimit(1)
                     Image(systemName: "chevron.down").font(.app(size: 9, weight: .semibold))
                 }
@@ -1077,6 +1214,9 @@ struct GroupPaneMenu: KLView {
                 Button { model.groupAction = (id, .members, UUID()) } label: { Label(L("群成员"), systemImage: "person.2") }
             }
             Button { model.groupAction = (id, .add, UUID()) } label: { Label(L("添加成员"), systemImage: "person.badge.plus") }
+            if model.supportsGroupBoard {
+                Button { model.groupAction = (id, .board, UUID()) } label: { Label(L("任务板"), systemImage: "checklist") }
+            }
             Button { model.groupAction = (id, .rename, UUID()) } label: { Label(L("修改群名"), systemImage: "pencil") }
             Button { model.markGroup(id, !group.marked) } label: {
                 Label(group.marked ? L("取消标记") : L("标记"), systemImage: group.marked ? "star.slash" : "star")

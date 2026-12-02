@@ -280,7 +280,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item.keyEquivalentModifierMask = modifiers
             item.tag = need.rawValue
         }
-        add(L("在对话里搜索…"), #selector(menuSearch), "f", .conversation)
+        add(L("查找聊天记录…"), #selector(menuSearch), "f", .conversation)
         add(L("项目文件"), #selector(menuFiles), "", .conversation)
         add(L("改动报告"), #selector(menuChanges), "", .live)
         add(L("测试报告"), #selector(menuTests), "", .live)

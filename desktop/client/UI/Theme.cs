@@ -180,6 +180,9 @@ public static class Palette
         // 窗口、对话区的底色（同 NSColor.windowBackgroundColor）
         ("Window", 0xF5F5F5, 1, 0x1E1E1E, 1),
         ("ChatBackground", 0xF5F5F5, 1, 0x1E1E1E, 1),
+        // 群聊页的底色：比会话的对话页暖一点，一眼分得出这是群；GroupTint 是群的标签、负责人描边上的那点暖色
+        ("GroupBackground", 0xF3EEE6, 1, 0x211F1B, 1),
+        ("GroupTint", 0xB8742A, 1, 0xD9A05B, 1),
         // 侧栏（Mac 上是液态玻璃）
         ("Sidebar", 0xEAEAEC, 1, 0x2A2A2C, 1),
         // 侧栏玻璃：系统模糊之上的底色 / 模糊壁纸之上的底色（壁纸那层没有系统的材质，盖得厚一点）
@@ -236,6 +239,8 @@ public static class Palette
         ("OrangeEdge40", 0xFF9F0A, 0.40, 0xFF9F0A, 0.40),
         ("AddedEdge40", 0x219A4D, 0.40, 0x219A4D, 0.40),
         ("RemovedEdge40", 0xD94040, 0.40, 0xD94040, 0.40),
+        // 任务板里受阻任务的说明底色
+        ("RemovedFill10", 0xD94040, 0.10, 0xD94040, 0.12),
         ("GreenFill13", 0x34C759, 0.13, 0x30D158, 0.13),
         ("GreenHover", 0x2FB350, 1, 0x2BBE4F, 1),
         // 待办的打勾、「加入」按钮（同 Mac 版 Theme.wechatGreen）

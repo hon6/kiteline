@@ -286,7 +286,8 @@ enum Hosted {
                 if agent == nil { setIssue(source.id, nil) }
                 // 这个项目有会话在后台了：它那个最小化着、里面没有会话的 VS Code 窗口用不着了（见 EditorWindows）
                 EditorWindows.settle(.started, cwd: cwd, sourceId: source.id)
-                completion(.success(NewSession.Outcome(ok: true, submitted: submitted, openedWindow: false, message: message)))
+                completion(.success(NewSession.Outcome(ok: true, submitted: submitted, openedWindow: false, message: message,
+                                                       sessionId: reply["sessionId"] as? String)))
             case .failure(let error):
                 Log.write(agent == nil ? "新会话：后台启动失败（\(error.description)），改在 VS Code 中打开"
                                        : "新会话：后台启动 \(agent ?? "")失败（\(error.description)）")

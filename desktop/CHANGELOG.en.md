@@ -1,5 +1,45 @@
 # Kiteline for Windows and Linux — Release Notes
 
+## 1.0.70（2026-12-03）
+
+### New Features
+
+- **Connect computers through the relay** (Windows, Linux): When two linked computers are not on the same network and neither has a public address, a computer with Kiteline Pro now connects to the other through the Kiteline relay (end-to-end encrypted; the relay cannot read the content), and switches back to a direct connection as soon as one is available. Local network, public IP, and your own mesh network remain free. Computers are not sold separately: after you subscribe on iPhone, iPad, or the WeChat Mini Program, the phone activates Pro for the computer it is connected to, or you can activate it by scanning the code in Settings › Remote Access on the computer. When adding a Kiteline computer whose address you don't know, leave the address blank and enter only the verification code to add it through the relay. The Sources page shows when a computer is connected through the relay.
+
+### Improvements
+
+- **Project blank page lists active sessions first** (Windows, Linux): In the new layout, when a project has no open tabs, sessions in this project that are still running but not open in a tab now appear above "History", with those awaiting confirmation first. Click one to open it.
+- **Group members can no longer impersonate you** (Windows, Linux): Messages that agents post in a session group are now clearly marked as member messages, so other members will not mistake them for your requests even if they imitate the format of your messages. Before deleting data, pushing or publishing, or changing permissions, members check with you first.
+
+### Fixes
+
+- **Faster WeChat Mini Program connections through the relay** (Windows, Linux): Fixed an issue where the Mini Program sometimes took about 90 seconds to reach the computer through the relay; it now connects as soon as the computer is up.
+
+## 1.0.69（2026-12-03）
+
+### New Features
+
+- **Group lead and roles** (Windows, Linux): appoint one member of a session group as the lead to break down the work, assign the other members, and review results. Each member can have a role (front end, back end, testing, or a custom one) and a one-sentence responsibility. With a lead in place, your messages go to the lead by default and members report back to the lead first; you can still address everyone or specific members.
+- **Add agents to a group directly** (Windows, Linux): the members panel lists every agent available on your computers. Tick one and Kiteline starts a background session for it on the computer and project you choose, then adds it to the group. Agents on another computer linked to this one can join the same way; that computer starts the session with its own settings. These sessions stay inside the group instead of the session list, and you can open their progress from the member settings.
+- **Group task board** (Windows, Linux): the lead breaks the work into tasks, notes who does each one and which tasks must finish first, assigns them in order, and reviews what members deliver. Agreements such as APIs and folders are recorded in the group and sent to members with their tasks. The top of the group page shows overall progress and any tasks awaiting review or blocked; tap it to open the task board, where you can also mark tasks as done, reopen them or cancel them. Plans from the lead come to you for approval first and are assigned only after you approve, or you can comment so the lead revises them; whenever the lead wants to add another agent to the group, it needs your permission. When everything is done you are notified and the lead reports the results to you.
+- **@ mentions in groups** (Windows, Linux): type "@" in the group message box to list the members above it; tap one to send the message only to that member, or choose Everyone to send it to all members.
+- **Model and thinking effort per member** (Windows, Linux): choose a model and thinking effort for each member in its settings; the model list follows the computer that member runs on. Changes apply after you select OK.
+- **Group pages are easier to tell apart** (Windows, Linux): group pages and their tabs use a slightly warmer background, member avatars show each agent's logo, and a row at the top shows the lead and every member's role.
+- **Files in conversations appear as cards** (Windows, Linux): files mentioned in replies and attachments you send now show as cards with the file name, size, modification time and location. Click one to open it in the matching app, or download it to your Downloads folder; images are shown directly. Cards appear only for files that actually exist on the computer, so a file name mentioned in a reply that can’t be found there no longer shows up as a card.
+- **Play audio and video** (Windows, Linux): video cards show a poster, duration and dimensions. Audio and video open in a player window that starts playing while the file downloads, with progress, playback speed, rotation, full screen and download; large files download in parts so transfers are less likely to fail.
+- **Show a file in its folder** (Windows, Linux): right-click a file card or a file in search results and choose “Show in Folder”. If the file is on this computer, its folder opens in File Explorer or your file manager with the file selected; if it’s on another computer, Kiteline lists that folder with the file selected, where you can open subfolders, go up a level and click other files to open them.
+- **Find in chat history** (Windows, Linux): browse what has appeared in a conversation by category — images, files, video, audio, links, web pages and replies — with a count on each tab; filter by name, path, URL or text in the search field, and click any item to jump to it in the conversation.
+
+### Improvements
+
+- **Faster switching between projects and session groups** (Windows, Linux): with several columns open, the projects you viewed most recently stay ready and appear at once when you switch back to them from the top bar or from a session group. Opening another page such as Settings or Usage and coming back also keeps the columns as they were, with no need to lay them out again
+- **The limits panel can be hovered and clicked** (Windows, Linux, new layout): the limits panel that appears when you rest the pointer on the usage area of the status bar now opens where the pointer is. You can move the pointer into the panel without it closing, and clicking it opens the usage report
+
+### Fixes
+
+- **Switching the model of a background session no longer gets stuck** (Linux): newer versions of Claude Code ask for confirmation when switching models, and with nobody at the computer to answer, later messages and effort changes could not be delivered. When you switch the model from your phone or in group member settings, Kiteline now confirms it for you; switches you make yourself in the terminal still ask as usual.
+- **Blank conversation after reopening Kiteline** (Windows, Linux): if the computer hosting a session had not connected yet at launch, a restored conversation could stay blank. Kiteline now reloads it automatically, and shows an explanation with a Retry button when it still cannot be loaded
+
 ## 1.0.68（2026-12-02）
 
 ### New Features

@@ -15,6 +15,10 @@ final class ChatStore: KLObservable {
     @Tracked var hasMore = true
     @Tracked var loading = false
     @Tracked var loaded = false
+    /// 头一回读就没读到（启动时恢复出来的标签页，会话所在的电脑还没连上）：retrying = 隔一会儿自己再读（页面照样画骨架），
+    /// failed = 试了几次都不行，页面上写明并给「重试」；不能留一片空白（12-02 用户遇到）
+    @Tracked var retrying = false
+    @Tracked var failed = false
     /// 用户点开过的折叠步骤组
     @Tracked var expanded: Set<String> = []
     /// 离开超过 10 分钟再回来：从这个时间之后的标「以下是新消息」
@@ -175,6 +179,8 @@ final class ChatStore: KLObservable {
         results = [:]
         hasMore = true
         loaded = false
+        retrying = false
+        failed = false
         revision += 1
     }
 

@@ -80,6 +80,8 @@ struct SessionInfo: Decodable, Identifiable, Hashable {
     var fromPeer: Bool
     /// agent 正在用 Kiteline 的浏览器（对话页浮出实时画面小窗，见 Browser/BrowserViews.swift）；没在用、老版本电脑端没有
     var browser: BrowserInfo? = nil
+    /// Kiteline 为某个会话群开的席位（拉 agent 进群时在后台开的会话）：群 id。这种会话不进会话列表，在群里以成员身份出现
+    var seatOf: String? = nil
 
     var id: String { key }
     var isWaiting: Bool { activity == "waiting" }
@@ -99,7 +101,7 @@ struct SessionInfo: Decodable, Identifiable, Hashable {
         case key, title, name, sourceId, sourceName, sourceKind, activity, activityText, blocking, reason, preview
         case pendingTool, canReply, cwd, updatedAt, startedAt, usage, error, effort, ultracode, permissionMode, cwdShort, subagents, terminals
         case agent, readOnly, readOnlyReason, caps, pendingOptions, sessionId, branch, worktree, stage, goal, hostable, hostedIssue, viewedAt, fromPeer, queue
-        case browser, entrypoint
+        case browser, entrypoint, seatOf
     }
 
     init(from decoder: Decoder) throws {
@@ -141,6 +143,7 @@ struct SessionInfo: Decodable, Identifiable, Hashable {
         goal = ((try? c.decodeIfPresent(GoalInfo.self, forKey: .goal)) ?? nil).flatMap { $0.valid ? $0 : nil }
         hostable = ((try? c.decodeIfPresent(Bool.self, forKey: .hostable)) ?? nil) ?? false
         entrypoint = (try? c.decodeIfPresent(String.self, forKey: .entrypoint)) ?? nil
+        seatOf = ((try? c.decodeIfPresent(String.self, forKey: .seatOf)) ?? nil).flatMap { $0.isEmpty ? nil : $0 }
         hostedIssue = (try? c.decodeIfPresent(HostedIssue.self, forKey: .hostedIssue)) ?? nil
         viewedAt = try? c.decodeIfPresent(Double.self, forKey: .viewedAt)
         fromPeer = ((try? c.decodeIfPresent(Bool.self, forKey: .fromPeer)) ?? nil) ?? false

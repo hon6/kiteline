@@ -25,11 +25,15 @@ public sealed class Composer : StackPanel
     readonly Border field;
     readonly Panel buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Spacing0 - IconInset * 2, VerticalAlignment = VerticalAlignment.Bottom };
     readonly StackPanel quickRow = new() { IsVisible = false };
+    /// 群：打了「@」浮出的一排成员（见 GroupBoard.cs 的 GroupMention）
+    readonly ContentControl mentionRow = new() { IsVisible = false };
     readonly StackPanel attachRow = new() { Orientation = Orientation.Horizontal, Spacing = 10, IsVisible = false, Margin = new Thickness(0, 7, 0, 0) };
     readonly Panel chipRow = new DockPanel();
     SessionInfo? session;
     /// 发到群里（群聊页）：没有停止键、权限模式那排
     readonly ComposeGroup? group;
+    /// 群聊页的输入栏：发给谁（成员面板里「@ 这位成员」改它）
+    public ComposeGroup? Group => group;
 
     public Action? OnStop, OnMode, OnModel, OnCompact, OnTodos, OnAgents;
 
@@ -48,7 +52,7 @@ public sealed class Composer : StackPanel
             VerticalContentAlignment = VerticalAlignment.Top, Classes = { "plain" },
             Text = AppModel.Shared.Draft(key) ?? "",
         };
-        input.TextChanged += (_, _) => { AppModel.Shared.SetDraft(key, input.Text ?? ""); UpdateButtons(); };
+        input.TextChanged += (_, _) => { AppModel.Shared.SetDraft(key, input.Text ?? ""); UpdateButtons(); UpdateMention(); };
         input.AddHandler(KeyDownEvent, OnKey, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         input.PasteImages(6, Attach);
         field = new Border { Child = input, CornerRadius = new CornerRadius(14), BorderThickness = new Thickness(0.5) };
@@ -60,6 +64,7 @@ public sealed class Composer : StackPanel
         buttons.Margin = new Thickness(Spacing0 - IconInset, 0, 0, 0);
         row.Children.Add(buttons);
         row.Children.Add(fieldBox);
+        Children.Add(mentionRow);
         Children.Add(quickRow);
         Children.Add(attachRow);
         Children.Add(row);
@@ -71,9 +76,27 @@ public sealed class Composer : StackPanel
 
     public void Focus() => input.Focus();
 
+    /// 群：末尾在打「@xx」就在上面浮出对得上的成员，选了补全名字、加进收件人
+    void UpdateMention()
+    {
+        var row = group is not null && GroupMention.Query(input.Text ?? "") is string query
+            ? GroupMention.Row(group, query, name =>
+            {
+                input.Text = GroupMention.Apply(input.Text ?? "", name);
+                input.CaretIndex = input.Text.Length;
+                input.Focus();
+                Update(null);   // 下面那排「发给 xx」跟着变
+            })
+            : null;
+        mentionRow.Content = row;
+        mentionRow.IsVisible = row is not null;
+    }
+
     /// 自测用：哪个会话 / 群的输入栏；打字后按发送
     internal string TargetKey => key;
     internal void Submit(string text) { input.Text = text; Send(); }
+    /// 自测用（步骤 grouptype）：只填字、不发送（看「@」浮出的成员）
+    internal void Fill(string text) { input.Text = text; input.CaretIndex = text.Length; }
 
     bool Enabled => group is not null || (session?.CanReply ?? true);
     /// 能附图：会话都能；群要后台收得了群里的图（老版本只收文字）
@@ -145,10 +168,13 @@ public sealed class Composer : StackPanel
     Control RecipientsChip(ComposeGroup target)
     {
         var info = GroupState.Shared.Group(target.Id);
-        var picked = info?.Members.Where(m => target.Recipients.Contains(m.Key)).Select(m => m.Name).ToList() ?? [];
+        var picked = info?.Members.Where(m => target.Recipients.Contains(m.Key)).Select(m => info.Label(m)).ToList() ?? [];
+        // 有负责人的群：不选时默认只发给负责人，「全部成员」要点一下
+        var hasLead = GroupState.RolesSupported && info?.Lead is string leadKey && info.Member(leadKey) is not null;
+        var everyone = target.Recipients.Contains(ComposeGroup.Everyone) || (!hasLead && picked.Count == 0);
         var icon = Ui.Sym(picked.Count == 0 ? "person.2" : "person", 11, picked.Count == 0 ? "Text" : "Accent");
         icon.FontWeight = FontWeight.SemiBold;
-        var label = Ui.Text(picked.Count == 0 ? L("发给全部成员") : L("只发给 %@", string.Join(L("、"), picked)), 11.5, color: picked.Count == 0 ? "Text" : "Accent");
+        var label = Ui.Text(everyone ? L("发给全部成员") : picked.Count == 0 ? L("发给负责人") : L("只发给 %@", string.Join(L("、"), picked)), 11.5, color: picked.Count == 0 ? "Text" : "Accent");
         var content = Ui.H(4, icon, label.Shrink(), Ui.Sym("chevron.down", 9, picked.Count == 0 ? "Text" : "Accent"));
         if (picked.Count == 0) content.Opacity = 0.75;
         content.VerticalAlignment = VerticalAlignment.Center;
@@ -156,13 +182,21 @@ public sealed class Composer : StackPanel
         chip.Keys("Field", "Fill12");
         chip.Menu(() =>
         {
-            var members = GroupState.Shared.Group(target.Id)?.Members ?? [];
+            var now = GroupState.Shared.Group(target.Id);
+            var members = now?.Roster.ToList() ?? [];
             void Changed() => UpdateChips();
+            var none = !members.Any(m => target.Recipients.Contains(m.Key));
+            var all = target.Recipients.Contains(ComposeGroup.Everyone) || (!hasLead && none);
             return [
-                Ui.Item(L("全部成员"), () => { target.Recipients.Clear(); Changed(); }, check: target.Recipients.Count == 0 ? "checkmark" : null),
+                .. hasLead ? [(Control)Ui.Item(L("负责人（默认）"), () => { target.Recipients.Clear(); Changed(); }, check: none && !all ? "checkmark" : null)] : Array.Empty<Control>(),
+                Ui.Item(L("全部成员"), () => { target.Recipients.Clear(); if (hasLead) target.Recipients.Add(ComposeGroup.Everyone); Changed(); }, check: all ? "checkmark" : null),
                 Ui.Divider(),
-                .. members.Select(m => (Control)Ui.Item(m.Name, () => { if (!target.Recipients.Remove(m.Key)) target.Recipients.Add(m.Key); Changed(); },
-                                                         check: target.Recipients.Contains(m.Key) ? "checkmark" : null)),
+                .. members.Select(m => (Control)Ui.Item(now!.Label(m), () =>
+                {
+                    target.Recipients.Remove(ComposeGroup.Everyone);
+                    if (!target.Recipients.Remove(m.Key)) target.Recipients.Add(m.Key);
+                    Changed();
+                }, check: target.Recipients.Contains(m.Key) ? "checkmark" : null)),
             ];
         });
         chip.Click = () => chip.ContextMenu?.Open(chip);
@@ -175,7 +209,10 @@ public sealed class Composer : StackPanel
     {
         if (group is null) { AppModel.Shared.Send(key, text, images); return; }
         var target = group;
-        var to = target.Recipients.Count > 0 ? target.Recipients.ToList() : null;
+        // 有负责人的群：不点名时只发给负责人（由它拆任务、派活）；选了「全部成员」才发给所有人
+        var lead = GroupState.RolesSupported ? GroupState.Shared.Group(target.Id)?.Lead : null;
+        var to = target.Recipients.Contains(ComposeGroup.Everyone) ? null
+            : target.Recipients.Count > 0 ? target.Recipients.ToList() : lead is not null ? new List<string> { lead } : null;
         _ = SendToGroup(target, text, to, images);
     }
 
@@ -318,6 +355,8 @@ public sealed class ComposeGroup(string id)
     public string Id { get; } = id;
     public HashSet<string> Recipients { get; } = [];
     public string Key => MainModel.GroupPrefix + Id;
+    /// Recipients 里放这个 = 明确要发给全部成员（有负责人的群，不选时默认只发给负责人）
+    public const string Everyone = "*";
 }
 
 /// 细线圆圈里一个方块（停止）或加号（同 Mac 版 CircleGlyph）：圈 30，占位 34×38

@@ -190,6 +190,16 @@ class Console:
             return self.update(request)
         if request.path.startswith("/api/desktop/plugins") and is_master:
             return self.plugins(request)
+        if request.path in ("/api/desktop/pro", "/api/desktop/pro/refresh") and is_master:
+            # 设置 → 远程访问「电脑之间经中继」：这台电脑的 Kiteline Pro（pro.py）。GET 状态；POST …/refresh 现在去查（刚在手机上开通后点）
+            if request.path.endswith("/refresh") and request.method == "POST":
+                status = self.app.pro.refresh(force=True)
+                if status["pro"]:
+                    threading.Thread(target=self.app.peers.refresh_all, daemon=True).start()
+            else:
+                status = self.app.pro.status()
+            # bindcode：用微信扫的小程序码（进订阅页并绑定这台电脑），客户端直接从 Kiteline 服务器取图
+            return Response.json(dict(status, ok=True, bindcode="%s/mp/pay/bindcode?d=%s&k=computer" % (status["gateway"], status["device"])))
         return None
 
     def plugins(self, request):

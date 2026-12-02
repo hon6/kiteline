@@ -64,6 +64,7 @@ final class AppState {
         }
         mobile.start()
         PeerComputers.shared.start()   // 互联的别的 Kiteline 电脑：定时问它有哪些来源，同步成本机的来源
+        ProPass.shared.start()   // 这台电脑的 Kiteline Pro（电脑之间经中继要用）：定时取通行证
         PluginStore.shared.start()   // Agent 插件：定时查官方索引，自动更新在用的插件
         // 远程访问（点对点）。测试实例（dry-run、另一个配置目录）默认不开，免得自测时也去连中继；测远程访问时设 CCPULSE_P2P=1
         let env = ProcessInfo.processInfo.environment
@@ -423,6 +424,7 @@ final class AppState {
                 "agent": snap.agentID,
                 "canReply": snap.canReply(local: record.kind == .local),
             ]
+            if let seat = Groups.shared.seatOf(record.key) { item["seatOf"] = seat }   // Kiteline 为群开的会话：各端默认不放进会话列表
             if let value = snap.reason { item["reason"] = value }
             if let value = snap.branch, !value.isEmpty { item["branch"] = value }
             if let value = snap.worktree, !value.isEmpty { item["worktree"] = value }
@@ -501,7 +503,7 @@ final class AppState {
             // translate = 能代手机翻译消息（/api/translate）；translateLocal = 能只在电脑本机翻（macOS 26 起的系统翻译）
             // renameSource = 手机能给设备起别名（/api/sources/rename，记在设备所在的电脑上）
             // editorWindows = 能列出、关掉没有会话在运行的 VS Code 窗口（/api/editor/windows，hosted.closeEditor 是自动关的开关）
-            "features": ["files", "groups", "groupMedia", "hostUpdate", "share", "dirs", "hostedSetup", "translate", "tabGroups", "brag", "renameSource", "restart", "editorWindows", "favoriteEdit", "newSessionOnce"]
+            "features": ["files", "groups", "groupMedia", "groupRoles", "groupBoard", "hostUpdate", "share", "dirs", "hostedSetup", "translate", "tabGroups", "brag", "renameSource", "restart", "editorWindows", "favoriteEdit", "newSessionOnce", "fileCards", "folder"]
                 + (HostTranslate.localAvailable ? ["translateLocal"] : []),
             "hosted": ["tipOff": config.mobile.hostedTipOff, "closeEditor": config.mobile.hostedCloseEditor],
         ]
@@ -734,8 +736,8 @@ extension AppState: SourceConnectionDelegate {
             case "agent_key":
                 let name = item["title"] as? String ?? ""
                 mobile.notify(kind: "keyinfo", title: title, body: "\(speaker) 发来关键信息：\(name)。可在对话中查看、收藏。", key: key)
-            case "group_say":
-                // 发到会话群的（watcher 的 group say）：转给群里其他会话
+            case "group_say", "group_op":
+                // 发到会话群的（watcher 的 group say）、负责人调整成员（group role）：转给群里其他会话 / 改名单
                 Groups.shared.agentSaid(key: key, item: item)
             default:
                 continue

@@ -16,6 +16,8 @@ extension EnvironmentValues {
     @Entry var drawerShown = false
     /// 收起新建会话面板（面板里开始了会话、点了遮罩）
     @Entry var closeCreate: (() -> Void)? = nil
+    /// 新建会话面板里的内容最多能有多高（屏幕减去键盘、拖动条、上下留白）
+    @Entry var createRoom: CGFloat? = nil
 }
 
 /// 新建会话面板用 sheet(item:) 弹：每次「+」都是一张新的
@@ -83,6 +85,8 @@ struct CreateHost: ViewModifier {
     @State private var shown: NewTaskSeed?
     @State private var on = false
     @State private var dragY: CGFloat = 0
+    /// 键盘弹着：点遮罩、点拖动条先收键盘，不直接关面板（12-02 反馈：键盘收不起来）
+    @State private var keyboardUp = false
 
     func body(content: Content) -> some View {
         content
@@ -93,13 +97,14 @@ struct CreateHost: ViewModifier {
                         Color.black.opacity(on ? 0.32 : 0)
                             .ignoresSafeArea()
                             .allowsHitTesting(on)
-                            .onTapGesture { close() }
+                            .onTapGesture { if keyboardUp { hideKeyboard() } else { close() } }
                         if let shown {
                             VStack(spacing: 0) {
                                 Capsule().fill(Color.secondary.opacity(0.5)).frame(width: 38, height: 5)
                                     .padding(.top, 10).padding(.bottom, 10)
                                     .frame(maxWidth: .infinity)
                                     .contentShape(Rectangle())
+                                    .onTapGesture { hideKeyboard() }
                                     .gesture(DragGesture(minimumDistance: 4)
                                         .onChanged { dragY = max(0, $0.translation.height) }
                                         .onEnded { value in
@@ -109,10 +114,13 @@ struct CreateHost: ViewModifier {
                                 NewSessionSheet(seed: shown)
                                     .environment(\.appModelSlot, model)
                                     .environment(\.closeCreate, { close() })
+                                    // 拖动条 25、底边留白 22、顶上至少留 8
+                                    .environment(\.createRoom, max(240, geo.size.height - 25 - 22 - 8))
                             }
                             .fixedSize(horizontal: false, vertical: true)   // 卡片高度 = 内容高度（不撑满）
                             .frame(width: width)
-                            .background { CreateGlass(corner: on ? 28 : 40) }
+                            // 点面板里的空白处收起键盘
+                            .background { CreateGlass(corner: on ? 28 : 40).onTapGesture { hideKeyboard() } }
                             .clipShape(RoundedRectangle(cornerRadius: on ? 28 : 40, style: .continuous))
                             .scaleEffect(x: on ? 1 : 0.14, y: on ? 1 : 0.1, anchor: UnitPoint(x: 0.5, y: 0.94))
                             .opacity(on ? 1 : 0)
@@ -126,6 +134,8 @@ struct CreateHost: ViewModifier {
                     .ignoresSafeArea(.container, edges: .bottom)
                 }
             }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardUp = false }
             .klOnChange(of: seed?.id) { _, id in
                 if id != nil, let seed {
                     shown = seed
@@ -136,6 +146,10 @@ struct CreateHost: ViewModifier {
                     close()
                 }
             }
+    }
+
+    private func hideKeyboard() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
     private func close() {

@@ -17,6 +17,11 @@ import KitelineKit
 ///   GET  /api/media?key=&ref=    图片（带缓存）
 ///   POST /api/send?key=          {text, images:[{name, data(base64)}], files:[{name, data(base64)}], submit?}
 ///   GET  /api/download?key=&path=[&cwd=&reveal=1]  电脑上的文件原样取回（手机预览、转发到别的 App）
+///        &offset=&length=  分段取（音视频边下边播，一段最多 8 MB），回头 X-File-Size 是整份大小
+///   GET  /api/stream?key=&path=[&cwd=]&t=  同上，认 Range 头、回 206（浏览器里的 <video> / <audio>）
+///   GET  /api/fileinfo?key=&paths=<JSON 数组>[&cwd=]  对话里文件卡片：实际路径、大小、类型
+///   GET  /api/folder?key=&path=[&local=1][&hidden=1]  文件卡片「打开所在文件夹」：path 是文件列它所在的文件夹（select 选中它），是文件夹列它
+///   GET  /api/filethumb?key=&path=[&cwd=&size=]  文件卡片的预览图（视频封面、PDF 第一页、图片）和视频时长、画面大小
 ///   POST /api/key?key=           {key: enter|esc|1|2|3}
 ///   POST /api/answer?key=        回答 AskUserQuestion：{answers:[{question, picked:[...], other}]}
 ///   GET  /api/ping[?bytes=N]     网络检测（延迟 / 下行速率）
@@ -523,7 +528,7 @@ final class MobileServer {
 
     /// 只有内容（对话、文件、图片、差异……）、个头又大的接口：英文设备也原样回，不逐字段查表
     static let contentOnly: Set<String> = ["/api/history", "/api/media", "/api/file", "/api/files", "/api/git/diff", "/api/digest/media",
-                                           "/api/task-output", "/api/search", "/api/changelog", "/api/agents", "/api/trace", "/api/context", "/api/tts", "/api/translate", "/api/peers", "/api/download",
+                                           "/api/task-output", "/api/search", "/api/changelog", "/api/agents", "/api/trace", "/api/context", "/api/tts", "/api/translate", "/api/peers", "/api/download", "/api/stream", "/api/fileinfo", "/api/filethumb", "/api/finds", "/api/folder",
                                            "/api/groups/messages", "/api/groups/media"]
 
     /// 每台设备的界面语言（锁屏推送按它发）：存起来，电脑重启后第一条推送也对
@@ -658,10 +663,14 @@ final class MobileServer {
                     respond(.json(["ok": true, "message": "已在电脑上弹出授权窗口：请在电脑上输入管理员密码，完成后同一网络里的手机、其他电脑即可连接"]))
                 }
                 return
-            case ("POST", "/api/computers/add"), ("POST", "/api/computers/remove"):
-                // 本机界面、自测用（只认主令牌）：添加 / 移除 Kiteline 电脑
+            case ("POST", "/api/computers/add"), ("POST", "/api/computers/remove"), ("POST", "/api/computers/pairing"):
+                // 本机界面、自测用（只认主令牌）：添加 / 移除 Kiteline 电脑；pairing = 换一个新的 6 位验证码（同设置页「换一个」）
                 guard case .master = auth else { respond(.error("只有这台电脑自己能用", status: 403)); return }
                 let body = request.jsonBody ?? [:]
+                if request.path.hasSuffix("/pairing") {
+                    let code = self.newPairingCode()
+                    respond(.json(["ok": true, "code": code, "expires": self.pairingCodeExpiry.timeIntervalSince1970])); return
+                }
                 if request.path.hasSuffix("/remove") {
                     PeerComputers.shared.remove(body["id"] as? String ?? ""); respond(.json(["ok": true])); return
                 }
@@ -1028,6 +1037,14 @@ final class MobileServer {
                 self.sessionBrowser(request, body, respond: respond)
             case ("GET", "/api/download"):
                 self.download(request, respond: respond)
+            case ("GET", "/api/stream"):
+                self.stream(request, respond: respond)
+            case ("GET", "/api/fileinfo"):
+                self.fileInfo(request, respond: respond)
+            case ("GET", "/api/filethumb"):
+                self.fileThumb(request, respond: respond)
+            case ("GET", "/api/folder"):
+                self.folder(request, respond: respond)
             case ("GET", "/api/files/find"):
                 self.projectFiles(request, ["cmd": "find_files", "q": request.query["q"] ?? ""], respond: respond)
             case ("GET", "/api/audit"):
@@ -1073,6 +1090,10 @@ final class MobileServer {
                     return
                 }
                 PastSessions.search(q) { respond(.json($0)) }
+            case ("GET", "/api/finds"):
+                // 对话页「查找聊天记录」的页签：这段对话里的图片、文件、视频、音频、链接、网页、回复（watcher 分好类）
+                guard let target = self.resolveAny(request) else { respond(.error("会话不存在，或其所在机器离线", status: 404)); return }
+                self.forwardTo(target.connection, ["cmd": "finds", "sessionId": target.sessionId], respond: respond)
             case ("GET", "/api/changelog"):
                 let text = ChangelogWindowController.bundledText(english: ServerLang.of(request) == "en")   // 按手机的语言给中文版 / 英文版
                 respond(.json(["ok": !text.isEmpty, "text": text, "version": AppVersion.app, "error": text.isEmpty ? "此版本未包含更新记录" : ""]))
@@ -1201,6 +1222,17 @@ final class MobileServer {
                     respond(.json(info))
                 } else {
                     respond(.json(["ok": false, "error": self.config.remoteEnabled ? "电脑的远程访问尚未就绪" : "电脑未开启远程访问（Kiteline 设置 → 远程访问）"]))
+                }
+            case ("GET", "/api/pro"), ("POST", "/api/pro/refresh"):
+                // 这台电脑的 Kiteline Pro（ProPass.swift）：已订阅的 iPhone / 小程序拿设备码替它开通，开通后叫它刷新。
+                // 互联的电脑拿不到（设备码能换通行证）
+                if case .device(let device) = auth, device.kind == "computer" { respond(.error("只有手机和本机能用", status: 403)); return }
+                if request.method == "POST" {
+                    ProPass.shared.refresh(force: true) { status in var out = status; out["ok"] = true; respond(.json(out)) }
+                } else {
+                    var out = ProPass.shared.status()
+                    out["ok"] = true
+                    respond(.json(out))
                 }
             case ("POST", "/api/clientlog"):
                 // 手机上出的、Mac 这边看不到的问题（比如图片取到了却显示不出来）：手机报上来记进日志
@@ -1739,36 +1771,186 @@ final class MobileServer {
         guard !path.isEmpty, path.count < 4096 else { respond(.error("缺少参数", status: 400)); return }
         guard let target = resolveAny(request) else { respond(.error("会话不存在，或其所在机器离线", status: 404)); return }
         let cwd = AppState.shared.store.record(withKey: target.key)?.snapshot.cwd ?? request.query["cwd"] ?? ""
-        Log.write("手机取文件：\(path.prefix(120))")
-        let payload: [String: Any] = ["cmd": "get_file", "path": path, "cwd": cwd, "reveal": request.query["reveal"] == "1"]
-        func finish(_ result: Result<[String: Any], RemoteError>) {
+        // 分段取（对话里的音视频边下边播）：offset + length，一段最多 8 MB，不受整份 50 MB 的限制
+        let offset = request.query["offset"].flatMap { Int($0) }
+        let length = min(max(Int(request.query["length"] ?? "") ?? Self.chunkMax, 0), Self.chunkMax)
+        if offset == nil { Log.write("手机取文件：\(path.prefix(120))") }
+        var payload: [String: Any] = ["cmd": "get_file", "path": path, "cwd": cwd, "reveal": request.query["reveal"] == "1"]
+        if let offset { payload["offset"] = max(0, offset); payload["length"] = length }
+        fileRequest(target, payload, path: path) { result in
             switch result {
             case .success(let response):
                 if response["secret"] as? Bool == true {
                     respond(.json(["ok": false, "secret": true, "error": "此文件可能包含密钥或密码，默认不传到手机"], status: 403)); return
                 }
-                guard let text = response["data"] as? String, let data = Data(base64Encoded: text) else {
+                guard let text = response["data"] as? String, var data = Data(base64Encoded: text) else {
                     respond(.error("文件数据损坏", status: 502)); return
                 }
-                respond(HTTPResponse(status: 200, headers: ["Content-Type": response["mime"] as? String ?? "application/octet-stream",
-                                                            "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store",
-                                                            "Content-Security-Policy": "sandbox; default-src 'none'"], body: data))
+                var headers = ["Content-Type": response["mime"] as? String ?? "application/octet-stream",
+                               "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store",
+                               "Content-Security-Policy": "sandbox; default-src 'none'"]
+                let total = (response["size"] as? NSNumber)?.intValue ?? data.count
+                headers["X-File-Size"] = "\(total)"
+                // 旧版 watcher 不认 offset，回的是整份：这里切出要的那段
+                if let offset, response["offset"] == nil {
+                    let lower = min(max(0, offset), data.count)
+                    data = data.subdata(in: lower..<min(data.count, lower + length))
+                }
+                respond(HTTPResponse(status: 200, headers: headers, body: data))
             case .failure(let error):
                 respond(.error(error.description, status: 404))
             }
         }
-        // 会话在别的机器上、那边没有这个文件时，再到本机找一次：远端的 agent 常把文件拷到用户这台电脑上
-        // （经挂载目录、scp），回复里写的却是本机路径（如 ~/Downloads/a.pdf），远端自然找不到。相对路径只按会话目录算，不兜底
+    }
+
+    static let chunkMax = 8 * 1024 * 1024
+
+    /// 浏览器里的播放器（<video> / <audio>，Windows / Linux 客户端的播放窗口、网页版）用：认 HTTP 的 Range，回 206。
+    /// 令牌走 ?t=（播放器带不了请求头）
+    private func stream(_ request: HTTPRequest, respond: @escaping (HTTPResponse) -> Void) {
+        let path = request.query["path"] ?? ""
+        guard !path.isEmpty, path.count < 4096 else { respond(.error("缺少参数", status: 400)); return }
+        guard let target = resolveAny(request) else { respond(.error("会话不存在，或其所在机器离线", status: 404)); return }
+        let cwd = AppState.shared.store.record(withKey: target.key)?.snapshot.cwd ?? request.query["cwd"] ?? ""
+        var lower = 0, upper: Int?
+        if let range = request.headers["range"], range.hasPrefix("bytes=") {
+            let parts = range.dropFirst(6).split(separator: ",").first?.split(separator: "-", omittingEmptySubsequences: false) ?? []
+            if parts.count == 2 { lower = Int(parts[0]) ?? 0; upper = Int(parts[1]) }
+        }
+        let length = min(Self.chunkMax, upper.map { max(0, $0 - lower + 1) } ?? Self.chunkMax)
+        let payload: [String: Any] = ["cmd": "get_file", "path": path, "cwd": cwd, "offset": lower, "length": length]
+        fileRequest(target, payload, path: path) { result in
+            switch result {
+            case .success(let response):
+                if response["secret"] as? Bool == true { respond(.error("此文件可能包含密钥或密码，默认不传到手机", status: 403)); return }
+                guard let text = response["data"] as? String, var data = Data(base64Encoded: text) else {
+                    respond(.error("文件数据损坏", status: 502)); return
+                }
+                let total = (response["size"] as? NSNumber)?.intValue ?? data.count
+                if response["offset"] == nil {
+                    let from = min(lower, data.count)
+                    data = data.subdata(in: from..<min(data.count, from + length))
+                }
+                guard lower < max(total, 1) else {
+                    respond(HTTPResponse(status: 416, headers: ["Content-Range": "bytes */\(total)"])); return
+                }
+                respond(HTTPResponse(status: 206, headers: [
+                    "Content-Type": response["mime"] as? String ?? "application/octet-stream",
+                    "Content-Range": "bytes \(lower)-\(lower + max(data.count, 1) - 1)/\(total)",
+                    "Accept-Ranges": "bytes", "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store",
+                ], body: data))
+            case .failure(let error):
+                respond(.error(error.description, status: 404))
+            }
+        }
+    }
+
+    /// 对话里文件卡片：一条消息提到的几个文件各自的实际路径、大小、类型（?paths= 是 JSON 数组）。
+    /// 会话在别的机器上、那边没有的绝对路径，再到本机找（同 download）
+    private func fileInfo(_ request: HTTPRequest, respond: @escaping (HTTPResponse) -> Void) {
+        guard let raw = request.query["paths"], let paths = (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String], !paths.isEmpty else {
+            respond(.error("缺少参数", status: 400)); return
+        }
+        guard let target = resolveAny(request) else { respond(.error("会话不存在，或其所在机器离线", status: 404)); return }
+        let cwd = AppState.shared.store.record(withKey: target.key)?.snapshot.cwd ?? request.query["cwd"] ?? ""
+        let wanted = Array(paths.prefix(24))
+        target.connection.request(["cmd": "files_info", "paths": wanted, "cwd": cwd], timeout: 40) { result in
+            guard case .success(let response) = result, var files = response["files"] as? [[String: Any]] else {
+                if case .failure(let error) = result { respond(.error(error.description, status: 502)) } else { respond(.error("读取失败", status: 502)) }
+                return
+            }
+            let missing = files.enumerated().filter { _, item in
+                guard let ref = item["ref"] as? String, (item["error"] as? String)?.hasPrefix("文件不存在") == true else { return false }
+                return ref.hasPrefix("/") || ref.hasPrefix("~/")
+            }
+            guard target.connection.config.kind != .local, !missing.isEmpty,
+                  let local = AppState.shared.liveSources.first(where: { $0.config.kind == .local }) else {
+                respond(.json(["ok": true, "files": files])); return
+            }
+            local.request(["cmd": "files_info", "paths": missing.map { $0.element["ref"] as? String ?? "" }, "cwd": cwd], timeout: 40) { second in
+                if case .success(let more) = second, let found = more["files"] as? [[String: Any]] {
+                    for (slot, item) in zip(missing.map(\.offset), found) where item["error"] == nil {
+                        var item = item
+                        item["local"] = true   // 在本机找到的（后面取文件、缩略图都会落到本机兜底）
+                        files[slot] = item
+                    }
+                }
+                respond(.json(["ok": true, "files": files]))
+            }
+        }
+    }
+
+    /// 文件卡片「打开所在文件夹」：列文件所在的文件夹（会话所在机器没有、路径又是绝对路径时到本机找，回 local: true，
+    /// 之后在这个文件夹里点进点出都带 local=1 直接问本机）
+    private func folder(_ request: HTTPRequest, respond: @escaping (HTTPResponse) -> Void) {
+        let path = request.query["path"] ?? ""
+        guard !path.isEmpty, path.count < 4096 else { respond(.error("缺少参数", status: 400)); return }
+        guard let target = resolveAny(request) else { respond(.error("会话不存在，或其所在机器离线", status: 404)); return }
+        let cwd = AppState.shared.store.record(withKey: target.key)?.snapshot.cwd ?? request.query["cwd"] ?? ""
+        let payload: [String: Any] = ["cmd": "folder", "path": path, "cwd": cwd, "hidden": request.query["hidden"] == "1"]
+        let local = target.connection.config.kind == .local ? nil : AppState.shared.liveSources.first { $0.config.kind == .local }
+        func answer(_ result: Result<[String: Any], RemoteError>, local: Bool) {
+            switch result {
+            case .success(var response):
+                response["ok"] = true
+                if local { response["local"] = true }
+                respond(.json(response))
+            case .failure(let error):
+                respond(.error(error.description, status: 404))
+            }
+        }
+        if request.query["local"] == "1", let local {
+            local.request(payload, timeout: 30) { answer($0, local: true) }
+            return
+        }
+        let absolute = path.hasPrefix("/") || path.hasPrefix("~/")
+        target.connection.request(payload, timeout: 30) { result in
+            guard case .failure(let error) = result, let local, absolute, error.description.hasPrefix("文件不存在") else {
+                answer(result, local: false); return
+            }
+            local.request(payload, timeout: 30) { second in
+                if case .failure = second { answer(result, local: false) } else { answer(second, local: true) }
+            }
+        }
+    }
+
+    /// 文件卡片的预览图（视频封面、PDF 第一页、图片缩小版）和视频时长、画面大小：{ok, thumb(base64 JPEG)?, duration?, w?, h?}
+    private func fileThumb(_ request: HTTPRequest, respond: @escaping (HTTPResponse) -> Void) {
+        let path = request.query["path"] ?? ""
+        guard !path.isEmpty, path.count < 4096 else { respond(.error("缺少参数", status: 400)); return }
+        guard let target = resolveAny(request) else { respond(.error("会话不存在，或其所在机器离线", status: 404)); return }
+        let cwd = AppState.shared.store.record(withKey: target.key)?.snapshot.cwd ?? request.query["cwd"] ?? ""
+        let side = min(max(Int(request.query["size"] ?? "") ?? 480, 64), 1280)
+        fileRequest(target, ["cmd": "file_thumb", "path": path, "cwd": cwd, "size": side], path: path) { result in
+            switch result {
+            case .success(let response):
+                var out: [String: Any] = ["ok": true]
+                for key in ["duration", "w", "h", "size", "name"] { if let value = response[key] { out[key] = value } }
+                var thumb = (response["data"] as? String).flatMap { Data(base64Encoded: $0) }
+                // 电脑上缩不了的（没有 qlmanage / ffmpeg 的机器回原图）：这里缩
+                if let data = thumb, data.count > 300_000 { thumb = Thumbnail.fit(data, side: side) ?? data }
+                if let thumb { out["thumb"] = thumb.base64EncodedString() }
+                respond(.json(out))
+            case .failure(let error):
+                respond(.error(error.description, status: 404))
+            }
+        }
+    }
+
+    /// 发给会话所在机器的 watcher；那边回「文件不存在」、路径又是绝对路径时，再到本机找一次：远端的 agent 常把文件拷到用户这台电脑上
+    /// （经挂载目录、scp），回复里写的却是本机路径（如 ~/Downloads/a.pdf），远端自然找不到。相对路径只按会话目录算，不兜底
+    private func fileRequest(_ target: (key: String, sessionId: String, connection: SourceConnection), _ payload: [String: Any], path: String,
+                             completion: @escaping (Result<[String: Any], RemoteError>) -> Void) {
         let local = target.connection.config.kind == .local ? nil
             : AppState.shared.liveSources.first { $0.config.kind == .local }
         let absolute = path.hasPrefix("/") || path.hasPrefix("~/")
         target.connection.request(payload, timeout: 120) { result in
             guard case .failure(let error) = result, let local = local, absolute, error.description.hasPrefix("文件不存在") else {
-                finish(result); return
+                completion(result); return
             }
-            Log.write("会话所在机器没有这个文件，改在本机找")
+            if payload["offset"] == nil { Log.write("会话所在机器没有这个文件，改在本机找") }
             local.request(payload, timeout: 120) { second in
-                if case .failure = second { finish(result) } else { finish(second) }
+                if case .failure = second { completion(result) } else { completion(second) }
             }
         }
     }

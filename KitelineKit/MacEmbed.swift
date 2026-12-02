@@ -19,6 +19,13 @@ public enum KitelineKit {
     public static var openQuickReplies: () -> Void = {}
     /// 写进 Mac App 的日志（排查界面问题时留个记录）
     public static var log: (String) -> Void = { _ in }
+    /// 自测：对话里第 n 个音视频播放器做一件事（见 MediaPlayback.debug），回状态
+    @MainActor public static func mediaCommand(_ command: String) -> String { MediaPlayback.debug(command) }
+    /// 自检：「查找聊天记录」面板切到某个页签（all / image / file / video / audio / link / html / reply）
+    /// 自检：对话里路径是 ref 的文件卡片「打开所在文件夹」
+    @MainActor public static func fileFolder(_ ref: String) { NotificationCenter.default.post(name: FileCard.folderRequest, object: ref) }
+
+    @MainActor public static func findTab(_ tab: String) { NotificationCenter.default.post(name: ChatSearchSheet.tabRequest, object: tab) }
     /// 鼠标停在按钮上的说明：交给 Mac App 的 HoverTipPanel 画（文字 = 显示，nil = 收起）。
     /// 分屏标签栏铺在窗口标题栏那一带，系统的 .help() 提示在那里不弹（11-13），用自绘的小浮窗
     public static var hoverTip: (String?) -> Void = { _ in }
@@ -301,16 +308,19 @@ public struct TarsLimitsPanel: KLView {
     private let devices: [LimitDevice]
     private let tokens: String
     private let detail: String
+    private let linkActive: Bool
 
     /// 面板里内容到边的距离；额度条之间的分隔线按它画到边
     public static let inset: CGFloat = 14
     public static let width: CGFloat = 348
 
-    /// tokens：「577.9M token」，今天还没有用量给空；detail：「¥83.84 · 1.2M 输出 · 356 次」，没有给空
-    public init(json: Data?, tokens: String, detail: String) {
+    /// tokens：「577.9M token」，今天还没有用量给空；detail：「¥83.84 · 1.2M 输出 · 356 次」，没有给空；
+    /// linkActive：鼠标在面板上（点了就打开用量报表），底下「点击查看用量报表」提亮
+    public init(json: Data?, tokens: String, detail: String, linkActive: Bool = false) {
         devices = json.flatMap { try? JSONDecoder().decode(LimitsPayload.self, from: $0) }?.devices ?? []
         self.tokens = tokens
         self.detail = detail
+        self.linkActive = linkActive
     }
 
     public var klBody: some View {
@@ -339,13 +349,15 @@ public struct TarsLimitsPanel: KLView {
             }
             line
             HStack(spacing: 4) {
-                Text("额度随每次回复更新")
+                Text("额度随每次回复更新").foregroundStyle(.tertiary)
                 Spacer(minLength: 8)
-                Text("点击查看用量报表")
-                Image(systemName: "chevron.right").font(.app(size: 8, weight: .semibold))
+                HStack(spacing: 4) {
+                    Text("点击查看用量报表")
+                    Image(systemName: "chevron.right").font(.app(size: 8, weight: .semibold))
+                }
+                .foregroundStyle(linkActive ? AnyShapeStyle(Theme.claude) : AnyShapeStyle(.tertiary))
             }
             .font(.app(size: SideMetric.Text.meta))
-            .foregroundStyle(.tertiary)
             .padding(.top, -2)
         }
         .lineLimit(1)
@@ -603,9 +615,9 @@ extension KitelineKit {
     /// 自测用：之后打开的群聊页直接展开成员面板
     public static func showGroupMembersOnOpen() { GroupChatView.startWithMembers = true }
 
-    /// 自测用：和点标签栏上群的按钮一样（members / add / rename / disband）
+    /// 自测用：和点标签栏上群的按钮一样（members / add / rename / disband；member = 打开第一位成员的设置页）
     public static func groupAction(_ id: String, _ name: String) {
-        let action: GroupAction? = ["members": .members, "add": .add, "rename": .rename, "disband": .disband][name]
+        let action: GroupAction? = ["members": .members, "add": .add, "rename": .rename, "disband": .disband, "member": .firstMember, "board": .board][name]
         if let action { model?.groupAction = (id, action, UUID()) }
     }
 

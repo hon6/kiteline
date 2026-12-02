@@ -281,6 +281,124 @@ public static class ChatSheets
         return dock;
     }
 
+    // MARK: 文件所在文件夹
+
+    /// 文件卡片「打开所在文件夹」：会话就在这台电脑上（或文件是在这台电脑上找到的）、文件也在的，用资源管理器 / 文件管理器打开并选中；
+    /// 其余（会话在别的电脑上）在 App 里列出那台电脑上的这个文件夹，选中这个文件（/api/folder）
+    public static void RevealFolder(string key, string path, JsonNode? info, bool panel = false)
+    {
+        var model = AppModel.Shared;
+        var session = model.Session(key);
+        var cwd = session?.Cwd ?? (model.PastMeta.TryGetValue(key, out var past) ? past.Cwd : null);
+        var real = info.Str("path") ?? path;
+        var here = (session?.SourceKind ?? (key.StartsWith("local") ? "local" : null)) == "local" || info.Truthy("local");
+        if (!panel && here && FileOpen.Local(real, cwd) is string onDisk && System.IO.File.Exists(onDisk)) { FileOpen.Reveal(onDisk); return; }
+        if (!model.Features.Contains("folder")) { model.Flash(L("该电脑上的 Kiteline 版本较旧，请更新后重试")); return; }
+        NavSheet.Open(L("所在文件夹"), s => FolderPage(s, key, real, info.Truthy("local")), 600, 620);
+    }
+
+    static Control FolderPage(NavSheet sheet, string key, string start, bool local)
+    {
+        var path = start;
+        var hidden = false;
+        var filter = new TextBox { Watermark = L("筛选文件"), FontSize = Look.Pt(13), Padding = new Thickness(10, 5), Margin = new Thickness(14, 0, 14, 6) };
+        filter.Classes.Add("search");
+        var content = new ContentControl();
+        JsonNode? listing = null;
+        void Draw()
+        {
+            if (listing is null) return;
+            var q = (filter.Text ?? "").Trim();
+            var stack = new StackPanel { Margin = new Thickness(14, 0, 14, 16) };
+            var dir = listing.Str("path") ?? path;
+            var sep = listing.Str("sep") ?? "/";
+            // 路径当组头：主目录起（不在主目录里的从根起），点哪层回哪层
+            var crumbs = Ui.H(4);
+            var home = (listing.Str("home") ?? "").TrimEnd('/', '\\');
+            var trail = new List<(string Label, string Path)>();
+            string rest;
+            if (home.Length > 0 && (dir == home || dir.StartsWith(home + sep))) { trail.Add((L("主目录"), home)); rest = dir[home.Length..]; }
+            else if (sep == "\\" && dir.IndexOf(':') is int colon and > 0) { trail.Add((dir[..(colon + 1)] + "\\", dir[..(colon + 1)] + "\\")); rest = dir[(colon + 1)..]; }
+            else { trail.Add((L("根目录"), "/")); rest = dir; }
+            var current = trail[0].Path;
+            foreach (var part in rest.Split(sep[0], StringSplitOptions.RemoveEmptyEntries))
+            {
+                current = current.EndsWith(sep) ? current + part : current + sep + part;
+                trail.Add((part, current));
+            }
+            for (var i = 0; i < trail.Count; i++)
+            {
+                if (i > 0) crumbs.Children.Add(Ui.Text(sep, 12, color: "Text3"));
+                var (label, target) = trail[i];
+                var on = i == trail.Count - 1;
+                crumbs.Children.Add(new Tap(Ui.Text(label, 12, on ? FontWeight.SemiBold : FontWeight.Normal, on ? "Text" : "Accent").Pad(2, 1), () => { if (!on) Go(target); }, 4).Keys("Transparent", "Fill05"));
+            }
+            stack.Children.Add(FilterBar.WheelScroll(new ScrollViewer { Content = crumbs, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled }).Margin(2, 4, 2, 6));
+            var select = listing.Str("select");
+            var entries = listing.Arr("entries").Items().Where(e => q.Length == 0 || (e.Str("name") ?? "").Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
+            Control? chosen = null;
+            if (entries.Count == 0) stack.Children.Add(Note(q.Length == 0 ? L("此文件夹是空的") : L("没有匹配的文件")));
+            else stack.Children.Add(Plain(entries.Select(e =>
+            {
+                var name = e.Str("name") ?? "";
+                var full = e.Str("path") ?? name;
+                var isDir = e.Truthy("dir");
+                var sub = (isDir ? "" : Size(e.Num("size") ?? 0) + " · ") + Relative(e.Num("mtime"));
+                var label = FileLabel(name, sub, isDir, null);
+                label.Opacity = name.StartsWith('.') ? 0.55 : 1;
+                var row = Row(label, () => { if (isDir) Go(full); else FileOpen.Open(key, full); });
+                if (!isDir && name == select)
+                {
+                    // 从文件点进来的那一个：淡底细边（同列表的选中态）
+                    row.Keys("AccentFill10", "AccentFill14");
+                    chosen = row;
+                }
+                if (isDir) return (Control)row.Menu(() => [Ui.Item(L("拷贝路径"), () => SessionMenu.Copy(full))]);
+                return (Control)row.Menu(() =>
+                [
+                    Ui.Item(L("打开"), () => FileOpen.Open(key, full)),
+                    Ui.Item(L("下载到「下载」文件夹"), () => FileOpen.Download(key, full, e.Num("size") is double n ? (long)n : null)),
+                    Ui.Item(L("拷贝路径"), () => SessionMenu.Copy(full)),
+                ]);
+            }), 52));
+            if (listing.Truthy("truncated")) stack.Children.Add(Note(L("此文件夹内容过多，仅列出前 2000 项。")));
+            var host = listing.Str("host") ?? "";
+            stack.Children.Add(Note(listing.Truthy("local") ? L("这台电脑上的文件夹。点击文件打开，右键可下载或拷贝路径。")
+                : L("电脑 %@ 上的文件夹。点击文件打开，右键可下载或拷贝路径。", host), "Text3"));
+            var scroll = NavSheet.Scroll(stack);
+            content.Content = scroll;
+            if (chosen is not null)
+                Dispatcher.UIThread.Post(() => chosen.BringIntoView(), DispatcherPriority.Background);   // 看不见才滚（放得下时不动）
+        }
+        void Go(string target)
+        {
+            path = target;
+            content.Content = NavSheet.Load(async () =>
+            {
+                var q = Q(key, ("path", path), ("hidden", hidden ? "1" : "0"));
+                if (local || listing.Truthy("local")) q["local"] = "1";
+                if ((AppModel.Shared.Session(key)?.Cwd) is string cwd) q["cwd"] = cwd;
+                listing = await Api.Get("/api/folder", q);
+                filter.Text = "";
+                Dispatcher.UIThread.Post(Draw);
+                return new Panel();
+            });
+        }
+        filter.TextChanged += (_, _) => Draw();
+        var hiddenBox = new CheckBox { Content = Ui.Text(L("显示隐藏文件"), 12, color: "Text2"), Margin = new Thickness(14, 0, 14, 6) };
+        hiddenBox.IsCheckedChanged += (_, _) => { hidden = hiddenBox.IsChecked == true; Go(listing?.Str("path") ?? path); };
+        var copy = new Tap(Ui.Text(L("拷贝文件夹路径"), 12, color: "Accent").Pad(6, 3), () => SessionMenu.Copy(listing?.Str("path") ?? path), 5).Keys("Transparent", "Fill05");
+        var tools = Ui.H(8, hiddenBox, new Spacer(), copy).Margin(0, 0, 10, 0);
+        Go(start);
+        var dock = new DockPanel();
+        DockPanel.SetDock(filter, Dock.Top);
+        DockPanel.SetDock(tools, Dock.Top);
+        dock.Children.Add(filter);
+        dock.Children.Add(tools);
+        dock.Children.Add(content);
+        return dock;
+    }
+
     /// 文件一行：目录是文件夹图标，文件是扩展名写在淡强调色底上；右边 Git 状态（改 / 新 / •）、目录带「›」
     static Control FileLabel(string name, string sub, bool dir, string? git)
     {
@@ -691,20 +809,47 @@ public static class ChatSheets
 
     // MARK: 对话内搜索
 
+    /// 「查找聊天记录」（同 Mac / iPhone 版 ChatSearchSheet）：「全部」按关键词全文搜；其余页签列出这段对话里的图片、文件、视频、音频、链接、网页、回复
+    /// （电脑上分好类，/api/finds），搜索框在这些页签里按名字、路径、网址、正文筛。点哪一条都跳回对话里那条消息
+    static readonly (string Id, string Title)[] FindTabs =
+    [
+        ("all", "全部"), ("image", "图片"), ("file", "文件"), ("video", "视频"), ("audio", "音频"), ("link", "链接"), ("html", "网页"), ("reply", "回复"),
+    ];
+
+    internal static Action<string>? DebugFind;
+
     public static void Search(string key, Action<string> jump)
     {
         var speaker = AppModel.Shared.Session(key)?.Speaker ?? "Claude";
         NavSheet? sheet = null;
-        sheet = NavSheet.Open(L("在对话里搜索"), s =>
+        sheet = NavSheet.Open(L("查找聊天记录"), s =>
         {
-            var box = new TextBox { Watermark = L("你的消息与 %@ 的回复", speaker), FontSize = Look.Pt(13), Padding = new Thickness(10, 5), Margin = new Thickness(14, 0, 14, 6) };
+            var box = new TextBox { FontSize = Look.Pt(13), Padding = new Thickness(10, 5), Margin = new Thickness(14, 0, 14, 4) };
             box.Classes.Add("search");
+            var tabsHolder = new ContentControl { Margin = new Thickness(10, 0, 10, 4) };
             var results = new ContentControl();
+            var tab = "all";
+            JsonNode? finds = null;
+            string? findsError = null;
             DispatcherTimer? debounce = null;
+            void Go(string id) { sheet?.Close(); jump(id); }
+            int Count(string kind) => (int)(finds?["counts"]?.Num(kind) ?? 0);
+            void Tabs()
+            {
+                var chips = FindTabs.Select(t => (Control)new ScopeChip(L(t.Title), t.Id == "all" || finds is null ? null : Count(t.Id), null, tab == t.Id, () =>
+                {
+                    tab = t.Id;
+                    Tabs();
+                    Run();
+                }));
+                tabsHolder.Content = new FilterBar(chips);
+                box.Watermark = tab == "all" ? L("你的消息与 %@ 的回复", speaker) : L("按名称、路径、网址或内容筛选");
+            }
             void Run()
             {
                 var q = (box.Text ?? "").Trim();
-                if (q.Length == 0) { results.Content = null; return; }
+                if (tab != "all") { results.Content = Finds(q); return; }
+                if (q.Length == 0) { results.Content = Note(L("输入关键词搜索这段对话，或选上方的分类查看图片、文件、链接等")).Margin(14, 4, 14, 0); return; }
                 results.Content = NavSheet.Load(async () =>
                 {
                     var reply = await Api.Get("/api/search", Q(key, ("q", q)));
@@ -714,29 +859,168 @@ public static class ChatSheets
                     if (hits.Count > 0)
                         stack.Children.Add(Plain(hits.Select(h =>
                         {
-                            var mine = h.Str("t") == "user";
-                            var who = Ui.Text(mine ? AppModel.Shared.Me?.Name ?? L("我") : speaker, 11.5, FontWeight.SemiBold, mine ? "WechatGreen" : "Accent");
                             var id = h.Str("id") ?? "";
-                            var body = Ui.VFill(4, Ui.H(8, who, new Spacer(), Ui.Text(h.Num("ts") is double ts ? Format.MessageTime(ts) : "", 11, color: "Text3")), Highlighted(h.Str("snippet") ?? "", q));
-                            return (Control)Row(body, () => { sheet?.Close(); jump(id); });
+                            var body = Ui.VFill(4, Who(h.Str("t"), h.Num("ts")), Highlighted(h.Str("snippet") ?? "", q));
+                            return (Control)Row(body, () => Go(id));
                         })));
                     return NavSheet.Scroll(stack);
                 });
             }
+            Control Who(string? t, double? ts)
+            {
+                var mine = t == "user";
+                var who = Ui.Text(mine ? AppModel.Shared.Me?.Name ?? L("我") : speaker, 11.5, FontWeight.SemiBold, mine ? "WechatGreen" : "Accent");
+                return Ui.H(8, who, new Spacer(), Ui.Text(ts is double v ? Format.MessageTime(v) : "", 11, color: "Text3"));
+            }
+            Control Finds(string q)
+            {
+                if (finds is null && findsError is null)
+                    return NavSheet.Load(async () => { while (finds is null && findsError is null) await Task.Delay(100); return Finds(q); });
+                if (finds is null) return Note(findsError ?? "").Margin(14, 4, 14, 0);
+                var title = L(FindTabs.First(t => t.Id == tab).Title);
+                var all = finds["kinds"].Arr(tab).Items().ToList();
+                var shown = all.Where(f => q.Length == 0 || new[] { f.Str("name"), f.Str("path"), f.Str("url"), f.Str("title"), f.Str("text") }
+                    .Any(v => v?.Contains(q, StringComparison.OrdinalIgnoreCase) == true)).ToList();
+                if (shown.Count == 0) return Note(q.Length > 0 ? L("没有符合「%@」的%@", q, title) : L("此对话中还没有%@", title)).Margin(14, 4, 14, 0);
+                var total = Count(tab);
+                var head = (q.Length == 0 ? L("共 %@ 项", total) : L("找到 %@ 项", shown.Count)) + (total > all.Count ? L("（仅列出最近的部分）") : "");
+                var stack = new StackPanel { Margin = new Thickness(14, 0, 14, 16) };
+                stack.Children.Add(Header(head));
+                if (tab == "image")
+                {
+                    var grid = new WrapPanel();
+                    foreach (var f in shown) grid.Children.Add(FindImage(key, f, () => Go(f.Str("id") ?? "")));
+                    stack.Children.Add(grid);
+                }
+                else stack.Children.Add(Plain(shown.Select(f => FindRow(key, tab, f, speaker, q, Who, () => Go(f.Str("id") ?? "")))));
+                return NavSheet.Scroll(stack);
+            }
             box.TextChanged += (_, _) =>
             {
                 debounce?.Stop();
-                debounce = new DispatcherTimer(TimeSpan.FromMilliseconds(450), DispatcherPriority.Background, (_, _) => { debounce?.Stop(); Run(); });
+                debounce = new DispatcherTimer(TimeSpan.FromMilliseconds(tab == "all" ? 450 : 150), DispatcherPriority.Background, (_, _) => { debounce?.Stop(); Run(); });
                 debounce.Start();
             };
             box.KeyDown += (_, e) => { if (e.Key == Key.Enter) { debounce?.Stop(); Run(); } };
             box.AttachedToVisualTree += (_, _) => Dispatcher.UIThread.Post(() => box.Focus());
+            Tabs();
+            Run();
+            _ = LoadFinds();
+            // 自测：findtab:<页签> 切页签，findtab:q=关键词 在搜索框里输入
+            DebugFind = arg =>
+            {
+                if (arg.StartsWith("q=")) { box.Text = arg[2..]; return; }
+                if (FindTabs.All(t => t.Id != arg)) return;
+                tab = arg;
+                Tabs();
+                Run();
+            };
+            async Task LoadFinds()
+            {
+                try { finds = await Api.Get("/api/finds", Q(key)); }
+                catch (Exception e) { findsError = e.Message; }
+                Tabs();
+                if (tab != "all") Run();
+            }
+            var top = Ui.VFill(0, box, tabsHolder);
             var dock = new DockPanel();
-            DockPanel.SetDock(box, Dock.Top);
-            dock.Children.Add(box);
+            DockPanel.SetDock(top, Dock.Top);
+            dock.Children.Add(top);
             dock.Children.Add(results);
             return dock;
-        }, 560, 560);
+        }, 600, 620);
+    }
+
+    /// 查找结果的一行：左边小图（视频、图片文件用电脑上做的预览图，其余按类型画图标），名字、路径 / 网址、所在消息的一句；右键能打开、拷贝
+    static Control FindRow(string key, string tab, JsonNode f, string speaker, string q, Func<string?, double?, Control> who, Action go)
+    {
+        var path = f.Str("path");
+        var url = f.Str("url");
+        var text = f.Str("text") ?? "";
+        Control body;
+        if (tab == "reply") body = Ui.VFill(4, who(f.Str("t"), f.Num("ts")), Highlighted(text, q));
+        else
+        {
+            var symbol = tab switch
+            {
+                "link" => "link",
+                "html" => "globe",
+                _ => path is null ? "doc.text" : FileCards.Symbol(FileLinks.Kind(path)),
+            };
+            var image = new Image { Stretch = Stretch.UniformToFill };
+            var icon = new Border { Width = 40, Height = 40, CornerRadius = new CornerRadius(8), ClipToBounds = true, Child = new Panel { Children = { Glyph(symbol), image } } }
+                .Res(Border.BackgroundProperty, "Fill06");
+            if (path is not null && tab is "video" or "image") FileCards.Preview(key, path, 160, b => image.Source = b);
+            var name = url is not null ? (Uri.TryCreate(url, UriKind.Absolute, out var u) ? u.Host : url)
+                : tab == "html" && f.Str("ref") is not null ? (f.Str("title") is { Length: > 0 } t ? t : f.Str("name") ?? L("网页"))
+                : FileLinks.DisplayName(path ?? f.Str("name") ?? "");
+            var second = url ?? path ?? (tab == "html" ? L("%@ 发来的网页", speaker) : null);
+            var lines = Ui.VFill(2,
+                NameLine(name, f.Num("ts")),
+                second is null ? null : Ui.Text(second, 11.5, color: "Text2").Trim(),
+                text.Length == 0 ? null : Ui.Text(text, 11.5, color: "Text3", lines: 2).Wrap());
+            // 左边小图、右边几行字占满剩下的宽度（横排的 Flex 不限宽，长路径会把行撑出面板）
+            var dock = new DockPanel();
+            icon.Margin = new Thickness(0, 0, 10, 0);
+            icon.VerticalAlignment = VerticalAlignment.Top;
+            DockPanel.SetDock(icon, Dock.Left);
+            dock.Children.Add(icon);
+            dock.Children.Add(lines);
+            body = dock;
+        }
+        return Row(body, go).Menu(() =>
+        {
+            var items = new List<Control> { Ui.Item(L("定位到聊天位置"), go) };
+            if (path is not null)
+            {
+                items.Add(Ui.Item(L("打开"), () => FileOpen.Open(key, path)));
+                items.Add(Ui.Item(L("打开所在文件夹"), () => RevealFolder(key, path, null)));
+                items.Add(Ui.Item(L("拷贝路径"), () => SessionMenu.Copy(path)));
+            }
+            if (url is not null)
+            {
+                items.Add(Ui.Item(L("打开链接"), () => Links.Open(url)));
+                items.Add(Ui.Item(L("拷贝链接"), () => SessionMenu.Copy(url)));
+            }
+            if (tab == "reply") items.Add(Ui.Item(L("拷贝"), () => SessionMenu.Copy(text)));
+            return items;
+        });
+    }
+
+    static Control NameLine(string name, double? ts)
+    {
+        var time = Ui.Text(ts is double v ? Format.MessageTime(v) : "", 11, color: "Text3");
+        time.Margin = new Thickness(8, 0, 0, 0);
+        var line = new DockPanel();
+        DockPanel.SetDock(time, Dock.Right);
+        line.Children.Add(time);
+        line.Children.Add(Ui.Text(name, 13, FontWeight.Medium).Trim());
+        return line;
+    }
+
+    static Control Glyph(string symbol)
+    {
+        var glyph = Ui.Sym(symbol, 16, "Accent");
+        glyph.HorizontalAlignment = HorizontalAlignment.Center;
+        glyph.VerticalAlignment = VerticalAlignment.Center;
+        return glyph;
+    }
+
+    /// 图片页签的一格：对话里的图按缩略图取，提到的电脑上的图片文件取预览图
+    static Control FindImage(string key, JsonNode f, Action go)
+    {
+        var image = new Image { Stretch = Stretch.UniformToFill };
+        var cell = new Border { Width = 128, Height = 128, Margin = new Thickness(0, 0, 4, 4), CornerRadius = new CornerRadius(6), ClipToBounds = true, Child = image, Cursor = new Cursor(StandardCursorType.Hand) }
+            .Res(Border.BackgroundProperty, "Fill06");
+        if (f.Str("ref") is string r) ImageCache.Load("/api/media", new Dictionary<string, string> { ["key"] = key, ["ref"] = r, ["thumb"] = "320" }, b => image.Source = b);
+        else if (f.Str("path") is string path) FileCards.Preview(key, path, 320, b => image.Source = b);
+        cell.PointerReleased += (_, e) =>
+        {
+            if (e.InitialPressMouseButton != MouseButton.Left) return;
+            go();
+            e.Handled = true;
+        };
+        return cell;
     }
 
     static TextBlock Highlighted(string text, string q)

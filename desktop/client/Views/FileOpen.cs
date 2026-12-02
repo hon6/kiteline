@@ -43,6 +43,81 @@ public static class FileOpen
         catch (Exception e) { model.Flash(L("无法取回文件：%@", e.Message)); }
     }
 
+    /// 下载：存进用户的「下载」文件夹（重名加序号）并打开所在文件夹选中它；会话就在这台电脑上的直接打开所在文件夹。
+    /// 超过 45 MB 的（整份取有 50 MB 上限）电脑端支持时一段一段取（每段 8 MB），边取边写
+    public static async void Download(string key, string path, long? size = null)
+    {
+        var model = AppModel.Shared;
+        var session = model.Session(key);
+        var cwd = session?.Cwd ?? (model.PastMeta.TryGetValue(key, out var past) ? past.Cwd : null);
+        if ((session?.SourceKind ?? (key.StartsWith("local") ? "local" : null)) == "local" && Local(path, cwd) is string local && File.Exists(local))
+        {
+            Reveal(local);
+            return;
+        }
+        var name = FileLinks.DisplayName(path);
+        var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+        try
+        {
+            Directory.CreateDirectory(folder);
+            var safe = string.Concat(name.Split(Path.GetInvalidFileNameChars())) is { Length: > 0 } s ? s : "file";
+            var target = Path.Combine(folder, safe);
+            for (var n = 2; File.Exists(target); n++)
+                target = Path.Combine(folder, Path.GetFileNameWithoutExtension(safe) + " " + n + Path.GetExtension(safe));
+            var query = new Dictionary<string, string> { ["key"] = key, ["path"] = path };
+            if (cwd is not null) query["cwd"] = cwd;
+            model.Flash(L("正在从电脑取回「%@」…", name));
+            if (size is long total && total > 45L * 1024 * 1024 && model.Features.Contains("fileCards"))
+            {
+                await using var output = File.Create(target);
+                long offset = 0;
+                var shown = -1;
+                while (offset < total)
+                {
+                    var chunk = new Dictionary<string, string>(query) { ["offset"] = offset.ToString(), ["length"] = Math.Min(8L * 1024 * 1024, total - offset).ToString() };
+                    var data = await model.Api.MediaData("/api/download", chunk);
+                    if (data.Length == 0) break;
+                    await output.WriteAsync(data);
+                    offset += data.Length;
+                    var percent = (int)(offset * 100 / total);
+                    if (percent / 5 != shown) { shown = percent / 5; model.Flash(L("正在从电脑取回「%@」… %@%%", name, percent.ToString())); }
+                }
+            }
+            else await File.WriteAllBytesAsync(target, await model.Api.MediaData("/api/download", query));
+            model.Flash(L("已存到「下载」文件夹：%@", Path.GetFileName(target)));
+            Reveal(target);
+        }
+        catch (ApiError e) when (e.Body.Bool("secret") == true) { model.Flash(L("「%@」可能包含密钥或密码，默认不传到手机。仍要取回吗？", name)); }
+        catch (Exception e) { model.Flash(L("无法取回文件：%@", e.Message)); }
+    }
+
+    /// 打开文件所在的文件夹并选中它（Linux 的文件管理器多半不认「选中」，只打开文件夹）
+    internal static void Reveal(string file)
+    {
+        try
+        {
+            if (OperatingSystem.IsWindows()) { System.Diagnostics.Process.Start("explorer.exe", "/select,\"" + file + "\""); return; }
+            // Linux：先请文件管理器打开所在文件夹并选中它（freedesktop FileManager1.ShowItems，Nautilus / Dolphin / Nemo / Caja 都支持），
+            // 没有这个服务（没装文件管理器、dbus-send 不在）再退回 xdg-open 打开文件夹（只打开、不选中）
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    var uri = new Uri(file).AbsoluteUri;
+                    var info = new System.Diagnostics.ProcessStartInfo("dbus-send") { RedirectStandardOutput = true, RedirectStandardError = true };
+                    foreach (var a in new[] { "--session", "--print-reply", "--reply-timeout=10000", "--dest=org.freedesktop.FileManager1", "--type=method_call",
+                                              "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1.ShowItems", "array:string:" + uri, "string:" })
+                        info.ArgumentList.Add(a);
+                    using var p = System.Diagnostics.Process.Start(info);
+                    if (p is not null && p.WaitForExit(12000) && p.ExitCode == 0) return;
+                }
+                catch { }
+                Avalonia.Threading.Dispatcher.UIThread.Post(() => Launch(Path.GetDirectoryName(file) ?? file));
+            });
+        }
+        catch { }
+    }
+
     /// 群里发的文件（存在电脑上）：取一份到临时目录再用默认的程序打开
     public static async void OpenGroupFile(string groupId, GroupMedia file)
     {
@@ -80,7 +155,7 @@ public static class FileOpen
     }
 
     /// 本机路径：~/ 换成用户目录，相对路径按会话目录算
-    static string? Local(string path, string? cwd)
+    internal static string? Local(string path, string? cwd)
     {
         if (path.StartsWith("~/")) return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), path[2..]);
         if (FileLinks.IsAbsolute(path)) return path;

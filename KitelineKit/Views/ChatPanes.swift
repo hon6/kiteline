@@ -857,9 +857,102 @@ public final class ChatPanes: KLObservable {
         return found ? try? JSONEncoder().encode(saved) : nil
     }
 
+    #if os(macOS)
+    // MARK: 切走的那几套先留着不拆（Mac）
+
+    /// 切走的一套分屏（切项目、切会话组）：视图留着不拆，只是藏起来、不接鼠标、对话内容冻住（见 ChatPanesView.spaces、paneDormant）。
+    /// 12-02 反馈：多列时切项目标签要等一小会儿——实测每个项目三列长对话，切一次主线程一轮卡 0.4–0.5 秒，全花在把每列对话重新建一遍、排一遍上；
+    /// 留着以后切回来只是把它重新显示出来。size = 切走时整个分屏的大小：藏着的时候按它排着，窗口变大变小不跟着重排
+    struct Warm: Identifiable {
+        let id: String
+        let root: Node
+        let size: CGSize
+        let since: Date
+    }
+    /// 正显示的这套是谁的（"p:<项目 id>"、"g:<会话组 id>"；空 = 不分套，切走时不留）
+    @Tracked private(set) var spaceID = ""
+    /// 每套一个「藏没藏着」的开关，经环境给到里面的视图（paneSpace）。不直接把 Bool 放进环境：环境里的值一变，
+    /// 整套几百行消息的环境都要重传一遍（切一次多花一百多毫秒）；放一个不变的对象，只有真读它的那几处跟着变
+    private var spaceStates: [String: SpaceState] = [:]
+    func spaceState(_ id: String) -> SpaceState {
+        if let state = spaceStates[id] { return state }
+        let state = SpaceState()
+        spaceStates[id] = state
+        return state
+    }
+    @Tracked private(set) var warm: [Warm] = []
+    /// 最多留几套；留多久（同对话休眠的 10 分钟：到点消息也放掉了，视图跟着拆）。自测可改
+    static var warmLimit = 3
+    static var warmFor: TimeInterval = 600
+    private var warmSweep: DispatchWorkItem?
+
+    /// 留着的那几套里开着的会话（代码标签的编辑器别跟着扔，见 CodeTabStore.prune）
+    var warmKeys: [String] { warm.flatMap { Self.keys(in: $0.root) } }
+    static func keys(in root: Node) -> [String] { leaves(root).flatMap(\.tabs) }
+
+    /// 启动时读回来的那套是谁的（之后切走才留得对）
+    func adopt(space: String) { if spaceID != space { spaceID = space } }
+
+    /// 留着的扔掉：某一套（它存着的那份被改了、项目关了），不给就全扔（换界面）
+    func dropWarm(_ space: String? = nil) {
+        let kept = space.map { id in warm.filter { $0.id != id } } ?? []
+        if kept.count != warm.count { warm = kept }
+    }
+
+    /// 要换成 next 那套了：正显示的这套留下（有东西、量过大小才留），next 自己从留着的里拿出来
+    private func retire(for next: String?) {
+        let now = Date()
+        var kept = warm.filter { $0.id != spaceID && $0.id != next && now.timeIntervalSince($0.since) < Self.warmFor }
+        if let next, next != spaceID, !spaceID.isEmpty, Self.warmLimit > 0, !isPristine, bounds.width > 0, bounds.height > 0 {
+            kept.append(Warm(id: spaceID, root: root, size: bounds, since: now))
+        }
+        if next == nil { kept = [] }
+        if kept.count > Self.warmLimit { kept.removeFirst(kept.count - Self.warmLimit) }
+        warm = kept
+        spaceID = next ?? ""
+        // 各套的开关：留着的是藏着，换上来的不是；已经不留的那些连开关一起扔
+        for (id, state) in spaceStates {
+            let hidden = kept.contains { $0.id == id }
+            if state.dormant != hidden { state.dormant = hidden }
+            if !hidden, id != spaceID { spaceStates[id] = nil }
+        }
+        warmSweep?.cancel()
+        guard !kept.isEmpty else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            let now = Date()
+            let alive = self.warm.filter { now.timeIntervalSince($0.since) < Self.warmFor }
+            if alive.count != self.warm.count { self.warm = alive }
+        }
+        warmSweep = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.warmFor + 1, execute: work)
+    }
+
+    /// 还没切到过的一套提前建好藏着（ProjectSpaces 在空闲时调）：切过去就和切回来一样，不用现建现排。
+    /// 排在最前面：名额不够时先让它出去，真切走的那几套留着。满了、已经留着、还没量过大小、读不懂就不做。返回这套里开着的会话
+    func prewarm(space: String, data: Data) -> [String]? {
+        guard Self.warmLimit > 0, !space.isEmpty, space != spaceID, warm.count < Self.warmLimit, !warm.contains(where: { $0.id == space }),
+              bounds.width > 0, bounds.height > 0,
+              let saved = try? JSONDecoder().decode(Saved.self, from: data), let node = Self.restored(saved.root) else { return nil }
+        spaceState(space).dormant = true
+        warm.insert(Warm(id: space, root: node, size: bounds, since: Date()), at: 0)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.warmFor + 1) { [weak self] in
+            guard let self else { return }
+            let now = Date()
+            let alive = self.warm.filter { now.timeIntervalSince($0.since) < Self.warmFor }
+            if alive.count != self.warm.count { self.warm = alive }
+        }
+        return Self.keys(in: node)
+    }
+    #endif
+
     /// 整套换成另一份（nil、存坏了 = 一块空白）。各块按存着的 id 认：切回来时 SwiftUI 认得出是同一批块。
-    /// 量过的位置、大小都是旧那套的，清掉（标签多、组多时别越攒越多）
-    func load(_ data: Data?) {
+    /// 量过的位置、大小都是旧那套的，清掉（标签多、组多时别越攒越多）。
+    /// space（Mac）：换上来的这套是谁的——给了，换下去的那套视图先留着（见 Warm）；不给就照旧整套拆掉
+    func load(_ data: Data?, space: String? = nil) {
+        #if os(macOS)
+        retire(for: space)
+        #endif
         if let data, let saved = try? JSONDecoder().decode(Saved.self, from: data), let node = Self.restored(saved.root) {
             root = node
             let ids = panes.map(\.id)
@@ -870,7 +963,12 @@ public final class ChatPanes: KLObservable {
             root = .pane(pane)
             focusID = pane.id
         }
-        let alive = Set(panes.map(\.id))
+        var alive = Set(panes.map(\.id))
+        #if os(macOS)
+        // 留着的那几套也别清：它们的视图没拆，切回来大小没变就不会再量一遍，清了拖标签算不出落点、拖了没反应（12-02 反馈：
+        // 标签拖动分列没反应，切回一套留着的分屏后各块位置全空；换个标签、改窗口大小重新量过才又好了）
+        for kept in warm { alive.formUnion(Self.leaves(kept.root).map(\.id)) }
+        #endif
         sizes = sizes.filter { alive.contains($0.key) }
         contentFrames = contentFrames.filter { alive.contains($0.key) }
         stripFrames = stripFrames.filter { alive.contains($0.key) }
@@ -1110,8 +1208,17 @@ struct ChatPaneContext: Equatable {
     var ownsBar: Bool { panes.count <= 1 || isFocused }
 }
 
+/// 一套分屏藏没藏着（Mac：切走后留着的那几套是藏着的，见 ChatPanes.Warm）。藏着 = 不在看：对话页按「关了」算（不算看过、内容冻住），
+/// 弹着的面板收掉；切回来再按「打开」算
+final class SpaceState: KLObservable {
+    let _klRegistrar = KLRegistrar.make()
+    @Tracked var dormant = false
+}
+
 extension EnvironmentValues {
     @Entry var chatPane: ChatPaneContext?
+    /// 这一块所在的那套分屏（见 SpaceState；不在 Mac 主窗口的分屏里是 nil）
+    @Entry var paneSpace: SpaceState?
     @Entry var listPanes = ListPanes()
     #if os(macOS)
     /// Mac App 给的：标题条右边会话自己的按钮、「更多」菜单
@@ -1403,8 +1510,7 @@ struct ChatPanesView<Content: View>: KLView {
     #endif
 
     private var treeBody: some View {
-        RootNodeView(root: panes.root, panes: panes, content: content)
-            .environment(\.peerRopeTree, ropeTree)
+        spaces
             .coordinateSpace(name: ChatPanes.space)
             // 同一封信在两列里的两张卡片之间的绳子（只有分屏时）
             .overlay { if panes.count > 1 { PeerRopeLayer(tree: ropeTree) } }
@@ -1431,6 +1537,46 @@ struct ChatPanesView<Content: View>: KLView {
                 for key in panes.keys where GroupKey.id(key).map({ !alive.contains($0) }) == true { panes.close(key: key) }
             }
     }
+
+    /// 正显示的那套分屏。Mac：切走的那几套（切项目、切会话组，见 ChatPanes.Warm）也留在这儿、叠在底下藏着——
+    /// 同一个 ForEach 里按「谁的一套」认，切回来时 SwiftUI 认得出是原来那批视图，直接显示，不用把每列对话重建、重排一遍
+    @ViewBuilder private var spaces: some View {
+        #if os(macOS)
+        ZStack(alignment: .topLeading) {
+            ForEach(shownSpaces) { space in
+                RootNodeView(root: space.root, panes: panes, content: content)
+                    // 藏着的按切走时的大小排着（窗口变大变小不跟着重排）；外面一层最小写 0，比现在的窗口大也不往外撑
+                    .frame(width: space.size?.width, height: space.size?.height)
+                    .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
+                    .opacity(space.dormant ? 0 : 1)
+                    .allowsHitTesting(!space.dormant)
+                    .accessibilityHidden(space.dormant)
+                    .environment(\.paneSpace, panes.spaceState(space.id))
+                    .zIndex(space.dormant ? 0 : 1)
+            }
+        }
+        .environment(\.peerRopeTree, ropeTree)
+        // 切走的那套里正打着字的输入框、终端：焦点收回来，别让按键进了看不见的地方
+        .background(SpaceFocusReset(space: panes.spaceID))
+        #else
+        RootNodeView(root: panes.root, panes: panes, content: content)
+            .environment(\.peerRopeTree, ropeTree)
+        #endif
+    }
+
+    #if os(macOS)
+    private struct ShownSpace: Identifiable {
+        let id: String
+        let root: ChatPanes.Node
+        /// 藏着的那套固定的大小；正显示的是 nil（跟着窗口）
+        let size: CGSize?
+        var dormant: Bool { size != nil }
+    }
+
+    private var shownSpaces: [ShownSpace] {
+        panes.warm.map { ShownSpace(id: $0.id, root: $0.root, size: $0.size) } + [ShownSpace(id: panes.spaceID, root: panes.root, size: nil)]
+    }
+    #endif
 
     #if KITELINE_MAC
     /// 会话组：一排倒挂在窗口顶边的组标签，横跨整个分屏那么宽（最上面一排各块的标签栏都往上留出了这一带，见 PaneHeader.rise）。
@@ -1556,6 +1702,7 @@ private struct PaneView<Content: View>: KLView {
     let content: (String) -> Content
     @EnvModel private var model
     @State private var zone: DropZone?
+    @Environment(\.paneSpace) private var space
     #if os(iOS)
     /// 横着的 iPhone 键盘弹出来时收起标题条：键盘占掉一大半高度，标题条再占 40 点，输入框就被顶到看不见（10-27）
     @Environment(\.verticalSizeClass) private var verticalSize
@@ -1583,7 +1730,8 @@ private struct PaneView<Content: View>: KLView {
             if showsHeader { PaneHeader(pane: pane, panes: panes, focused: context.isFocused, atTop: atTop) }
             Group {
                 if let key = pane.key {
-                    content(key).id(key)
+                    // 藏着的那套里和正显示的这套开着同一个会话（比如「全部」和项目里都开了它）：藏着的那份不留，一个会话只有一份对话页
+                    if space?.dormant == true, panes.openKeys.contains(key) { Color.clear } else { content(key).id(key) }
                 } else {
                     #if KITELINE_MAC
                     if panes === KitelineKit.panes, let page = KitelineKit.emptyPaneView?() { page } else { PanePicker(paneID: pane.id, panes: panes) }
@@ -2235,11 +2383,13 @@ private struct PaneTab: KLView {
         .padding(.leading, 12 + Self.foot).padding(.trailing, (closable && (active || cap >= 150) ? 6 : 12) + Self.foot)
         .frame(height: PaneHeader.tabRow - 5)
         .background {
+            // 群的标签带一点暖色，和会话的标签分得开：选中时接着群聊页的底色，没选中时一层淡底
+            let group = key.flatMap(GroupKey.id) != nil
             if active {
-                shape.fill(Theme.chatBackground)
-                PaneTabShape(foot: Self.foot, open: true).stroke(MacPalette.separator, lineWidth: 0.5)
-            } else if hovering {
-                RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.primary.opacity(0.07))
+                shape.fill(group ? Theme.groupBackground : Theme.chatBackground)
+                PaneTabShape(foot: Self.foot, open: true).stroke(group ? Theme.groupTint.opacity(0.45) : MacPalette.separator, lineWidth: 0.5)
+            } else if hovering || group {
+                RoundedRectangle(cornerRadius: 7, style: .continuous).fill(group ? Theme.groupTint.opacity(hovering ? 0.2 : 0.12) : Color.primary.opacity(0.07))
                     .padding(.horizontal, Self.foot).padding(.top, 2).padding(.bottom, 4)
             }
         }
@@ -3278,12 +3428,54 @@ final class PressWatcherView: NSView {
 }
 #endif
 
+#if os(macOS)
+/// 换了一套分屏（切项目、切会话组）：窗口的输入焦点先收回来。切走的那套视图留着（见 ChatPanes.Warm），
+/// 它里面正打着字的输入框、终端不收的话，接着敲的键会进到看不见的那套里；正显示的当前块随后自己再要焦点（MacComposer）
+private struct SpaceFocusReset: NSViewRepresentable {
+    let space: String
+
+    final class Coordinator { var space: String? }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSView {
+        context.coordinator.space = space
+        return NSView()
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        guard context.coordinator.space != space else { return }
+        context.coordinator.space = space
+        // 排到这一轮界面更新之后（更新途中动焦点会改到界面状态）；当前块的输入框要焦点更晚（见 MacInputField），不会被这里收掉
+        DispatchQueue.main.async { [weak view] in
+            if let window = view?.window, window.firstResponder is NSView { window.makeFirstResponder(nil) }
+        }
+    }
+}
+#endif
+
 #if KITELINE_MAC
 // MARK: Mac 主窗口用的
 
 extension KitelineKit {
     /// Mac 主窗口右边的分屏（左边栏选中的是当前块的会话）
     public static let panes = ChatPanes()
+
+    /// 自测用：切走后留着的那几套分屏（见 ChatPanes.Warm）——正显示的是哪套、留着哪几套各几个会话、对话页占用、弹着几个面板
+    public static var warmSummary: String {
+        // 项目的 id 里有换行，只取末尾一段
+        let short = { (id: String) in String(id.replacingOccurrences(of: "\n", with: "/").suffix(14)) }
+        let kept = panes.warm.map { "\(short($0.id))[\(ChatPanes.keys(in: $0.root).count)]" }.joined(separator: " ")
+        return "正显示 \(short(panes.spaceID))；留着 \(panes.warm.count) 套 \(kept)；\(model?.chatMemory ?? "")；面板 \(PanelController.live.count)；对话页新建过 \(ChatView.appeared) 次"
+    }
+
+    /// 自测用：留几套、留多久（秒）
+    public static func setWarm(limit: Int? = nil, seconds: Double? = nil, prewarm: Bool? = nil) {
+        if let limit { ChatPanes.warmLimit = limit }
+        if let seconds { ChatPanes.warmFor = seconds }
+        #if KITELINE_MAC
+        if let prewarm { ProjectSpaces.prewarms = prewarm }   // 空闲时提前建别的项目那几套（见 ProjectSpaces.schedulePrewarm）
+        #endif
+    }
 
     /// 左边栏的会话拖起来：拖进右边哪一块的哪一边就放到哪
     public static func dragProvider(key: String, card: SessionCard) -> NSItemProvider {
@@ -3410,7 +3602,7 @@ public struct TarsPanesView: KLView, Equatable {
             .environment(\.paneAccessory, accessory)
             .environment(\.appModelSlot, model)
             // 关掉了的代码标签：它的编辑器（网页）扔掉，别一直占内存
-            .klOnChange(of: KitelineKit.panes.keys) { _, keys in CodeTabStore.prune(keeping: Set(keys)) }
+            .klOnChange(of: KitelineKit.panes.keys + KitelineKit.panes.warmKeys) { _, keys in CodeTabStore.prune(keeping: Set(keys)) }
         } else {
             SkeletonPage(style: .messages())
         }

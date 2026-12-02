@@ -232,6 +232,7 @@ applyLayoutToPanes()
                 projectPane = active
                 inSpaceSwitch = false
             }
+            followProjectID()   // 上次存的 id 和这次读到的项目列表对不上（某台设备的项目还没到 / 新到了）
         }
     }
 
@@ -257,7 +258,24 @@ applyLayoutToPanes()
     /// 新版界面的当前项目（项目合成一项后的 id）：项目栏显示它的会话、文件；中间的标签是它那一套（ProjectSpaces，切项目整套换，
     /// 11-20 反馈：A 项目下不要出现 B 项目的会话）。nil = 没选项目（「全部」那一套）
     @Published var projectPane: String? {
-        didSet { if projectPane != oldValue, newLayout { switchSpace() } }
+        didSet { if projectPane != oldValue, newLayout, !renamingProject { switchSpace() } }
+    }
+    private var renamingProject = false
+
+    /// 几台设备上的同一个项目合成一项，这一项的 id 取几个里最小的：某台设备的同名项目刚出现（重启后晚连上的、新开了会话的）
+    /// 或者不在了，id 就换了。当前项目跟着换成新 id，中间那一套标签改个名原样留着（12-02 反馈：每次重启完，多列全被清掉——
+    /// 其实是按旧 id 找不到，选会话时被当成「别的项目」换成了另一套）
+    func followProjectID() {
+        guard newLayout, let current = projectPane else { return }
+        let id = ProjectsModel.shared.groupID(current)
+        guard id != current else { return }
+        MainActor.assumeIsolated {
+            KitelineKit.projectSpaces.rename(current, to: id)
+            ProjectStripState.shared.rename(current, to: id)
+        }
+        renamingProject = true
+        projectPane = id
+        renamingProject = false
     }
     /// 「项目」一栏现在列的是项目列表（点了「‹」回列表时；当前项目不变，中间的标签不动）
     @Published var projectListShown = false
@@ -381,6 +399,7 @@ applyLayoutToPanes()
             guard let key = selection, !key.hasPrefix("@") || key.hasPrefix("@group:") || key.hasPrefix("@code:") || key.hasPrefix("@new:"),
                   key != oldValue else { return }
             // 新版界面选中了别的项目的会话（左边全部会话里点的、通知跳过来的……）：先切到那个项目（中间的标签整套换），再显示它
+            if newLayout, !inSpaceSwitch, projectPane != nil { followProjectID() }
             if newLayout, !inSpaceSwitch, projectPane != nil, let project = projectID(of: key), project != projectPane {
                 spaceFocus = key
                 projectPane = project
@@ -510,11 +529,16 @@ applyLayoutToPanes()
 
     private init() {}
 
+    /// 会话群的席位会话：不在 sessions 里（不进左边栏、不计数），按 key 查得到
+    private var seats: [SessionItem] = []
+
     var state: AppState { AppState.shared }
 
     func refresh() {
         let store = state.store
-        let items = store.records.map(SessionItem.init(record:))
+        // 会话群的席位（Kiteline 为群开的会话）不进左边栏：在群里以成员身份出现，成员设置里「查看过程」能打开
+        let items = store.records.filter { Groups.shared.seatOf($0.key) == nil }.map(SessionItem.init(record:))
+        seats = store.records.filter { Groups.shared.seatOf($0.key) != nil }.map(SessionItem.init(record:))
         if items != sessions { sessions = items }
         let summaries = state.sourceSummaries.map { pair -> SourceItem in
             var online = false
@@ -633,7 +657,7 @@ applyLayoutToPanes()
 
     func session(_ key: String?) -> SessionItem? {
         guard let key = key else { return nil }
-        return sessions.first { $0.id == key }
+        return sessions.first { $0.id == key } ?? seats.first { $0.id == key }
     }
 
     var waitingCount: Int { sessions.filter { $0.activity == .waiting }.count }

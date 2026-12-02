@@ -31,6 +31,8 @@ final class PeerRopeBoard {
 
         /// 那一列的消息区（标题条以下、输入栏以上）
         var clip: CGRect? { panes?.messageFrame(pane) }
+        /// 那一列还在正显示的这套分屏里（Mac 切走后留着的那几套里的卡片也登记着，见 ChatPanes.Warm：不给它们画绳子）
+        var shown: Bool { panes?.pane(pane) != nil }
 
         static func == (a: Card, b: Card) -> Bool {
             a.frame == b.frame && a.pane == b.pane && a.panes === b.panes && a.tree == b.tree && a.peer == b.peer
@@ -72,7 +74,7 @@ final class PeerRopeBoard {
 
     /// 这一棵分屏视图里，某封信发出 / 收到的那张
     private func card(_ id: String, _ suffix: String, in tree: UUID) -> Card? {
-        cards[id + suffix]?.values.first { $0.tree == tree }
+        cards[id + suffix]?.values.first { $0.tree == tree && $0.shown }
     }
 
     /// 发出、收到两张都登记了的信
@@ -135,7 +137,7 @@ final class PeerRopeBoard {
         } || cards.values.contains { entries in
             // 只登记了一张、对方会话开在另一列：那一列的范围还没量好
             entries.values.contains { card in
-                guard card.tree == tree, let peer = card.peer, let panes = card.panes, let target = panes.pane(holding: peer) else { return false }
+                guard card.tree == tree, card.shown, let peer = card.peer, let panes = card.panes, let target = panes.pane(holding: peer) else { return false }
                 return target.id != card.pane && (card.clip == nil || panes.messageFrame(target.id) == nil)
             }
         }

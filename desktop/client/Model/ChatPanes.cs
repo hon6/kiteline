@@ -473,10 +473,62 @@ public sealed class ChatPanes
     /// 当前布局的存档（同 Remember 的格式）：会话组切走时记下来，切回来用 Restore 摆回去
     public JsonObject Snapshot() => new() { ["root"] = Stored(Root), ["focus"] = FocusId.ToString() };
 
-    /// 按存档摆回布局（读不懂就不动）
-    public void Restore(JsonObject snapshot)
+    // MARK: 切走的那几套先留着（切项目、切会话组）
+
+    /// 正显示的这套是谁的（"p:<项目 id>"、"g:<会话组 id>"；空 = 不分套，切走时不留）
+    public string SpaceId { get; private set; } = "";
+    /// 切走的那几套里开着的会话：它们的对话页先留着不扔（见 ChatPanesView.Rebuild），切回来直接挂回去，不用重新建、重新排
+    /// （12-02 反馈：多列时切项目标签要等一小会儿）。最多留 WarmLimit 套、留 WarmMs 这么久（同 Mac 版 ChatPanes.Warm）
+    readonly List<(string Id, List<string> Keys, double At)> warm = [];
+    public static int WarmLimit = 3;
+    public static double WarmMs = 10 * 60 * 1000;
+    public HashSet<string> WarmKeys
+    {
+        get
+        {
+            var now = Format.NowMs;
+            return warm.Where(w => now - w.At < WarmMs).SelectMany(w => w.Keys).ToHashSet();
+        }
+    }
+
+    /// 留着的那几套是谁的（ChatPanesView 每套留一棵排好的树）
+    public HashSet<string> WarmIds
+    {
+        get
+        {
+            var now = Format.NowMs;
+            return warm.Where(w => now - w.At < WarmMs).Select(w => w.Id).ToHashSet();
+        }
+    }
+
+    /// 启动后头一次切之前：正显示的那套是谁的（之后切走才留得对）
+    /// force：正显示的这套改归它了（把现在这套存成一个新的会话组）
+    public void Adopt(string space, bool force = false) { if (force || SpaceId.Length == 0) SpaceId = space; }
+
+    /// 留着的扔掉（某一套，不给就全扔）
+    public void DropWarm(string? space = null)
+    {
+        if (warm.RemoveAll(w => space is null || w.Id == space) > 0) Changed?.Invoke();
+    }
+
+    void Retire(string? next)
+    {
+        var now = Format.NowMs;
+        warm.RemoveAll(w => w.Id == SpaceId || w.Id == next || now - w.At >= WarmMs);
+        if (next is null) warm.Clear();
+        else if (next != SpaceId && SpaceId.Length > 0 && WarmLimit > 0 && !IsPristine) warm.Add((SpaceId, Keys, now));
+        if (warm.Count > WarmLimit) warm.RemoveRange(0, warm.Count - WarmLimit);
+        SpaceId = next ?? "";
+        // 到点了叫界面再排一次，把过期那几套的对话页扔掉
+        if (warm.Count > 0)
+            Avalonia.Threading.DispatcherTimer.RunOnce(() => { if (warm.RemoveAll(w => Format.NowMs - w.At >= WarmMs) > 0) Changed?.Invoke(); }, TimeSpan.FromMilliseconds(WarmMs + 1000));
+    }
+
+    /// 按存档摆回布局（读不懂就不动）。space：换上来的这套是谁的——给了，换下去的那套的对话页先留着；不给就照旧都扔掉
+    public void Restore(JsonObject snapshot, string? space = null)
     {
         if (Restored(snapshot.Get("root")) is not Node node) return;
+        Retire(space);
         Root = node;
         var ids = Panes.Select(p => p.Id).ToList();
         FocusId = Guid.TryParse(snapshot.Str("focus"), out var focus) && ids.Contains(focus) ? focus : ids[0];

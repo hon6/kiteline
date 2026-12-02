@@ -180,6 +180,8 @@ public static class ProjectSpaces
 
     static JsonObject Store => Prefs.Node("projectSpaces") as JsonObject ?? new JsonObject();
 
+    static string Space(string id) => "p:" + id;
+
     static void Save(string id)
     {
         var store = Store.DeepClone().AsObject();
@@ -189,14 +191,16 @@ public static class ProjectSpaces
 
     static void Load(string id)
     {
-        if (Store[id] is JsonObject saved) ChatPanes.Shared.Restore(saved.DeepClone().AsObject());
-        else ChatPanes.Shared.Restore(ChatPanes.Columns([]));
+        // 带上「这套是谁的」：换下去的那套的对话页留着，切回来直接显示（见 ChatPanes.Retire）
+        if (Store[id] is JsonObject saved) ChatPanes.Shared.Restore(saved.DeepClone().AsObject(), Space(id));
+        else ChatPanes.Shared.Restore(ChatPanes.Columns([]), Space(id));
     }
 
     /// 切到某个项目（"" = 全部）的那一套标签
     public static void Switch(string id)
     {
         if (id == Current) return;
+        ChatPanes.Shared.Adopt(Space(Current));
         Save(Current);
         Prefs.Set("projectSpace", id);
         if (id.Length > 0) Open(id);

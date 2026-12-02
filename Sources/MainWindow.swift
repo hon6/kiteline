@@ -1343,7 +1343,7 @@ struct SessionMenu: KLView {
         if item.can("subagents") {
             Button(item.subagents > 0 ? "子 agent（已派出 \(item.subagents) 个）…" : "子 agent…") { KitelineKit.perform(.agents, key: item.id) }
         }
-        Button("在对话里搜索…") { KitelineKit.perform(.search, key: item.id) }
+        Button("查找聊天记录…") { KitelineKit.perform(.search, key: item.id) }
         Button("会话信息") { KitelineKit.perform(.info, key: item.id) }
         Button("Agent 详情…") { model.agentDetail = item.id }
         Divider()
@@ -1498,11 +1498,37 @@ struct ProjectHistoryEmpty: KLView {
 struct ProjectHistoryList: KLView {
     let project: String
     @ObservedObject private var projects = ProjectsModel.shared
+    @ObservedObject private var model = KitelineModel.shared
     @State private var shown = 6
+
+    /// 这个项目里正在跑、还没开成标签的会话（12-02 反馈：空白页上面先列这些，再往下才是历史）：待确认 > 正在工作 > 空闲，同级按最近活动
+    private var unopened: [SessionItem] {
+        let open = KitelineKit.panes.openKeys
+        let order: [Activity: Int] = [.waiting: 0, .busy: 1]
+        return projects.live(group: projects.members(project))
+            .filter { !open.contains($0.id) }
+            .sorted { a, b in
+                let ra = order[a.activity] ?? 2, rb = order[b.activity] ?? 2
+                return ra != rb ? ra < rb : (a.updatedAt ?? 0) > (b.updatedAt ?? 0)
+            }
+    }
 
     var klBody: some View {
         let past = projects.past[project]
+        let live = unopened
         VStack(spacing: 14) {
+            if !live.isEmpty {
+                Text("进行中").font(.app(size: 17, weight: .semibold))
+                VStack(spacing: 2) {
+                    ForEach(live) { item in
+                        Button { KitelineModel.shared.pick(item.id) } label: {
+                            LiveSessionRow(item: item).padding(.horizontal, 10).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.bottom, 10)
+            }
             Text("历史会话").font(.app(size: 17, weight: .semibold))
             if let past {
                 if past.isEmpty {
@@ -1529,6 +1555,34 @@ struct ProjectHistoryList: KLView {
         }
         .frame(maxWidth: 520)
         .task(id: project) { shown = 6; projects.loadPast(project) }
+    }
+}
+
+/// 空白页「进行中」一行：排法同下面的历史行（PastRow 不画头像那种）；第二行设备 + 此刻的状态（同左边栏：待确认橙色、正在工作主题色），右边时间
+private struct LiveSessionRow: KLView {
+    let item: SessionItem
+
+    var klBody: some View {
+        HStack(alignment: .top, spacing: SideMetric.gap) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    AgentGlyph(item.agent, size: 12).foregroundStyle(item.activity == .busy ? AnyShapeStyle(Color.tarsBrand) : AnyShapeStyle(.secondary))
+                        .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1.5 }
+                    Text(item.title).font(.app(size: SideMetric.Text.row))
+                        .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                }
+                let status = item.status.isEmpty ? (item.activity == .waiting ? L("待确认") : item.activity == .busy ? L("正在工作") : L("空闲")) : item.status
+                let color: Color? = item.activity == .waiting ? .tarsOrange : item.activity == .busy ? .tarsBrand : nil
+                HStack(spacing: 0) {
+                    Text(item.sourceName + " · ").foregroundStyle(.secondary)
+                    Text(status).foregroundStyle(color.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.secondary))
+                }
+                .font(.app(size: SideMetric.Text.caption)).lineLimit(1)
+            }
+            Spacer(minLength: 6)
+            Text(Format.short(item.updatedAt)).font(.app(size: SideMetric.Text.meta)).foregroundStyle(.tertiary)
+        }
+        .padding(.vertical, SideMetric.rowPad)
     }
 }
 

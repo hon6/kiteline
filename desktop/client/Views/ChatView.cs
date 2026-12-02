@@ -131,12 +131,35 @@ public sealed class ChatView : Grid
         chat.PropertyChanged -= ChatChanged;
         model.PropertyChanged -= ModelChanged;
         ChatActions.Requested -= External;
+        if (!parked) model.Close(Key);
+    }
+
+    /// 所在的那套分屏被切走了（切项目、切会话组）：这一页留着但不在界面上，按「关了」算（不算在看），来了新内容先不排
+    bool parked, stale;
+    internal bool Parked => parked;
+    public void Park()
+    {
+        if (parked) return;
+        parked = true;
         model.Close(Key);
+    }
+
+    /// 切回来了：按「又打开」算（看过的时间、新消息分隔线照旧），藏着期间来过新内容就排一次
+    public void Resume()
+    {
+        if (!parked) return;
+        parked = false;
+        model.Open(Key, focus: ChatPanes.Shared.Focused == Key);
+        if (model.JumpRequests.Remove(Key, out var jump)) Dispatcher.UIThread.Post(() => JumpTo(jump), DispatcherPriority.Background);
+        if (stale) { stale = false; Schedule(); }
+        UpdateWorking(Session);
+        UpdateSession();
     }
 
     void ChatChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(ChatStore.Revision) or nameof(ChatStore.Loading) or nameof(ChatStore.HasMore) or nameof(ChatStore.Loaded)) Schedule();
+        if (e.PropertyName == nameof(ChatStore.Loading) && chat.Quiet) return;   // 静默刷新：页面不用跟着排
+        if (e.PropertyName is nameof(ChatStore.Revision) or nameof(ChatStore.Loading) or nameof(ChatStore.HasMore) or nameof(ChatStore.Loaded) or nameof(ChatStore.Retrying) or nameof(ChatStore.Failed)) Schedule();
         if (e.PropertyName == nameof(ChatStore.Revision)) UpdateQueue();
         if (e.PropertyName == nameof(ChatStore.TerminalOpen)) UpdateTerminal();
     }
@@ -153,7 +176,10 @@ public sealed class ChatView : Grid
 
     void ModelChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(AppModel.Sessions) or nameof(AppModel.Connected) or nameof(AppModel.QuickReplies)) { Schedule(); UpdateSession(); }
+        // 会话列表一有动静这里就会被叫到（别的会话的状态变了也算）：这一页用到的东西没变就不重排，只换「工作中」那一行
+        // （12-02：切项目、切会话组后紧跟着一次列表更新，三列长对话各重排一遍又卡几百毫秒）
+        if (e.PropertyName == nameof(AppModel.Sessions) && Session is var now && SameAsLaid(now)) { if (!parked) UpdateWorking(now); UpdateSession(); }
+        else if (e.PropertyName is nameof(AppModel.Sessions) or nameof(AppModel.Connected) or nameof(AppModel.QuickReplies)) { Schedule(); UpdateSession(); }
         if (e.PropertyName is nameof(AppModel.Sources) or nameof(AppModel.HostedTipOff)) UpdateHostedTip();
     }
 
@@ -172,6 +198,7 @@ public sealed class ChatView : Grid
 
     void Schedule()
     {
+        if (parked) { stale = true; return; }
         if (pending) return;
         pending = true;
         Dispatcher.UIThread.Post(() => { pending = false; Rebuild(); }, DispatcherPriority.Background);
@@ -187,18 +214,31 @@ public sealed class ChatView : Grid
         return base.ArrangeOverride(finalSize);
     }
 
+    /// 上一次排的时候，行是按这些算出来的（见 ModelChanged）
+    (string? Activity, string Agent, int Revision, int Expanded, double? NewSince)? laid;
+    bool SameAsLaid(SessionInfo? session) => laid is { } was && chat.Pending.Count == 0
+        && was == (session?.Activity, session?.Agent ?? Agents.DefaultId, chat.Revision, chat.Expanded.Count, chat.NewSince);
+
     void Rebuild()
     {
         var session = Session;
         var activity = session?.Activity;
+        laid = (activity, session?.Agent ?? Agents.DefaultId, chat.Revision, chat.Expanded.Count, chat.NewSince);
         var all = chat.Rows(activity);
         // 只显示最后 limit 行（见 limit）
         var rows = all.Count > limit ? all.GetRange(all.Count - limit, limit) : all;
         // 上面：（本地还有没显示的）查看更早的消息 / 加载中 / 查看更早的消息 / 已是最早的消息
         header.Child = rows.Count < all.Count ? new Tap(Ui.Text(L("查看更早的消息"), 12, color: "Accent").Pad(10), ShowEarlier, 6).HAlign(HorizontalAlignment.Center)
             // 头一回打开（尤其是已结束的会话要从电脑上读记录）：先画几条消息的骨架，别一片空白
-            : chat.Loading && chat.Items.Count == 0 && !chat.Loaded ? Skeleton.Page(SkeletonKind.Messages, L("正在读取对话…"), 4).Margin(16, 6, 16, 0)
-            : chat.Loading ? new Spinner(16).Pad(10).HAlign(HorizontalAlignment.Center)
+            // 没读到、隔一会儿再读的那段时间（Retrying）也画着
+            : (chat.Loading || chat.Retrying) && chat.Items.Count == 0 && !chat.Loaded ? Skeleton.Page(SkeletonKind.Messages, L("正在读取对话…"), 4).Margin(16, 6, 16, 0)
+            // 试了几次都没读到（会话所在的电脑一直没连上）：写明，给个重试
+            : chat.Failed && chat.Items.Count == 0 && !chat.Loaded ? new StackPanel { Spacing = 10, Margin = new Thickness(24), HorizontalAlignment = HorizontalAlignment.Center, Children =
+              {
+                  Ui.Text(L("对话没有读取到，可能是这个会话所在的电脑还没有连上。"), 12, color: "Text2").HAlign(HorizontalAlignment.Center),
+                  new Tap(Ui.Text(L("重试"), 12, color: "Accent").Pad(10), () => model.ReloadHistory(Key), 6).HAlign(HorizontalAlignment.Center),
+              } }
+            : chat.Loading && !chat.Quiet ? new Spinner(16).Pad(10).HAlign(HorizontalAlignment.Center)
             : chat.HasMore && chat.Loaded ? new Tap(Ui.Text(L("查看更早的消息"), 12, color: "Accent").Pad(10), LoadOlder, 6).HAlign(HorizontalAlignment.Center)
             : chat.Loaded && chat.Items.Count > 0 ? Ui.Text(L("— 已是最早的消息 —"), 11.5, color: "Text2").Pad(10).HAlign(HorizontalAlignment.Center)
             : null;

@@ -172,6 +172,17 @@ busy_rows = [
     assistant([{"type": "tool_use", "id": "toolu_bash2", "name": "Bash", "input": {"command": "npm test -- --watch=false", "description": "运行单元测试"}}], 30),
 ]
 busy_sid = session("busy-demo", "首页卡片间距", REPO, "busy", busy_rows)
+# 文件卡片（FIXTURE_FILES=<目录>）：回复里提到这个目录下的每个文件，对话里应画成图片 / 视频 / 音频 / 文件卡片
+FILES_DIR = os.environ.get("FIXTURE_FILES")
+if FILES_DIR and os.path.isdir(FILES_DIR):
+    listed = "\n".join("- `%s`" % os.path.join(FILES_DIR, n) for n in sorted(os.listdir(FILES_DIR)) if not n.startswith("."))
+    session("files-demo", "文件卡片演示", REPO, "idle", [
+        # 带图和网址的两条：「查找聊天记录」的图片、链接页签要用到
+        user("参考这张图和 https://example.com/design/brief 做一份英语学习卡", 160, images=True),
+        assistant([{"type": "text", "text": "好的，参考了 https://developer.apple.com/design/human-interface-guidelines 的排版规范，先出一版。"}], 150),
+        user("把做好的文件发我看看", 120),
+        assistant([{"type": "text", "text": "都做好了，放在电脑上：\n\n" + listed + "\n\n另外改了 `src/styles/home.css`（代码文件不画卡片）。"}], 100),
+    ])
 # 智能体主动发的图（outbox）
 shot = os.path.join(DATA, "outbox", "files", "demo-shot.png")
 with open(shot, "wb") as handle:

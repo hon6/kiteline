@@ -73,6 +73,8 @@ public sealed record SessionInfo
     public double? ViewedAt { get; init; }
     /// 最近一轮是别的会话来信引起的（会话之间的往来、群消息）：不算给你的新消息
     public bool FromPeer { get; init; }
+    /// Kiteline 为某个会话群开的席位（拉 agent 进群时在后台开的会话）：群 id。这种会话不进会话列表，在群里以成员身份出现
+    public string? SeatOf { get; init; }
     /// 列表里显示的目标：还在做的一直显示；结束了的（达成、做不到）一小时内还显示
     public GoalInfo? ListGoal => Goal is { } g && (g.Running || g.At is double at && Format.NowMs - at < 3_600_000) ? g : null;
 
@@ -148,6 +150,7 @@ public sealed record SessionInfo
             HostedIssue = HostedIssue.Parse(n.Get("hostedIssue")),
             ViewedAt = n.Num("viewedAt"),
             FromPeer = n.Bool("fromPeer") ?? false,
+            SeatOf = n.Str("seatOf") is { Length: > 0 } seat ? seat : null,
         };
     }
 }
@@ -481,8 +484,42 @@ public sealed class ChatItem : IEquatable<ChatItem>
             GoalTurns = n.Get("goalStats").Int("turns"),
             GoalTokens = n.Get("goalStats").Int("tokens"),
             GoalMs = n.Get("goalStats").Num("durationMs"),
-            Raw = n.ToJsonString(),
+            Raw = Canonical(n),
         };
+    }
+
+    /// 字段按名字排好序的原文（只拿来比「是不是同一条」）。连 Mac 版电脑时同一条消息每次取回来字段顺序都不一样，
+    /// 照原文比会把一模一样的内容当成变了：每次重新读取（切回这套分屏、断线重连）整页的行都重建一遍（12-02 实测）
+    static string Canonical(JsonNode? node)
+    {
+        var text = new System.Text.StringBuilder();
+        void Write(JsonNode? n)
+        {
+            switch (n)
+            {
+                case JsonObject o:
+                    text.Append('{');
+                    var first = true;
+                    foreach (var (name, value) in o.OrderBy(p => p.Key, StringComparer.Ordinal))
+                    {
+                        if (!first) text.Append(',');
+                        first = false;
+                        text.Append(System.Text.Json.JsonSerializer.Serialize(name)).Append(':');
+                        Write(value);
+                    }
+                    text.Append('}');
+                    break;
+                case JsonArray a:
+                    text.Append('[');
+                    for (var i = 0; i < a.Count; i++) { if (i > 0) text.Append(','); Write(a[i]); }
+                    text.Append(']');
+                    break;
+                case null: text.Append("null"); break;
+                default: text.Append(n.ToJsonString()); break;
+            }
+        }
+        Write(node);
+        return text.ToString();
     }
 
     /// 排序：时间 → transcript 里的偏移 → 同一行里的第几块（id 形如「偏移.序号」，Claude 发图的是 o 开头）

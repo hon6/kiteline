@@ -641,6 +641,17 @@
 <key>other</key><string>%lld turns</string>
 </dict>
 </dict>
+<key>%lld 项任务</key>
+<dict>
+<key>NSStringLocalizedFormatKey</key><string>%#@n@</string>
+<key>n</key>
+<dict>
+<key>NSStringFormatSpecTypeKey</key><string>NSStringPluralRuleType</string>
+<key>NSStringFormatValueTypeKey</key><string>lld</string>
+<key>one</key><string>%lld task</string>
+<key>other</key><string>%lld tasks</string>
+</dict>
+</dict>
 <key>1 个主 agent · %lld 个子 agent</key>
 <dict>
 <key>NSStringLocalizedFormatKey</key><string>%#@n@</string>
@@ -716,6 +727,17 @@
 <key>NSStringFormatValueTypeKey</key><string>lld</string>
 <key>one</key><string>%lld Day Free Trial</string>
 <key>other</key><string>%lld Days Free Trial</string>
+</dict>
+</dict>
+<key>共 %lld 项任务，在任务板里查看进度</key>
+<dict>
+<key>NSStringLocalizedFormatKey</key><string>%#@n@</string>
+<key>n</key>
+<dict>
+<key>NSStringFormatSpecTypeKey</key><string>NSStringPluralRuleType</string>
+<key>NSStringFormatValueTypeKey</key><string>lld</string>
+<key>one</key><string>%lld task. Track progress on the Task Board</string>
+<key>other</key><string>%lld tasks. Track progress on the Task Board</string>
 </dict>
 </dict>
 <key>分布在 %lld 个分支上</key>

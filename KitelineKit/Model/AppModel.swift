@@ -25,6 +25,8 @@ final class AppModel: KLObservable {
     /// 直接读 sessions 的话，任何会话一有动静（约两秒一次）所有行都跟着重算
     /// （11-13 追踪 Mac 版：开着一个群聊页，4 秒里 sessions 牵动了 21 万次视图失效，全在 GroupMessageRow / GroupMemberFace 上）
     @Tracked private(set) var sessionTitles: [String: String] = [:]
+    /// 会话群的席位会话（见 SessionInfo.seatOf）：不在 sessions 里
+    @Tracked private(set) var seatSessions: [SessionInfo] = []
     /// 上次登记的插件 agent（标志、称呼、要求的 iPhone 版本）：变了要重画列表（Agents 表本身不是 Observable）
     private var agentProfiles: [AgentProfile]?
     @Tracked private(set) var sources: [SourceInfo] = []
@@ -181,7 +183,7 @@ final class AppModel: KLObservable {
 
     // MARK: 查询
 
-    func session(_ key: String) -> SessionInfo? { sessions.first { $0.key == key } }
+    func session(_ key: String) -> SessionInfo? { sessions.first { $0.key == key } ?? seatSessions.first { $0.key == key } }
 
     /// 单个会话的状态，只在这个会话自己变了时才通知。对话页读这个：别的会话（同时在跑的几个）一有动静，
     /// sessions 整个换掉，读 sessions 的页面全要重算——10-22 真机追踪，每次状态推送对话页卡 50–110 ms
@@ -566,6 +568,10 @@ final class AppModel: KLObservable {
             await peers.load(api)
             await groups.load(api)   // 老版本电脑端没有这个接口：取不到就是空的
             if !embedded { await syncComputers() }
+            #if !KITELINE_MAC
+            // 这台手机订阅了：替这台电脑开通 Kiteline Pro（电脑之间经中继要用）
+            if !embedded { await ComputerPro.sync(api) }
+            #endif
         }
         if needResync {
             needResync = false
@@ -852,13 +858,17 @@ final class AppModel: KLObservable {
         // 先登记，下面换会话列表时新 agent 的标志就画得出来；插件信息变了而会话没变（先显示的是上次的缓存）也要重画一遍
         let agentsChanged = state.agents.map { $0 != agentProfiles } ?? false
         if agentsChanged, let agents = state.agents { Agents.register(agents); agentProfiles = agents }
-        let incoming = state.sessions ?? []
+        // 会话群的席位（Kiteline 为群开的会话）不进会话列表：单独放着，群聊页按成员 key 查得到
+        let everything = state.sessions ?? []
+        let incoming = everything.filter { $0.seatOf == nil }
+        let seats = everything.filter { $0.seatOf != nil }
+        if seats != seatSessions || agentsChanged { seatSessions = seats }
         // 和上次一模一样就不换：换了的话所有读 sessions 的页面都要重算
         if incoming != sessions || agentsChanged { sessions = incoming }
         #if !KITELINE_MAC
         if !embedded { LiveActivities.shared.sessionsChanged(incoming, host: host) }   // 前台时有会话在干活：本机开实时活动
         #endif
-        latestSessions = Dictionary(incoming.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        latestSessions = Dictionary(everything.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
         let titles = latestSessions.mapValues(\.title)
         if titles != sessionTitles { sessionTitles = titles }
         for (key, slot) in sessionSlots { slot.set(latestSessions[key]) }
@@ -895,6 +905,7 @@ final class AppModel: KLObservable {
         if changed { UserDefaults.standard.set(seen, forKey: "seen") }
         for key in openCounts.keys where session(key) != nil { markSeen(key) }
         checkAwaitNew()
+        reviveFailedChats()
         runLaunchPlans()
         #if os(iOS) && !targetEnvironment(macCatalyst) && !KITELINE_MAC
         // 等你确认 / 在工作的数变了：推给 Apple Watch 的表盘复杂功能
@@ -907,6 +918,7 @@ final class AppModel: KLObservable {
     func resync() {
         Task {
             for key in openCounts.keys where chat(key).loaded { await loadHistory(key, older: false) }
+            for key in openCounts.keys where chat(key).failed { reloadHistory(key) }   // 头一回没读到的也再试
         }
     }
 
@@ -965,11 +977,82 @@ final class AppModel: KLObservable {
             let page = try await api.get(HistoryPage.self, "/api/history", query)
             if older || !chat.loaded { chat.hasMore = (page.hasMore ?? false) && !page.items.isEmpty }
             chat.loaded = true
+            chat.retrying = false
+            chat.failed = false
+            historyTries[key] = nil
             chat.add(page.items)
             Offline.saveChat(key, Array(chat.items.values))
             if !older { Task { await reachPending(key) } }
         } catch {
+            // 头一回就没读到：隔一会儿自己再读，还在试的时候不报错；试完了还不行才写在页面上
+            if !older, !chat.loaded {
+                if retryHistory(key) { return }
+                chat.failed = true
+            }
             show(error)
+        }
+    }
+
+    /// 提前取好一个还没打开的会话的最新一页（Mac 空闲时把别的项目那套分屏提前建好，见 ProjectSpaces.schedulePrewarm）：
+    /// 不算打开、读不到不报错不重试；和关掉的对话一样过 10 分钟放掉
+    func preload(_ key: String) {
+        guard !isOpen(key) else { return }
+        let chat = chat(key)
+        guard !chat.loaded, !chat.loading else { return }
+        Task {
+            guard let page = try? await api.get(HistoryPage.self, "/api/history", ["key": key, "limit": "60"]), !chat.loaded else { return }
+            chat.hasMore = (page.hasMore ?? false) && !page.items.isEmpty
+            chat.loaded = true
+            chat.add(page.items)
+            if !isOpen(key) { scheduleSleep(key) }
+        }
+    }
+
+    /// 头一回读对话失败后已经自己重试过几次（读到了、重新打开就清掉）
+    private var historyTries: [String: Int] = [:]
+    /// 读不到的对话，在会话列表里重新出现后又从头试过几轮（最多 3 轮，免得一直读不到的没完没了地问）
+    private var historyRevivals: [String: Int] = [:]
+
+    /// 头一回读对话失败：1、2、4、8、15、15 秒后再读（共约 45 秒，够电脑连上各个来源）。返回排没排上
+    private func retryHistory(_ key: String) -> Bool {
+        let chat = chat(key)
+        let tried = historyTries[key, default: 0]
+        guard tried < 6, isOpen(key) else { chat.retrying = false; return false }
+        historyTries[key] = tried + 1
+        chat.retrying = true
+        let delay = min(pow(2, Double(tried)), 15)
+        Task {
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard isOpen(key), !chat.loaded else { chat.retrying = false; return }
+            await loadHistory(key, older: false)
+        }
+        return true
+    }
+
+    #if DEBUG || SNAPSHOT
+    /// 调试遥控 chatstate：这个对话读取到哪一步了
+    func historyState(_ key: String) -> String {
+        let chat = chat(key)
+        return "loaded=\(chat.loaded) loading=\(chat.loading) retrying=\(chat.retrying) failed=\(chat.failed) items=\(chat.items.count) "
+            + "tries=\(historyTries[key] ?? 0) revivals=\(historyRevivals[key] ?? 0) open=\(isOpen(key)) listed=\(session(key) != nil)"
+    }
+    #endif
+
+    /// 页面上点「重试」
+    func reloadHistory(_ key: String) {
+        let chat = chat(key)
+        chat.failed = false
+        chat.retrying = true   // 先画骨架：正好有一次读取在进行时下面这次会直接返回，等那次的结果（别留一片空白）
+        historyTries[key] = nil
+        Task { await loadHistory(key, older: false) }
+    }
+
+    /// 会话列表更新了：开着却一直没读到的对话，它的会话现在在列表里了（那台电脑连上了），再试
+    private func reviveFailedChats() {
+        for key in openCounts.keys {
+            guard let chat = chats[key], chat.failed, !chat.loading, session(key) != nil, historyRevivals[key, default: 0] < 3 else { continue }
+            historyRevivals[key, default: 0] += 1
+            reloadHistory(key)
         }
     }
 
@@ -1010,6 +1093,9 @@ final class AppModel: KLObservable {
         if !passiveKeys.contains(key) { reportViewed([key]) }
         // 先放上次存在手机上的，连上后再换成最新的
         if !chat.loaded, chat.items.isEmpty, let cached = Offline.loadChat(key) { chat.add(cached) }
+        historyTries[key] = nil
+        historyRevivals[key] = nil
+        chat.failed = false
         Task { await loadHistory(key, older: false) }
         Task { await loadVoices(key) }
     }
@@ -1066,7 +1152,8 @@ final class AppModel: KLObservable {
     /// 自测用：开着的、已加载消息的、休眠中的会话各几个，消息一共多少条
     var chatMemory: String {
         let loaded = chats.values.filter(\.loaded)
-        return "open=\(openCounts.count) loaded=\(loaded.count) stores=\(chats.count) items=\(chats.values.reduce(0) { $0 + $1.items.count }) sleeping=\(sleepTasks.count)"
+        let opened = openCounts.sorted { $0.key < $1.key }.map { "\($0.key.suffix(4))×\($0.value)" }.joined(separator: ",")
+        return "open=\(openCounts.count)(\(opened)) loaded=\(loaded.count) stores=\(chats.count) items=\(chats.values.reduce(0) { $0 + $1.items.count }) sleeping=\(sleepTasks.count)"
     }
 
     // MARK: 操作

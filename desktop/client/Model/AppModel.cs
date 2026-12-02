@@ -127,7 +127,9 @@ public sealed partial class AppModel : ObservableObject
 
     // MARK: 查询
 
-    public SessionInfo? Session(string key) => Sessions.FirstOrDefault(s => s.Key == key);
+    public SessionInfo? Session(string key) => Sessions.FirstOrDefault(s => s.Key == key) ?? Seats.FirstOrDefault(s => s.Key == key);
+    /// 会话群的席位会话（见 SessionInfo.SeatOf）：不在 Sessions 里（不进会话列表、不计数），按 key 查得到
+    public IReadOnlyList<SessionInfo> Seats { get; private set; } = [];
 
     public ChatStore Chat(string key)
     {
@@ -384,7 +386,9 @@ public sealed partial class AppModel : ObservableObject
         Host = state.Host ?? Host;
         Version = state.Version ?? Version;
         HostPlatform.Current = state.Platform ?? "";
-        var incoming = state.Sessions ?? [];
+        var everything = state.Sessions ?? [];
+        Seats = everything.Where(s => s.SeatOf is not null).ToList();
+        IReadOnlyList<SessionInfo> incoming = everything.Any(s => s.SeatOf is not null) ? everything.Where(s => s.SeatOf is null).ToList() : everything;
         // 和上次一模一样就不换：换了的话所有读 Sessions 的界面都要重算
         if (!incoming.SequenceEqual(Sessions)) Sessions = incoming;
         var sources = state.Sources ?? [];
@@ -430,6 +434,7 @@ public sealed partial class AppModel : ObservableObject
         foreach (var key in openCounts.Keys.ToList())
             if (Session(key) is not null) MarkSeen(key);
         CheckAwaitNew();
+        ReviveFailedChats();
     }
 
     /// 断线重连：中间的变化可能漏了，重新拉列表和正在看的会话的最新一页
@@ -438,6 +443,7 @@ public sealed partial class AppModel : ObservableObject
         await Refresh();
         foreach (var key in openCounts.Keys.ToList())
             if (Chat(key).Loaded) await LoadHistory(key, false);
+            else if (Chat(key).Failed) ReloadHistory(key);   // 头一回没读到的也再试
     }
 
     public async Task Refresh()
@@ -450,6 +456,7 @@ public sealed partial class AppModel : ObservableObject
     {
         var chat = Chat(key);
         if (chat.Loading || (older && !chat.HasMore)) return;
+        chat.Quiet = !older && chat.Loaded;
         chat.Loading = true;
         try
         {
@@ -463,11 +470,67 @@ public sealed partial class AppModel : ObservableObject
             var items = page.Arr("items").Items().Select(ChatItem.Parse).OfType<ChatItem>().ToList();
             if (older || !chat.Loaded) chat.HasMore = (page.Bool("hasMore") ?? false) && items.Count > 0;
             chat.Loaded = true;
+            chat.Retrying = false;
+            chat.Failed = false;
+            historyTries.Remove(key);
             chat.Add(items);
         }
-        catch (Exception e) { Show(e); }
+        catch (Exception e)
+        {
+            // 头一回就没读到：隔一会儿自己再读，还在试的时候不报错；试完了还不行才写在页面上
+            var quiet = false;
+            if (!older && !chat.Loaded)
+            {
+                quiet = RetryHistory(key);
+                if (!quiet) chat.Failed = true;
+            }
+            if (!quiet) Show(e);
+        }
         finally { chat.Loading = false; }
-        if (!older) await ReachPending(key);
+        if (!older && chat.Loaded) await ReachPending(key);
+    }
+
+    /// 头一回读对话失败后已经自己重试过几次（读到了、重新打开就清掉）
+    readonly Dictionary<string, int> historyTries = new();
+    /// 读不到的对话，在会话列表里重新出现后又从头试过几轮（最多 3 轮）
+    readonly Dictionary<string, int> historyRevivals = new();
+
+    /// 头一回读对话失败：1、2、4、8、15、15 秒后再读（共约 45 秒，够后台连上各个来源）。返回排没排上
+    bool RetryHistory(string key)
+    {
+        var chat = Chat(key);
+        var tried = historyTries.GetValueOrDefault(key);
+        if (tried >= 6 || !IsOpen(key)) { chat.Retrying = false; return false; }
+        historyTries[key] = tried + 1;
+        chat.Retrying = true;
+        var delay = Math.Min(Math.Pow(2, tried), 15);
+        Avalonia.Threading.DispatcherTimer.RunOnce(() =>
+        {
+            if (!IsOpen(key) || chat.Loaded) { chat.Retrying = false; return; }
+            _ = LoadHistory(key, false);
+        }, TimeSpan.FromSeconds(delay));
+        return true;
+    }
+
+    /// 页面上点「重试」
+    public void ReloadHistory(string key)
+    {
+        var chat = Chat(key);
+        chat.Failed = false;
+        chat.Retrying = true;   // 先画骨架：正好有一次读取在进行时下面这次会直接返回，等那次的结果（别留一片空白）
+        historyTries.Remove(key);
+        _ = LoadHistory(key, false);
+    }
+
+    /// 会话列表更新了：开着却一直没读到的对话，它的会话现在在列表里了（那台电脑连上了），再试
+    void ReviveFailedChats()
+    {
+        foreach (var key in openCounts.Keys.ToList())
+        {
+            if (!chats.TryGetValue(key, out var chat) || !chat.Failed || chat.Loading || Session(key) is null || historyRevivals.GetValueOrDefault(key) >= 3) continue;
+            historyRevivals[key] = historyRevivals.GetValueOrDefault(key) + 1;
+            ReloadHistory(key);
+        }
     }
 
     /// 还挂着等回显的消息，回显可能已经在最新一页之前了：Claude 忙时插的话交给它以后它又跑了几百步，
@@ -493,6 +556,9 @@ public sealed partial class AppModel : ObservableObject
         MarkSeen(key);
         if (RestoredPanes.Take(key)) passiveKeys.Add(key);
         else { passiveKeys.Remove(key); ReportViewed([key]); }
+        historyTries.Remove(key);
+        historyRevivals.Remove(key);
+        chat.Failed = false;
         _ = LoadHistory(key, false);
         _ = LoadVoices(key);
     }
@@ -529,10 +595,17 @@ public sealed partial class AppModel : ObservableObject
             if (passiveKeys.Contains(key)) query["passive"] = "1";
             var reply = await Api.Get("/api/voices", query);
             var chat = Chat(key);
+            // 有新的、变了的才叫页面重排（每次打开、切回这套分屏都会取一遍，多数时候和手里的一样）
+            var changed = false;
             foreach (var entry in reply.Arr("voices").Items())
                 if (entry.Str("id") is string id && entry.Str("text") is string text)
-                    chat.Voices[text.Trim()] = new VoiceClip(id, entry.Num("duration") ?? 0);
-            chat.Touch();
+                {
+                    var clip = new VoiceClip(id, entry.Num("duration") ?? 0);
+                    if (chat.Voices.TryGetValue(text.Trim(), out var had) && had == clip) continue;
+                    chat.Voices[text.Trim()] = clip;
+                    changed = true;
+                }
+            if (changed) chat.Touch();
         }
         catch (Exception) { }
     }

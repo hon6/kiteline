@@ -7,6 +7,7 @@ using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Kiteline.Model;
 using Kiteline.UI;
 using static Kiteline.Lang;
@@ -306,43 +307,133 @@ public sealed class StatusBar : Border
     }
 
     /// 今天的 token 和各台电脑的额度那几段：鼠标停在上面浮出完整的额度面板（LimitsHover），所以各段不再出一行文字提示。
+    /// 面板出在鼠标停的地方（中线对着鼠标，不固定居中）；鼠标能移进面板（移进去不收，点一下打开用量报表），离开这一段和面板才收。
     /// 这一层一直留着（读数到了只换里面那一排），不然面板开着的时候一刷新就被收掉
     readonly Panel usageGroup = new();
     readonly ContentControl usageRow = new();
     Popup? hover;
     DispatcherTimer? hoverDelay;
+    /// 盯着鼠标：不在这一段、也不在面板上，连着两次（约 0.3 秒，斜着移进面板时中间短暂出界不算）就收
+    DispatcherTimer? hoverWatch;
+    int hoverMisses;
+    /// 鼠标最近停在这一段的哪儿（横坐标，相对这一段）
+    double pointerX = double.NaN;
+    /// 鼠标最近在屏幕上的位置（主窗口、面板里移动、移出时记下）。
+    /// 不用 IsPointerOver：读数一到这一段和面板内容就重建，「鼠标在上面」会被清掉；X11 上面板一开主窗口还会收到「离开」
+    PixelPoint? pointerAt;
+    Control? hoverCard;
 
     void SetUpHover()
     {
         hover = new Popup
         {
             PlacementTarget = usageGroup, Placement = PlacementMode.Top, VerticalOffset = LimitsHover.Margin - 6,
-            IsLightDismissEnabled = false, IsHitTestVisible = false, WindowManagerAddShadowHint = false,
+            IsLightDismissEnabled = false, WindowManagerAddShadowHint = false,
         };
         usageGroup.Children.Add(usageRow);
         usageGroup.Children.Add(hover);
         hoverDelay = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
-        hoverDelay.Tick += (_, _) => { hoverDelay.Stop(); if (usageGroup.IsPointerOver) ShowHover(); };
-        usageGroup.PointerEntered += (_, _) => hoverDelay.Start();
-        usageGroup.PointerExited += (_, _) => HideHover();
-        // 点了（打开用量页）就收；里面那一段自己接住了按下，所以在往下传的路上听
-        usageGroup.AddHandler(PointerPressedEvent, (_, _) => HideHover(), RoutingStrategies.Tunnel);
+        hoverDelay.Tick += (_, _) => { hoverDelay.Stop(); if (PointerIn(GroupRect())) ShowHover(); };
+        hoverWatch = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
+        hoverWatch.Tick += (_, _) =>
+        {
+            if (KeepsOpen()) { hoverMisses = 0; return; }
+            if (++hoverMisses >= 2) HideHover();
+        };
+        usageGroup.PointerMoved += (_, e) => pointerX = e.GetPosition(usageGroup).X;
+        // 面板已经开着（鼠标从面板回到这一段）不重开，免得跟着鼠标跳
+        usageGroup.PointerEntered += (_, e) => { pointerX = e.GetPosition(usageGroup).X; if (hover is not { IsOpen: true }) hoverDelay.Start(); };
+        // 离开交给 hoverWatch：鼠标可能正往面板上移
+        usageGroup.PointerExited += (_, _) => { if (hover is not { IsOpen: true }) hoverDelay.Stop(); };
+        // 点了这一段（打开用量页）就收；里面那一段自己接住了按下，所以在往下传的路上听。
+        // 面板里的按下也会传到这里（弹出层挂在这一段下面）：那是点面板，交给面板自己（松开时打开用量报表）
+        usageGroup.AddHandler(PointerPressedEvent, (_, e) =>
+        {
+            if (hoverCard is { } card && e.Source is Visual v && (v == card || card.IsVisualAncestorOf(v))) return;
+            HideHover();
+        }, RoutingStrategies.Tunnel);
+        AttachedToVisualTree += (_, _) =>
+        {
+            if (TopLevel.GetTopLevel(this) is not { } top) return;
+            top.AddHandler(PointerMovedEvent, (_, e) => pointerAt = top.PointToScreen(e.GetPosition(top)), RoutingStrategies.Tunnel, handledEventsToo: true);
+            // 「离开」也记下当时的位置，不直接当成鼠标走了：X11 上面板一弹出来主窗口就会收到一次「离开」，鼠标其实还在这一段上
+            top.PointerExited += (_, e) => pointerAt = top.PointToScreen(e.GetPosition(top));
+        };
         DetachedFromVisualTree += (_, _) => HideHover();
     }
 
-    /// 浮出完整的额度面板（自测也直接调它：离屏没有鼠标可移）
-    public void ShowHover()
+    Control HoverCard()
+    {
+        var card = LimitsHover.Card(tiles.Limits, tiles.Usage, () => { HideHover(); PagePopup.Show(MainModel.UsageId); });
+        // 面板收起时也会来一次「离开」，那时它已经不在界面上了（换算不了屏幕坐标），不记
+        void Track(PointerEventArgs e) { if (TopLevel.GetTopLevel(card) is not null) pointerAt = card.PointToScreen(e.GetPosition(card)); }
+        card.AddHandler(PointerMovedEvent, (_, e) => Track(e), RoutingStrategies.Tunnel, handledEventsToo: true);
+        card.PointerExited += (_, e) => Track(e);
+        return hoverCard = card;
+    }
+
+    /// 这一段在屏幕上的位置（像素）
+    PixelRect? GroupRect() => ScreenRect(usageGroup, new Rect(usageGroup.Bounds.Size));
+
+    static PixelRect? ScreenRect(Visual v, Rect local)
+    {
+        if (TopLevel.GetTopLevel(v) is null) return null;
+        var a = v.PointToScreen(local.TopLeft);
+        var b = v.PointToScreen(local.BottomRight);
+        return new PixelRect(a, b);
+    }
+
+    bool PointerIn(PixelRect? rect, int slack = 2) =>
+        pointerAt is { } p && rect is { } r && p.X >= r.X - slack && p.X <= r.Right + slack && p.Y >= r.Y - slack && p.Y <= r.Bottom + slack;
+
+    /// 鼠标在不在「这一段 + 面板的卡片 + 两者之间那道缝」里：在就不收
+    bool KeepsOpen()
+    {
+        var group = GroupRect();
+        if (PointerIn(group)) return true;
+        if (hoverCard is null || group is not { } g) return false;
+        // 卡片自己的范围（Bounds 不含外面那圈透明边）
+        if (ScreenRect(hoverCard, new Rect(hoverCard.Bounds.Size)) is not { } card) return false;
+        // 往状态栏那头补上中间那道缝
+        var top = Math.Min(card.Y, g.Y);
+        var bottom = Math.Max(card.Bottom, g.Y);
+        return PointerIn(new PixelRect(card.X, top, card.Width, bottom - top));
+    }
+
+    /// 浮出完整的额度面板，中线对着鼠标（自测也直接调它：离屏没有鼠标可移，at 假装鼠标停在这一段的哪儿，0 最左、1 最右）
+    public void ShowHover(double? at = null)
     {
         if (hover is null) return;
-        hover.Child = LimitsHover.Card(tiles.Limits, tiles.Usage);
+        var width = usageGroup.Bounds.Width;
+        var x = at is { } f ? width * f : double.IsNaN(pointerX) ? width / 2 : pointerX;
+        // 对着这一段里鼠标那一点往上弹：面板左右居中在这一点，出屏幕时系统往里挪
+        hover.IsOpen = false;   // 开着时改位置不会重摆
+        hover.PlacementRect = new Rect(Math.Clamp(x, 0, width), 0, 1, usageGroup.Bounds.Height);
+        hover.Child = HoverCard();
         hover.IsOpen = true;
+        hoverMisses = 0;
+        if (at is null) hoverWatch?.Start();
     }
 
     void HideHover()
     {
         hoverDelay?.Stop();
+        hoverWatch?.Stop();
         if (hover is not null) hover.IsOpen = false;
+        hoverCard = null;
     }
+
+    /// 自测用：面板开着没有、摆在哪（屏幕坐标），这一段在哪
+    public string HoverReport()
+    {
+        if (hover is not { IsOpen: true, Child: { } child } || TopLevel.GetTopLevel(child) is null) return "面板没开";
+        var card = child.PointToScreen(new Point(0, 0));   // Bounds 不含外面那圈透明边（Margin）
+        var group = usageGroup.PointToScreen(new Point(0, 0));
+        return $"面板卡片左上 {card.X},{card.Y} 宽 {LimitsHover.Width}，这一段左上 {group.X},{group.Y} 宽 {usageGroup.Bounds.Width:0}，鼠标假装在 x={group.X + (hover.PlacementRect?.X ?? 0):0}";
+    }
+
+    /// 自测用：面板开着没有
+    public bool HoverOpen => hover is { IsOpen: true };
 
     /// 自测用：状态栏的额度和今日用量换成样例
     public void SeedForTest(List<LimitDevice> limits, (double Cost, double Output, double Requests, double Tokens) usage) => tiles.SeedForTest(limits, usage);
@@ -374,7 +465,7 @@ public sealed class StatusBar : Border
         if (usageGroup.Parent is Panel old) old.Children.Remove(usageGroup);
         row.Children.Add(usageGroup);
         // 面板开着的时候读数到了：当场换成新的
-        if (hover is { IsOpen: true }) hover.Child = LimitsHover.Card(tiles.Limits, tiles.Usage);
+        if (hover is { IsOpen: true }) hover.Child = HoverCard();
         row.Children.Add(Item(Ui.Sym("arrow.clockwise", 10.5, tiles.LimitsBusy ? "Accent" : "Text2"), L("刷新额度和今日用量"), tiles.RefreshLimits));
         right.Content = row;
     }

@@ -29,6 +29,8 @@ final class Store: KLObservable {
     /// 首次免费试用还能不能用（每个 Apple ID 只有一次）
     @Tracked private(set) var trialEligible = true
     @Tracked var message: String?
+    /// 当前有效订阅的 App Store 签名凭证（JWS）：替连着的电脑开通 Kiteline Pro 时交给 Kiteline 服务器核验（ComputerPro）
+    private(set) var receipt: String?
     /// 付费页开着，以及为什么弹的
     @Tracked var paywall: Reason?
 
@@ -93,15 +95,20 @@ final class Store: KLObservable {
     func refresh() async {
         var active = false
         var plan: String?
+        var receipt: String?
         for await result in Transaction.currentEntitlements {
             if case .verified(let transaction) = result, Self.productIds.contains(transaction.productID), transaction.revocationDate == nil {
                 active = true
                 // 同时有两个（升级过渡）时按年付算
-                if plan != "year" { plan = transaction.productID.contains("year") ? "year" : "month" }
+                if plan != "year" {
+                    plan = transaction.productID.contains("year") ? "year" : "month"
+                    receipt = result.jwsRepresentation
+                }
             }
         }
         entitled = active
         self.plan = plan
+        self.receipt = receipt
         publish()
         ProGate.markChecked()
         if isPro { paywall = nil }
@@ -158,6 +165,58 @@ final class Store: KLObservable {
         published = now
     }
 }
+
+#if !KITELINE_MAC
+/// 替连着的电脑开通 Kiteline Pro（多 agent 协作第三期：电脑之间连不上时经 Kiteline 中继，要 Pro）。
+/// 电脑端不卖：这台 iPhone / iPad 订阅了，每次连上电脑时问它 GET /api/pro 拿设备码，没开通（或一天没对过）就把订阅凭证交给
+/// Kiteline 服务器 POST /mp/pay/apple（服务器向苹果的证书链核验，见 relay/push/proapple.go），再叫电脑 POST /api/pro/refresh 马上取通行证。
+/// 一个订阅最多给 5 台电脑开通（服务器管）。老版本电脑没有 /api/pro，取不到就不做。
+enum ComputerPro {
+    static var gateway: String {
+        #if DEBUG || KL_DEVBUILD || SNAPSHOT
+        if let value = ProcessInfo.processInfo.environment["TARS_PRO_GATEWAY"], !value.isEmpty { return value }
+        #endif
+        return "https://tars.betac.cn"
+    }
+
+    /// 订阅凭证。调试版可用 TARS_TEST_APPLE_JWS 换成测试证书签的（模拟器里没有真的订阅；服务器也要配测试根证书才认）
+    @MainActor private static var receipt: String? {
+        #if DEBUG || KL_DEVBUILD || SNAPSHOT
+        if let value = ProcessInfo.processInfo.environment["TARS_TEST_APPLE_JWS"], !value.isEmpty { return value }
+        #endif
+        return Store.shared.entitled ? Store.shared.receipt : nil
+    }
+
+    private static let recheck: TimeInterval = 24 * 3600
+    private static let doneKey = "computerProBound"   // 设备码 → 上次替它开通成功的时间
+
+    @MainActor static func sync(_ api: MacAPI) async {
+        guard let jws = receipt else { return }
+        guard let status = try? await api.get("/api/pro"), let device = status["device"] as? String, device.count == 20 else { return }
+        var done = UserDefaults.standard.dictionary(forKey: doneKey) as? [String: Double] ?? [:]
+        let now = Date().timeIntervalSince1970
+        if status["pro"] as? Bool == true, now - (done[device] ?? 0) < recheck { return }
+        guard let url = URL(string: gateway + "/mp/pay/apple") else { return }
+        var request = URLRequest(url: url, timeoutInterval: 20)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: ["device": device, "jws": jws, "platform": "computer"])
+        guard let (data, response) = try? await URLSession.shared.data(for: request) else {
+            NetLog.note("computer_pro", ["result": "unreachable"]); return
+        }
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        guard code == 200, reply["pro"] as? Bool == true else {
+            // 402 = 订阅过期 / 退款，403 = 凭证无效，409 = 这个订阅开通的电脑已满
+            NetLog.note("computer_pro", ["result": "\(code)", "error": reply["error"] as? String ?? ""]); return
+        }
+        done[device] = now
+        UserDefaults.standard.set(done, forKey: doneKey)
+        _ = try? await api.post("/api/pro/refresh")
+        NetLog.note("computer_pro", ["result": "ok", "was": status["pro"] as? Bool == true ? "pro" : "free"])
+    }
+}
+#endif
 
 /// 网络层用的远程访问开关（网络层不在主线程，读不了 Store）：没订阅时只走局域网，不走点对点、中继和 Tailscale
 enum ProGate {

@@ -42,7 +42,10 @@ struct FolderListing: Decodable {
     var name: String { path.components(separatedBy: sep).last { !$0.isEmpty } ?? path }
 
     /// 路径一级一级的（显示的字、点了去哪）：在主目录里的从「主目录」起，别的从根起
-    var crumbs: [(label: String, path: String)] {
+    var crumbs: [(label: String, path: String)] { Self.crumbs(path: path, home: home, sep: sep) }
+
+    /// 同上（文件卡片「所在文件夹」也用）
+    static func crumbs(path: String, home: String, sep: String) -> [(label: String, path: String)] {
         let home = home.hasSuffix(sep) && home.count > 1 ? String(home.dropLast()) : home
         var out: [(String, String)]
         var rest: String

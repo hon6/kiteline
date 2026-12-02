@@ -21,7 +21,7 @@ struct SessionMenuSheet: KLView {
                         .font(.ui(.caption)).foregroundStyle(.secondary).lineLimit(1)
                 }
                 HStack(spacing: 8) {
-                    MenuTile(symbol: "magnifyingglass", title: L("搜索")) { run(.search) }
+                    MenuTile(symbol: "magnifyingglass", title: L("查找记录")) { run(.search) }
                     MenuTile(symbol: "folder.fill", title: L("文件")) { run(.files) }
                     if session != nil {
                         MenuTile(symbol: "arrow.triangle.branch", title: L("改动")) { run(.changes) }

@@ -13,6 +13,8 @@ import SwiftUI
 struct NewSessionSheet: View {
     @EnvModel private var model
     @Environment(\.closeCreate) private var closeCreate
+    /// 面板内容最多能有多高（CreateHost 按屏幕减去键盘算好）：键盘弹出来时面板整个收到键盘上方，「开始」不被盖住
+    @Environment(\.createRoom) private var createRoom
     let seed: NewTaskSeed
 
     enum Page: Hashable { case main, project, device, agent }
@@ -46,8 +48,8 @@ struct NewSessionSheet: View {
     @State private var sending = false
     @FocusState private var focused: Bool
 
-    /// 面板里内容多高：面板跟着它变（最高屏幕八成）
-    @State private var contentHeight: CGFloat = 420
+    /// 主页上半截（问候到选项托盘）多高：放得下就全显示，放不下（键盘弹起、展开了目标）就在里面滚，「开始」固定在底下
+    @State private var mainHeight: CGFloat = 0
     /// 选择列表那一页的列表本身多高（超过可用高度就在里面滚）
     @State private var listHeight: CGFloat = 300
     /// 选择页横滑返回时手指拖了多远
@@ -58,7 +60,7 @@ struct NewSessionSheet: View {
     private var text: Binding<String> { Binding(get: { model.drafts[draftKey] ?? "" }, set: { model.setDraft(draftKey, $0) }) }
     private var isClaude: Bool { agent == Agents.defaultID }
     private var otherAgent: ComposeTask.LaunchableAgent? { agents.first { $0.id == agent } }
-    private var maxHeight: CGFloat { UIScreen.main.bounds.height * 0.8 }
+    private var maxHeight: CGFloat { min(UIScreen.main.bounds.height * 0.8, createRoom ?? .infinity) }
     private var canStart: Bool {
         guard picked != nil, !sending else { return false }
         let written = !(model.drafts[draftKey] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -126,15 +128,39 @@ struct NewSessionSheet: View {
 
     // MARK: 主页
 
+    // 12-02 反馈：键盘弹起后面板被盖住一截，「开始」按不到、键盘也收不起来。
+    // 上半截放进滚动区（往下拖就收起键盘），高度不超过面板可用高度减「开始」那一截；「开始」固定在最下面，始终在键盘上方
     private var mainPage: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(greeting).font(.ui(.title3).weight(.bold)).lineLimit(2)
-            contextRows
-            inputBox
-            optionChips
-            if let tray { trayStage(tray).transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top))) }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(greeting).font(.ui(.title3).weight(.bold)).lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                        .onTapGesture { dismissKeyboard() }
+                    contextRows
+                    inputBox
+                    optionChips
+                    if let tray { trayStage(tray).transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top))) }
+                }
+                // 点各块之间的空白收起键盘（滚动区会把这些点按吃掉，到不了面板的底）
+                .background(Color.clear.contentShape(Rectangle()).onTapGesture { dismissKeyboard() })
+                .klOnGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
+                    guard abs(h - mainHeight) > 0.5 else { return }
+                    if mainHeight == 0 { mainHeight = h } else { withAnimation(Liquid.flow) { mainHeight = h } }
+                }
+            }
+            .scrollIndicators(.hidden)
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollDismissesKeyboard(.immediately)   // 面板里一拖就收键盘（.interactively 要拖进键盘那块才收，面板里拖不到）
+            .frame(height: mainHeight == 0 ? nil : min(mainHeight, max(150, maxHeight - 12 - 46 - 20)))
             startButton
         }
+    }
+
+    /// 收起键盘（任务框、目标框哪个弹的都收）
+    private func dismissKeyboard() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
     private var greeting: String {
@@ -249,11 +275,12 @@ struct NewSessionSheet: View {
                 .klButtonBorderShape(.capsule)
                 .controlSize(.small)
                 .tint(.secondary)
-                Spacer(minLength: 4)
+                // 12-02 反馈：写死 132 宽时录音中的「松开 转文字」被挤成竖排。占满右边剩下的整段，字不换行
                 if RemoteConfig.shared.isOn(.voice) {
                     HoldToDictate { said in text.wrappedValue = Dictation.append(said, to: text.wrappedValue) }
-                        .frame(width: 132)
                         .controlSize(.small)
+                } else {
+                    Spacer(minLength: 4)
                 }
             }
             if plusOpen {
@@ -387,9 +414,10 @@ struct NewSessionSheet: View {
                 Text("目标只支持文字。图片请加在上面的任务里，会和目标一起发给 Agent。").font(.ui(.caption)).foregroundStyle(.secondary)
                 HStack(spacing: 8) {
                     if RemoteConfig.shared.isOn(.voice) {
-                        HoldToDictate { said in goalText = Dictation.append(said, to: goalText) }.frame(width: 132)
+                        HoldToDictate { said in goalText = Dictation.append(said, to: goalText) }
+                    } else {
+                        Spacer(minLength: 4)
                     }
-                    Spacer(minLength: 4)
                     Button("清除") { launchGoal = nil; goalText = ""; withAnimation(Liquid.flow) { tray = nil } }
                         .buttonStyle(DecisionStyle(prominent: false))
                     Button("设为目标") {

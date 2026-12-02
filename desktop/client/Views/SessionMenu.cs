@@ -71,7 +71,7 @@ public static class SessionMenu
         yield return Ui.Divider();
         if (item.Can("subagents"))
             yield return Ui.Item(item.Subagents > 0 ? L("子 agent（已派出 %@ 个）…", item.Subagents) : L("子 agent…"), () => ChatActions.Perform(key, SessionAction.Agents));
-        yield return Ui.Item(L("在对话里搜索…"), () => ChatActions.Perform(key, SessionAction.Search));
+        yield return Ui.Item(L("查找聊天记录…"), () => ChatActions.Perform(key, SessionAction.Search));
         yield return Ui.Item(L("会话信息"), () => ChatActions.Perform(key, SessionAction.Info));
         if (item.Can("term")) yield return Ui.Item(L("切换终端"), () => ChatActions.Perform(key, SessionAction.Terminal));
         yield return Ui.Item(L("Agent 详情…"), () => AgentDetails.Open(key));

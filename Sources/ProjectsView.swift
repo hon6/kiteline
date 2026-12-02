@@ -56,7 +56,10 @@ struct ProjectItem: Identifiable, Hashable {
 
 final class ProjectsModel: ObservableObject {
     static let shared = ProjectsModel()
-    @Published private(set) var projects: [ProjectItem] = []
+    @Published private(set) var projects: [ProjectItem] = [] {
+        // 合成一项的 id 可能换了（某台设备的同名项目刚出现 / 不在了）：新版界面的当前项目跟着换，那一套标签原样带过去
+        didSet { if projects != oldValue { DispatchQueue.main.async { KitelineModel.shared.followProjectID() } } }
+    }
     @Published private(set) var errors: [String] = []
     @Published private(set) var loading = false
     /// 读回来过一次（之前列表空着是「正在读取」）
@@ -263,9 +266,19 @@ final class ProjectsModel: ObservableObject {
     /// /Users/u/Documents/x/app 和 /home/u/mnt/Users/u/Documents/x/app）。只比末尾，两台机器上碰巧都叫 ~/projects/app 的不会被合起来
     /// （「projects/app」只有两级，用户名那一级也得一样）
     static func same(_ a: ProjectItem, _ b: ProjectItem) -> Bool {
-        guard a.sourceId != b.sourceId, a.name == b.name else { return false }
+        a.name == b.name && same(sourceA: a.sourceId, a.cwd, sourceB: b.sourceId, b.cwd)
+    }
+
+    /// 两个项目 id 是不是同一个项目（同上；一个已经不在列表里了也能比，比如那台设备掉线了）
+    static func same(_ a: String, _ b: String) -> Bool {
+        guard let x = place(a), let y = place(b) else { return false }
+        return (x.cwd as NSString).lastPathComponent == (y.cwd as NSString).lastPathComponent && same(sourceA: x.sourceId, x.cwd, sourceB: y.sourceId, y.cwd)
+    }
+
+    private static func same(sourceA: String, _ cwdA: String, sourceB: String, _ cwdB: String) -> Bool {
+        guard sourceA != sourceB else { return false }
         func parts(_ path: String) -> [Substring] { path.split(whereSeparator: { $0 == "/" || $0 == "\\" }) }
-        let x = parts(a.cwd), y = parts(b.cwd)
+        let x = parts(cwdA), y = parts(cwdB)
         let n = min(x.count, y.count)
         guard n >= 3 else { return false }
         var matched = 0
@@ -288,9 +301,11 @@ final class ProjectsModel: ObservableObject {
         return groups
     }
 
-    /// 这一项（或其中任一个）合在一起的几个；还没读回来的（刚「打开项目」）就它自己
+    /// 这一项（或其中任一个）合在一起的几个；还没读回来的（刚「打开项目」）就它自己。
+    /// 列表里已经没有它了（那台设备掉线）：找它合进去过的那一项（12-02：不然当前项目的 id 对不上，标签整套换掉）
     func members(_ id: String) -> [ProjectItem] {
-        groups.first { $0.contains { $0.id == id } } ?? project(id).map { [$0] } ?? []
+        groups.first { $0.contains { $0.id == id } } ?? project(id).map { [$0] }
+            ?? groups.first { $0.contains { Self.same($0.id, id) } } ?? []
     }
 
     /// 某个项目所在那一项的 id

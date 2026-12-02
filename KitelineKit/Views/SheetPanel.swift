@@ -320,9 +320,14 @@ private struct SheetPanelModifier<Panel: View>: KLViewModifier {
     @Environment(\.chatReadOnly) private var chatReadOnly
     @Environment(\.font) private var font
     @Environment(\.panelAnchor) private var anchor
+    /// 发起的那块在切走后留着的那套分屏里（见 ChatPanes.Warm）
+    @Environment(\.paneSpace) private var space
 
     func klBody(content: Content) -> some View {
         content
+            // 切走了项目 / 会话组：那套里弹着的面板收掉（同以前整套拆掉时一起关）
+            // 没弹着的不读那个开关（弹面板的地方很多，别让它们都跟着切换重算）
+            .klOnChange(of: isPresented && space?.dormant == true) { _, hidden in if hidden { isPresented = false } }
             .background {
                 if isPresented {
                     PanelBridge(holder: holder, site: site, root: AnyView(panel()), anchor: anchor,

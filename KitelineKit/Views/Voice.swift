@@ -344,29 +344,26 @@ struct HoldToDictate: KLView {
             if converting {
                 ProgressView().controlSize(.small)
                 Text("正在转写…")
-            } else if active {
-                HStack(spacing: 2) {
-                    ForEach(Array(recorder.levels.suffix(14).enumerated()), id: \.offset) { _, level in
-                        Capsule().fill(inside ? Color.primary.opacity(0.6) : Theme.removed)
-                            .frame(width: 3, height: 3 + 16 * level)
-                    }
-                }
-                .frame(height: 20)
-                .animation(.linear(duration: 0.08), value: recorder.levels)
-                Text(inside ? "松开 转文字" : "松开 取消").foregroundStyle(inside ? Color.primary : Theme.removed)
-                TimelineView(.periodic(from: .now, by: 0.5)) { _ in
-                    let elapsed = Int(recorder.elapsed)
-                    Text(String(format: "%d:%02d", elapsed / 60, elapsed % 60)).monospacedDigit().foregroundStyle(.secondary)
+            } else if active || Self.demoRecording {
+                // 12-02 反馈：按钮窄时「松开 转文字」被挤成竖排、按钮跟着变高。字一律不换行，放不下就依次省掉声波、提示字
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) { levels(14); hint; clock }
+                    HStack(spacing: 8) { levels(8); hint; clock }
+                    HStack(spacing: 8) { hint; clock }
+                    HStack(spacing: 8) { levels(8); clock }
                 }
             } else {
                 Image(systemName: "mic.fill")
                 Text("按住 说话")
             }
         }
+        .lineLimit(1)
         .font(.ui(.subheadline).weight(.medium))
         .foregroundStyle(.primary.opacity(0.85))
-        .frame(maxWidth: .infinity, minHeight: 44)
-        .background(active ? Theme.holdPressed : Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(.horizontal, 8)
+        .frame(maxWidth: .infinity)
+        .frame(height: 44)
+        .background(active || Self.demoRecording ? Theme.holdPressed : Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .contentShape(Rectangle())
         .klOnGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
         .gesture(
@@ -390,6 +387,36 @@ struct HoldToDictate: KLView {
         // 按着时被系统打断（来电、拉下控制中心、切到后台收不到松手）或页面关了：这段不要，麦克风放掉，朗读接着来
         .klOnChange(of: phase) { _, phase in if phase != .active { abandon() } }
         .onDisappear { abandon() }
+    }
+
+    /// 调试版：TARS_DEMO_DICTATING=1 时按钮一直画成录音中的样子（模拟器按不住，看排版用）
+    #if DEBUG || SNAPSHOT
+    private static let demoRecording = ProcessInfo.processInfo.environment["TARS_DEMO_DICTATING"] == "1"
+    #else
+    private static let demoRecording = false
+    #endif
+
+    private func levels(_ count: Int) -> some View {
+        let bars = Self.demoRecording ? (0..<count).map { Double($0 % 4) / 4 } : Array(recorder.levels.suffix(count))
+        return HStack(spacing: 2) {
+            ForEach(Array(bars.enumerated()), id: \.offset) { _, level in
+                Capsule().fill(inside ? Color.primary.opacity(0.6) : Theme.removed)
+                    .frame(width: 3, height: 3 + 16 * level)
+            }
+        }
+        .frame(height: 20)
+        .animation(.linear(duration: 0.08), value: recorder.levels)
+    }
+
+    private var hint: some View {
+        Text(inside ? "松开 转文字" : "松开 取消").foregroundStyle(inside ? Color.primary : Theme.removed).fixedSize()
+    }
+
+    private var clock: some View {
+        TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+            let elapsed = Int(recorder.elapsed)
+            Text(String(format: "%d:%02d", elapsed / 60, elapsed % 60)).monospacedDigit().foregroundStyle(.secondary).fixedSize()
+        }
     }
 
     private func abandon() {

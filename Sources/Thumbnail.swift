@@ -51,6 +51,36 @@ enum Thumbnail {
         return out as Data
     }
 
+    /// 保持比例缩到长边不超过 side（文件卡片的图片预览），存 JPEG。认不出的图返回 nil
+    static func fit(_ data: Data, side: Int) -> Data? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = props[kCGImagePropertyPixelWidth] as? Int, let height = props[kCGImagePropertyPixelHeight] as? Int,
+              width > 0, height > 0, width * height <= 60_000_000 else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: side,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        guard var scaled = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        // 透明的（PNG 截图、图标）铺白底：直接存 JPEG 透明处会变黑
+        if ![.none, .noneSkipFirst, .noneSkipLast].contains(scaled.alphaInfo),
+           let context = CGContext(data: nil, width: scaled.width, height: scaled.height, bitsPerComponent: 8, bytesPerRow: 0,
+                                   space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) {
+            let rect = CGRect(x: 0, y: 0, width: scaled.width, height: scaled.height)
+            context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+            context.fill(rect)
+            context.draw(scaled, in: rect)
+            if let flat = context.makeImage() { scaled = flat }
+        }
+        let out = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, scaled, [kCGImageDestinationLossyCompressionQuality: 0.75] as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return out as Data
+    }
+
     /// 要了缩略图就换成缩略图（算好的按 key 记在内存里，同一张不重复算）；没要、或图认不出就原样返回
     static func reply(_ data: Data, mime: String, request: HTTPRequest, cacheKey: String) -> HTTPResponse {
         guard let side = size(in: request) else { return MobileServer.imageResponse(data, mime: mime) }

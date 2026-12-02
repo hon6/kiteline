@@ -16,7 +16,9 @@ import KitelineKit
 //     因为 VS Code 在那台电脑上；会话 key / 来源 id 在出入口换算。
 //   · 只转各自「自己的」来源（不转对方加进来的电脑），两台互加也不会绕圈。
 //   · 绑在其中一台上的手机，经 /api/computers 拿到另一台的地址、证书和替它登记的令牌：哪台在线就连哪台（iPhone 见 MacAPI）。
-//   · 电脑之间只走用户自己的网络（局域网、公网 IP、自己的组网），不经 Kiteline 的中继。
+//   · 电脑之间先走用户自己的网络（局域网、公网 IP、自己的组网，免费）；都连不上时，本机开通了 Kiteline Pro 就经 Kiteline 中继
+//     （12-02 起，多 agent 协作第三期；PeerRelay.swift：接上对方在中继上的小程序通道，端到端加密，中继验 Pro）。
+//     不填地址、只填验证码也能经中继添加（凭验证码在服务器上查到对方，同手机经中继配对）。
 //
 // 防撞验证码：电脑来配对一律要对方电脑上点「允许」；从公网地址来的手机配对也要点；同一个验证码输错 5 次就作废换新
 // （见 MobileServer.pair）。
@@ -47,6 +49,10 @@ struct PeerComputer: Codable, Equatable, Identifiable {
     var sources: [PeerSourceInfo] = []
     /// 本机的手机设备 id → 替它在对方那里登记的设备 id
     var enrolled: [String: String] = [:]
+    /// 对方小程序通道的长期公钥（base64url）：经中继连它时核对身份。对方是老版本时没有
+    var mk: String?
+    /// 对方用的中继（对方关了远程访问时是空的）
+    var relay: String?
 }
 
 final class PeerComputers {
@@ -69,6 +75,9 @@ final class PeerComputers {
     private var lastSnapshots: [String: Data] = [:]
     private var lastLink: [String: Data] = [:]
     private var heartbeat: DispatchSourceTimer?
+    /// 对方电脑 id → "direct" / "relay"：上次连上走的哪条路（只在内存里）
+    private var routes: [String: String] = [:]
+    let tunnels = PeerTunnels()
 
     private var fileURL: URL { AppConfig.directoryURL.appendingPathComponent("peers.json") }
 
@@ -82,6 +91,14 @@ final class PeerComputers {
 
     /// 这台电脑的编号：第一次用时生成，存在偏好里
     static var selfId: String {
+        if AppConfig.isolated {
+            // 测试实例共用一份偏好（com.mrhong.tars.test-instance）：编号放各自的配置目录，两个测试实例才能互加
+            let file = AppConfig.directoryURL.appendingPathComponent("computer-id")
+            if let id = try? String(contentsOf: file, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty { return id }
+            let id = UUID().uuidString.lowercased()
+            try? id.write(to: file, atomically: true, encoding: .utf8)
+            return id
+        }
         if let id = AppConfig.defaults.string(forKey: "computerId"), !id.isEmpty { return id }
         let id = UUID().uuidString.lowercased()
         AppConfig.defaults.set(id, forKey: "computerId")
@@ -101,12 +118,58 @@ final class PeerComputers {
     static var selfAddresses: [String] {
         let mobile = AppState.shared.config.mobile
         guard mobile.enabled, mobile.httpsEnabled else { return [] }
+        // 只听本机回环地址时别的电脑连不进来（测试实例就是这样）：不报局域网地址，免得对方经本机名误连上
+        guard !["127.0.0.1", "localhost", "::1"].contains(mobile.bindAddress) else { return [] }
         var seen = Set<String>()
         return PhoneAccess.addresses(port: mobile.port, publicURL: mobile.publicURL, httpsPort: mobile.effectiveHTTPSPort)
             .map(\.base).filter { seen.insert($0).inserted }
     }
 
     private static var selfCA: String? { LocalTLS.caDER?.base64EncodedString() }
+
+    /// 本机小程序通道的长期公钥（base64url）：别的电脑经中继连本机时核对身份用
+    static var selfMK: String { AppState.shared.mobile.mpGate?.keys.publicB64URL ?? "" }
+
+    /// 别的电脑经中继连本机用的中继：本机开着远程访问、小程序通道连着中继时才给
+    static var selfRelay: String {
+        let mobile = AppState.shared.config.mobile
+        guard mobile.remoteEnabled, MPGate.remoteAllowed, AppState.shared.mobile.mpGate?.relay != nil else { return "" }
+        return mobile.effectiveRelay
+    }
+
+    static func unb64(_ text: String?) -> Data? {
+        guard var t = text?.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/"), !t.isEmpty else { return nil }
+        while t.count % 4 != 0 { t += "=" }
+        return Data(base64Encoded: t)
+    }
+
+    /// 对方电脑的小程序通道公钥和它的设备令牌绑在一起：它经中继来时只认这把公钥（MPSession.handle）
+    static func bindMK(token: String?, mk: String?) {
+        guard let token, !token.isEmpty, let keys = AppState.shared.mobile.mpGate?.keys, let raw = unb64(mk), raw.count == 32 else { return }
+        let hex = raw.map { String(format: "%02x", $0) }.joined()
+        if keys.boundKey(token) != hex { keys.bind(token, raw) }
+    }
+
+    /// 这台对方电脑现在走的哪条路："direct" / "relay" / ""（还没连上过）
+    func route(_ id: String) -> String {
+        lock.lock(); defer { lock.unlock() }
+        return routes[id] ?? ""
+    }
+
+    private func setRoute(_ id: String, _ via: String) {
+        lock.lock()
+        let old = routes[id]
+        routes[id] = via
+        lock.unlock()
+        guard old != via, let name = peer(id)?.name else { return }   // 经中继添加时还没存下（由添加那里记日志）
+        if via == "relay" {
+            Log.write("连不上 Kiteline 电脑「\(name)」的地址，改经 Kiteline 中继连接")
+        } else if old == "relay" {
+            Log.write("Kiteline 电脑「\(name)」的地址又能连上了，换回直连")
+            tunnels.drop(id)   // 经中继的实时流断开、重连时走直连
+        }
+        DispatchQueue.main.async { self.onChange?() }
+    }
 
     static func fingerprint(_ der: Data) -> String {
         SHA256.hash(data: der).map { String(format: "%02x", $0) }.joined()
@@ -183,7 +246,7 @@ final class PeerComputers {
     /// 问对方现在有哪些来源（顺带挑出能连的地址）：来源有变就同步本机的来源列表
     func refresh(_ id: String, completion: ((Bool) -> Void)? = nil) {
         guard let peer = peer(id) else { completion?(false); return }
-        call(peer, "GET", "/api/peer/hello", timeout: 8) { [weak self] result in
+        call(peer, "GET", "/api/peer/hello", timeout: 8, probe: true) { [weak self] result in
             guard let self else { return }
             switch result {
             case .success(let reply) where reply.status == 200:
@@ -202,6 +265,9 @@ final class PeerComputers {
                     p.sources = list
                     p.name = name
                     for address in addresses where !p.addresses.contains(address) { p.addresses.append(address) }
+                    // 经中继要用的：对方小程序通道的长期公钥、对方用的中继
+                    if let mk = json["mk"] as? String, Self.unb64(mk)?.count == 32 { p.mk = mk }
+                    if let relay = json["relay"] as? String { p.relay = relay }
                 }
                 DispatchQueue.main.async {
                     self.problems[id] = nil
@@ -253,6 +319,7 @@ final class PeerComputers {
 
     /// 输地址 + 对方「手机访问」页上的 6 位验证码添加。fingerprint：局域网里找到的电脑（Bonjour）宣告的根证书指纹，有就核对
     func add(address raw: String, code: String, fingerprint: String?, completion: @escaping (Result<PeerComputer, RemoteError>) -> Void) {
+        if raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { addViaRelay(code: code, completion: completion); return }
         guard let base = Self.normalize(raw) else { completion(.failure(RemoteError("地址格式不对，请填 IP 或域名，例如 192.168.1.20"))); return }
         let digits = code.filter(\.isNumber)
         guard digits.count == 6 else { completion(.failure(RemoteError("请输入对方电脑上显示的 6 位验证码"))); return }
@@ -263,7 +330,7 @@ final class PeerComputers {
         let body: [String: Any] = [
             "code": digits, "name": Self.selfName,
             "computer": ["id": Self.selfId, "name": Self.selfName, "addresses": Self.selfAddresses, "ca": myCA, "token": tokenForPeer,
-                         "port": AppState.shared.config.mobile.effectiveHTTPSPort],
+                         "port": AppState.shared.config.mobile.effectiveHTTPSPort, "mk": Self.selfMK, "relay": Self.selfRelay],
         ]
         let trust = PeerTrust(anchorDER: nil)
         let session = URLSession(configuration: Self.configuration(timeout: 90), delegate: trust, delegateQueue: nil)
@@ -310,8 +377,10 @@ final class PeerComputers {
             for address in info["addresses"] as? [String] ?? [] where address.hasPrefix("https://") && !addresses.contains(address) {
                 addresses.append(address)
             }
-            let peer = PeerComputer(id: peerId, name: name, addresses: addresses, token: token, ca: caText, deviceId: device.id,
+            var peer = PeerComputer(id: peerId, name: name, addresses: addresses, token: token, ca: caText, deviceId: device.id,
                                     addedAt: Date().timeIntervalSince1970 * 1000)
+            if let mk = info["mk"] as? String, Self.unb64(mk)?.count == 32 { peer.mk = mk }
+            peer.relay = info["relay"] as? String
             _ = DeviceStore.shared.rename(device.id, to: name)
             DeviceStore.shared.setPeer(device.id, kind: "computer", peer: peerId, ref: nil)
             DispatchQueue.main.async {
@@ -319,6 +388,92 @@ final class PeerComputers {
                 Log.write("已添加 Kiteline 电脑「\(name)」（\(base)）")
                 completion(.success(peer))
                 self.refresh(peerId)
+            }
+        }.resume()
+    }
+
+    /// 不填地址：凭验证码在 Kiteline 服务器上查到对方（对方显示验证码时报上去的，relay/push/pair.go），经中继添加。
+    /// 要本机开通 Kiteline Pro、对方开着远程访问；对方身份由握手核对（公钥 = 服务器上登记的、对方解得开），证书指纹也核对
+    private func addViaRelay(code: String, completion: @escaping (Result<PeerComputer, RemoteError>) -> Void) {
+        let fail: (String) -> Void = { why in
+            Log.write("经中继添加 Kiteline 电脑失败：\(why)")
+            DispatchQueue.main.async { completion(.failure(RemoteError(why))) }
+        }
+        let digits = code.filter(\.isNumber)
+        guard digits.count == 6 else { fail("请输入对方电脑上显示的 6 位验证码"); return }
+        guard let keys = AppState.shared.mobile.mpGate?.keys else { fail("本机的小程序入口没有开启，无法经中继添加；请填对方电脑的地址"); return }
+        guard let pass = ProPass.shared.pass() else {
+            fail("不填地址时经 Kiteline 中继添加，需要这台电脑开通 Kiteline Pro（见「设置 → 远程访问」）；同一网络中请填对方电脑的地址"); return
+        }
+        guard let myCA = Self.selfCA else { fail("本机证书尚未就绪，请确认「手机访问」已开启"); return }
+        let key = SHA256.hash(data: Data("kiteline-pair/\(digits)".utf8)).map { String(format: "%02x", $0) }.joined()
+        let gateway = ProcessInfo.processInfo.environment["CCPULSE_PAIR_GATEWAY"] ?? "https://tars.betac.cn/pair"
+        guard let url = URL(string: "\(gateway)/find?key=\(key)") else { fail("Kiteline 服务器地址不对"); return }
+        URLSession.shared.dataTask(with: URLRequest(url: url, timeoutInterval: 15)) { data, response, error in
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let found = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+            if let error { fail("连不上 Kiteline 服务器（\(error.localizedDescription)）"); return }
+            switch status {
+            case 200: break
+            case 404: fail("没找到这个验证码：请确认对方电脑的「手机访问」页正显示这个码，且对方开着远程访问"); return
+            case 429: fail("查询太频繁，请一分钟后再试"); return
+            default: fail("Kiteline 服务器返回 \(status)"); return
+            }
+            guard let mk = found["mk"] as? String, let hostKey = Self.unb64(mk), hostKey.count == 32, let relay = found["relay"] as? String, !relay.isEmpty else {
+                fail("对方电脑的 Kiteline 版本过旧，不支持经中继添加；请先更新那台电脑，或填对方电脑的地址"); return
+            }
+            let fingerprint = (found["fp"] as? String ?? "").lowercased()
+            let tunnel = PeerTunnel(relay: relay, hostKey: hostKey, keys: keys, pass: pass)
+            tunnel.connect(timeout: 20) { error in
+                if let error { fail("经中继连不上对方电脑：\(error.description)"); return }
+                let (device, tokenForPeer) = DeviceStore.shared.register(agent: "Kiteline", ip: "", via: "电脑互联", name: "Kiteline 电脑")
+                DeviceStore.shared.setPeer(device.id, kind: "computer", peer: nil, ref: nil)
+                let failRevoking: (String) -> Void = { why in DeviceStore.shared.revoke(device.id); tunnel.close("添加失败"); fail(why) }
+                let body: [String: Any] = [
+                    "code": digits, "name": Self.selfName,
+                    "computer": ["id": Self.selfId, "name": Self.selfName, "addresses": Self.selfAddresses, "ca": myCA, "token": tokenForPeer,
+                                 "port": AppState.shared.config.mobile.effectiveHTTPSPort, "mk": Self.selfMK, "relay": Self.selfRelay],
+                ]
+                let probe = PeerComputer(id: "", name: "", addresses: [], token: "", addedAt: 0)
+                Log.write("添加 Kiteline 电脑：经中继请求互联，等待对方电脑上确认")
+                tunnel.request("POST", "/pair", query: [:], headers: Self.requestHeaders(probe, body: Data(), headers: [:]),
+                               body: try? JSONSerialization.data(withJSONObject: body), timeout: 90) { outcome in
+                    guard case .success(let reply) = outcome else {
+                        if case .failure(let error) = outcome { failRevoking(error.description) }
+                        return
+                    }
+                    let json = (try? JSONSerialization.jsonObject(with: reply.body)) as? [String: Any] ?? [:]
+                    guard reply.status == 200, let token = json["token"] as? String, !token.isEmpty else {
+                        failRevoking(json["error"] as? String ?? "对方电脑返回 \(reply.status)"); return
+                    }
+                    guard let info = json["computer"] as? [String: Any], let peerId = info["id"] as? String, !peerId.isEmpty else {
+                        failRevoking("对方的 Kiteline 版本过旧，不支持电脑互联，请先在那台电脑上更新 Kiteline"); return
+                    }
+                    guard peerId != Self.selfId else { failRevoking("不能添加本机"); return }
+                    guard let caText = info["ca"] as? String, let caDER = Data(base64Encoded: caText), !caDER.isEmpty else {
+                        failRevoking("对方电脑没有给出证书"); return
+                    }
+                    if !fingerprint.isEmpty, Self.fingerprint(caDER) != fingerprint {
+                        failRevoking("对方电脑的证书指纹与服务器上登记的不一致，已中止"); return
+                    }
+                    let name = (info["name"] as? String).flatMap { $0.isEmpty ? nil : String($0.prefix(60)) } ?? "Kiteline 电脑"
+                    var peer = PeerComputer(id: peerId, name: name, addresses: (info["addresses"] as? [String] ?? []).filter { $0.hasPrefix("https://") },
+                                            token: token, ca: caText, deviceId: device.id, addedAt: Date().timeIntervalSince1970 * 1000)
+                    peer.mk = (info["mk"] as? String).flatMap { Self.unb64($0) == hostKey ? $0 : nil } ?? mk
+                    peer.relay = (info["relay"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? relay
+                    _ = DeviceStore.shared.rename(device.id, to: name)
+                    DeviceStore.shared.setPeer(device.id, kind: "computer", peer: peerId, ref: nil)
+                    tunnel.close("添加完成")
+                    DispatchQueue.main.async {
+                        self.lock.lock()
+                        self.routes[peerId] = "relay"
+                        self.lock.unlock()
+                        self.store(peer, keepDevice: device.id)
+                        Log.write("已添加 Kiteline 电脑「\(name)」（经中继）")
+                        completion(.success(peer))
+                        self.refresh(peerId)
+                    }
+                }
             }
         }.resume()
     }
@@ -344,11 +499,15 @@ final class PeerComputers {
         if notify { call(peer, "POST", "/api/peer/unlink", body: Data("{}".utf8), timeout: 6) { _ in } }
         lock.lock()
         peers.removeAll { $0.id == id }
+        routes[id] = nil
         let session = sessions.removeValue(forKey: id)
         let theirs = subscribers.filter { $0.value.peer == id }.map(\.value.stream)
         lock.unlock()
         // 等 unlink 发出去再断：直接 invalidateAndCancel 会把刚发的请求也取消掉
-        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { session?.0.invalidateAndCancel() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+            session?.0.invalidateAndCancel()
+            self?.tunnels.drop(id)
+        }
         theirs.forEach { $0.close() }
         save()
         if let deviceId = peer.deviceId { DeviceStore.shared.revoke(deviceId) }
@@ -380,6 +539,7 @@ final class PeerComputers {
         let (device, token) = DeviceStore.shared.register(agent: request.headers["user-agent"] ?? "Kiteline", ip: request.remoteAddress,
                                                           via: "电脑互联", name: name)
         DeviceStore.shared.setPeer(device.id, kind: "computer", peer: peerId, ref: nil)
+        Self.bindMK(token: token, mk: info["mk"] as? String)   // 对方以后经中继来时只认它这把公钥（经中继配对的，MPSession 也会绑）
         if let theirToken = info["token"] as? String, !theirToken.isEmpty, let ca = info["ca"] as? String, Data(base64Encoded: ca) != nil {
             var addresses = (info["addresses"] as? [String] ?? []).filter { $0.hasPrefix("https://") }
             // 对方从哪个地址连过来的：也试一下（对方在公网、在别的网段时它报的局域网地址本机多半连不上）
@@ -388,8 +548,10 @@ final class PeerComputers {
                 let seen = "https://\(host):\(port)"
                 if !addresses.contains(seen) { addresses.append(seen) }
             }
-            let peer = PeerComputer(id: peerId, name: name, addresses: addresses, token: theirToken, ca: ca, deviceId: device.id,
+            var peer = PeerComputer(id: peerId, name: name, addresses: addresses, token: theirToken, ca: ca, deviceId: device.id,
                                     addedAt: Date().timeIntervalSince1970 * 1000)
+            if let mk = info["mk"] as? String, Self.unb64(mk)?.count == 32 { peer.mk = mk }
+            peer.relay = info["relay"] as? String
             DispatchQueue.main.async {
                 self.store(peer, keepDevice: device.id)
                 self.refresh(peerId)
@@ -397,7 +559,8 @@ final class PeerComputers {
         }
         Log.write("Kiteline 电脑「\(name)」（\(request.remoteAddress)）已添加这台电脑")
         return .json(["ok": true, "token": token, "deviceId": device.id,
-                      "computer": ["id": Self.selfId, "name": Self.selfName, "addresses": Self.selfAddresses, "ca": Self.selfCA ?? ""]])
+                      "computer": ["id": Self.selfId, "name": Self.selfName, "addresses": Self.selfAddresses, "ca": Self.selfCA ?? "",
+                                   "mk": Self.selfMK, "relay": Self.selfRelay]])
     }
 
     /// 只给对方电脑（kind = computer 的设备）用的接口：/api/peer/*。处理了返回 true（主线程调）
@@ -409,8 +572,10 @@ final class PeerComputers {
         }
         switch (request.method, request.path) {
         case ("GET", "/api/peer/hello"):
+            // 对方报来它的小程序通道公钥：和它的令牌绑上（老版本互联的电脑在这里补上，之后才能经中继来）
+            Self.bindMK(token: request.headers["x-ccp-token"] ?? request.query["t"], mk: request.headers["x-kiteline-mk"])
             respond(.json(["id": Self.selfId, "name": Self.selfName, "version": AppVersion.app, "addresses": Self.selfAddresses,
-                           "sources": localSources()]))
+                           "sources": localSources(), "mk": Self.selfMK, "relay": Self.selfRelay]))
         case ("GET", "/api/peer/watch"):
             let src = request.query["src"] ?? ""
             guard localSources().contains(where: { $0["id"] as? String == src }) else { respond(.error("没有这个来源", status: 404)); return true }
@@ -552,7 +717,8 @@ final class PeerComputers {
     func computersPayload() -> [String: Any] {
         ["self": Self.selfId, "computers": all.map { peer -> [String: Any] in
             ["id": peer.id, "name": peer.name, "addresses": peer.addresses, "online": problems[peer.id] == nil,
-             "fp": peer.ca.flatMap { Data(base64Encoded: $0) }.map(Self.fingerprint) ?? ""]
+             "fp": peer.ca.flatMap { Data(base64Encoded: $0) }.map(Self.fingerprint) ?? "",
+             "via": route(peer.id), "problem": problems[peer.id] ?? ""]
         }]
     }
 
@@ -757,25 +923,73 @@ final class PeerComputers {
         var request = URLRequest(url: url, timeoutInterval: timeout)
         request.httpMethod = method
         request.httpBody = body
-        for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
-        if body != nil, headers["content-type"] == nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
-        request.setValue(peer.token, forHTTPHeaderField: "X-CCP-Token")
-        if headers["x-kiteline-client"] == nil { request.setValue(Self.clientHeader, forHTTPHeaderField: "X-Kiteline-Client") }
+        for (name, value) in Self.requestHeaders(peer, body: body, headers: headers) { request.setValue(value, forHTTPHeaderField: name) }
         return request
+    }
+
+    /// 发给对方电脑的请求头（直连和经中继一样）：令牌、本机是谁、本机的小程序通道公钥（对方据此绑上，之后本机才能经中继连它）
+    private static func requestHeaders(_ peer: PeerComputer, body: Data?, headers: [String: String]) -> [String: String] {
+        var all = headers
+        if body != nil, headers["content-type"] == nil { all["Content-Type"] = "application/json" }
+        all["X-CCP-Token"] = peer.token
+        if headers["x-kiteline-client"] == nil { all["X-Kiteline-Client"] = clientHeader }
+        let mk = selfMK
+        if !mk.isEmpty { all["X-Kiteline-MK"] = mk }
+        return all
     }
 
     typealias Reply = (status: Int, headers: [String: String], body: Data)
 
-    /// 一问一答：按地址顺序试，连上的那个排到最前
+    /// 一问一答：按地址顺序试，连上的那个排到最前；都连不上、本机有 Pro 时经中继。
+    /// 上次走中继的先走中继（省得每次都等直连超时）；probe（定时探路）时总是先试直连，通了就换回直连
     func call(_ peer: PeerComputer, _ method: String, _ path: String, query: [String: String] = [:], body: Data? = nil,
-              headers: [String: String] = [:], timeout: TimeInterval = 20, completion: @escaping (Result<Reply, RemoteError>) -> Void) {
+              headers: [String: String] = [:], timeout: TimeInterval = 20, probe: Bool = false,
+              completion: @escaping (Result<Reply, RemoteError>) -> Void) {
         let session = session(for: peer)
         let addresses = peer.addresses
-        var lastError = "没有可用的地址"
+        let known = !peer.id.isEmpty
+        let relayFirst = known && !probe && route(peer.id) == "relay"
+        var lastError: String?
+        var relayError: String?
+        func finish() {
+            switch (lastError, relayError) {
+            case let (direct?, relay?): completion(.failure(RemoteError("\(direct)；\(relay)")))
+            case let (direct?, nil): completion(.failure(RemoteError(direct)))
+            case let (nil, relay?): completion(.failure(RemoteError(relay)))
+            default: completion(.failure(RemoteError("没有可用的地址")))
+            }
+        }
+        func viaRelay(otherwise next: @escaping () -> Void) {
+            tunnels.get(peer) { [weak self] result in
+                switch result {
+                case .failure(let error):
+                    relayError = error.description
+                    next()
+                case .success(let tunnel):
+                    tunnel.request(method, path, query: query, headers: Self.requestHeaders(peer, body: body, headers: headers), body: body,
+                                   timeout: timeout) { outcome in
+                        switch outcome {
+                        case .success(let reply):
+                            var fields: [String: String] = [:]
+                            for (key, value) in reply.headers { fields[Self.canonical(key)] = value }
+                            self?.setRoute(peer.id, "relay")
+                            completion(.success((reply.status, fields, reply.body)))
+                        case .failure(let error):
+                            relayError = error.description
+                            next()
+                        }
+                    }
+                }
+            }
+        }
         func attempt(_ index: Int) {
-            guard index < addresses.count else { completion(.failure(RemoteError(lastError))); return }
+            guard index < addresses.count else {
+                if known, !relayFirst { viaRelay(otherwise: finish) } else { finish() }
+                return
+            }
+            let wait = relayFirst ? min(timeout, 6) : (index == 0 ? timeout : min(timeout, 8))
             guard let request = makeRequest(addresses[index], peer, method, path, query: query, body: body, headers: headers,
-                                            timeout: index == 0 ? timeout : min(timeout, 8)) else { attempt(index + 1); return }
+                                            timeout: wait) else { attempt(index + 1); return }
             session.dataTask(with: request) { [weak self] data, response, error in
                 if let error {
                     lastError = Self.describe(error)
@@ -788,10 +1002,11 @@ final class PeerComputers {
                     if let key = key as? String, let value = value as? String { fields[Self.canonical(key)] = value }
                 }
                 if index > 0 { self?.promote(peer.id, addresses[index]) }
+                if known { self?.setRoute(peer.id, "direct") }
                 completion(.success((http?.statusCode ?? 0, fields, data ?? Data())))
             }.resume()
         }
-        attempt(0)
+        if relayFirst { viaRelay { attempt(0) } } else { attempt(0) }
     }
 
     private static func canonical(_ name: String) -> String {
@@ -806,9 +1021,26 @@ final class PeerComputers {
         }
     }
 
-    /// 长连接（/api/peer/watch）：用第一个地址（refresh 已经把能连的排到最前）
+    /// 长连接（/api/peer/watch）：用第一个地址（refresh 已经把能连的排到最前）；上次走中继连上的走中继
     func stream(_ peer: PeerComputer, path: String, query: [String: String], onData: @escaping (Data) -> Void,
-                onEnd: @escaping (String) -> Void) -> URLSessionDataTask? {
+                onEnd: @escaping (String) -> Void) -> PeerCancellable? {
+        if route(peer.id) == "relay" {
+            let handle = TunnelStreamHandle()
+            var cancelled = false
+            handle.cancelAction = { cancelled = true }
+            tunnels.get(peer) { result in
+                switch result {
+                case .failure(let error): onEnd(error.description)
+                case .success(let tunnel):
+                    let inner = tunnel.stream("GET", path, query: query, headers: Self.requestHeaders(peer, body: nil, headers: [:]),
+                                              onData: onData, onEnd: onEnd)
+                    DispatchQueue.main.async {
+                        if cancelled { inner.cancel() } else { handle.cancelAction = { inner.cancel() } }
+                    }
+                }
+            }
+            return handle
+        }
         let session = session(for: peer)
         guard let trust = trust(for: peer), let base = peer.addresses.first,
               let request = makeRequest(base, peer, "GET", path, query: query, body: nil, headers: [:], timeout: 60) else {
@@ -966,7 +1198,7 @@ final class KitelineSource: SourceConnection {
     private(set) var hostHome: String?
     let hostFeatures: Set<String> = []
 
-    private var task: URLSessionDataTask?
+    private var task: PeerCancellable?
     private var reader: WatcherLineReader?
     private var stopped = true
     private var attempt = 0

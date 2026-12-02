@@ -24,7 +24,8 @@ import Translation
 ///   world / flow = 打开世界模式 / 数据流大屏（会话列表接）；worldjs <脚本> = 在世界网页里执行一段脚本（如 World.openSession(key)）
 ///   inbound <路径> = 当作别的 App「用其他应用打开」发来这个文件（弹发送面板，见 InboundShare）；
 ///   inboundsend session|project <补充说明> = 在发送面板里填好说明、点「发送」（发给选中的会话 / 第一个项目新建会话）；
-///   openfile / sharefile <会话 key> <路径> = 当作在消息里点了这个文件路径 / 长按「转发文件」（见 FileOpener；InboundShareHost 接）
+///   openfile / sharefile / forwardfile <会话 key> <路径> = 当作在消息里点了这个文件路径 / 长按「转发文件」/ 卡片「转发到会话」（见 FileOpener；InboundShareHost 接）
+///   folder <路径> = 对话里这张文件卡片「打开所在文件夹」；media <n>:play|pause|rate=1.5|seek=10|turn|full|state = 对话里第 n 个音视频播放器
 ///   route <IP>...（以数字开头或带冒号）= 每个地址走哪张网卡、算不算直连 / 走隧道（记进 remote-notes.txt）；free on|off = 模拟免费版开 / 关
 ///   translated = 每条翻译的状态、试过的服务和失败原因、语言包状态记进 remote-notes.txt
 ///   tap <按钮上的字> = 点一下这个按钮（同 VoiceOver 双击，走无障碍的「激活」；先找字完全一样的，没有再找以它开头的）；
@@ -347,6 +348,9 @@ enum DebugRemote {
                 withAccessibility {
                     note("labels " + accessibilityNodes().compactMap(\.accessibilityLabel).map { $0.replacingOccurrences(of: "\n", with: " ") }.joined(separator: " | "))
                 }
+            } else if parts.first == "media", parts.count >= 2 {
+                // media <第几个>:play / rate=1.5 / seek=10 / turn / full / state（同 Mac 自检的 media 步骤），结果记进 remote-notes.txt
+                note("media \(parts[1])：\(MediaPlayback.debug(String(parts[1])))")
             } else if parts.first == "worldjs" {
                 WorldBridge.current?.evaluate(String(line.dropFirst("worldjs".count)))
             } else if parts.first == "scroll", parts.count == 3, let index = Int(parts[1]), let delta = Double(parts[2]) {

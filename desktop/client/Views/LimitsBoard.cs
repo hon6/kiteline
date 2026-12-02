@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Kiteline.Model;
@@ -249,7 +250,8 @@ public static class LimitsHover
     /// 面板外面那圈透明的（阴影画在里面）
     public const double Margin = 16;
 
-    public static Control Card(List<LimitDevice> devices, (double Cost, double Output, double Requests, double Tokens)? usage)
+    /// open：点面板（打开用量报表）；鼠标在面板上时底下「点击查看用量报表」提亮
+    public static Control Card(List<LimitDevice> devices, (double Cost, double Output, double Requests, double Tokens)? usage, Action? open = null)
     {
         Control Line() => Ui.Rule().Margin(-Inset, 0, -Inset, 0);
         var head = Ui.H(6,
@@ -271,16 +273,26 @@ public static class LimitsHover
                 stack.Children.Add(block);
             }
         stack.Children.Add(Line());
+        var linkText = Ui.Text(L("点击查看用量报表"), 10.5, color: "Text3");
+        var linkIcon = Ui.Sym("chevron.right", 8, "Text3");
         stack.Children.Add(Ui.H(4,
             Ui.Text(L("额度随每次回复更新"), 10.5, color: "Text3"),
             new Spacer(8),
-            Ui.Text(L("点击查看用量报表"), 10.5, color: "Text3"),
-            Ui.Sym("chevron.right", 8, "Text3")).Margin(0, -2, 0, 0));
+            linkText, linkIcon).Margin(0, -2, 0, 0));
         var card = new Border { CornerRadius = new CornerRadius(12), Padding = new Thickness(Inset), BorderThickness = new Thickness(1), Child = stack }
             .Res(Border.BackgroundProperty, "Menu").Res(Border.BorderBrushProperty, "Separator");
+        // 鼠标能移进面板：在面板上不收（见 StatusBar），点一下打开用量报表
+        if (open is not null)
+        {
+            card.Cursor = new Cursor(StandardCursorType.Hand);
+            void Link(string key) { linkText.Res(TextBlock.ForegroundProperty, key); linkIcon.Res(TextBlock.ForegroundProperty, key); }
+            card.PointerEntered += (_, _) => Link("Accent");
+            card.PointerExited += (_, _) => Link("Text3");
+            card.PointerReleased += (_, e) => { if (e.InitialPressMouseButton == MouseButton.Left) open(); };
+        }
         // 阴影单独一层垫在后面：元素自己带 BoxShadow 时后画的子元素会被吞掉（见 BrowserViews）
-        var shadow = new Border { CornerRadius = new CornerRadius(12), Background = Brushes.Transparent, BoxShadow = BoxShadows.Parse("0 4 14 0 #2E000000") };
-        var panel = new Panel { Width = Width, Margin = new Thickness(Margin), IsHitTestVisible = false, Children = { shadow, card } };
+        var shadow = new Border { CornerRadius = new CornerRadius(12), Background = Brushes.Transparent, BoxShadow = BoxShadows.Parse("0 4 14 0 #2E000000"), IsHitTestVisible = false };
+        var panel = new Panel { Width = Width, Margin = new Thickness(Margin), IsHitTestVisible = open is not null, Children = { shadow, card } };
         // 弹出层是另一棵树，不跟主窗口的字体走：自己套上「设置 → 外观」里选的字体
         Avalonia.Controls.Documents.TextElement.SetFontFamily(panel, Look.Family);
         return panel;

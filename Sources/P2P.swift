@@ -92,8 +92,11 @@ final class P2P {
             request.httpMethod = "POST"
             request.timeoutInterval = 15
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            let body: [String: String] = ["key": key, "id": id, "relay": relay,
+            var body: [String: String] = ["key": key, "id": id, "relay": relay,
                                           "fp": LocalTLS.caFingerprint ?? ""]
+            // 小程序通道公钥：别的 Kiteline 电脑凭验证码经中继添加本机时用（PeerComputers.addViaRelay）
+            let mk = await MainActor.run { PeerComputers.selfMK }
+            if !mk.isEmpty { body["mk"] = mk }
             request.httpBody = try? JSONSerialization.data(withJSONObject: body)
             guard let (_, response) = try? await URLSession.shared.data(for: request) else {
                 Log.write("配对码没报上 Kiteline 服务器（连不上）：手机只能在同一个 Wi-Fi 里输验证码")

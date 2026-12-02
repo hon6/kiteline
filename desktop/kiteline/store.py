@@ -210,6 +210,7 @@ class Store:
         self.records = []
         self.sources = {}          # id → 来源对象
         self.term_count = None     # 会话 key → 开在别的电脑上的终端个数（App 装上 TermRelay.count）
+        self.seat_of = None        # 会话 key → 它是哪个群的席位（Kiteline 为群开的会话，App 装上 Groups.seat_of）
         self._previous = {}
         self._notified_needs = {}
         self._notified_conclusions = {}
@@ -297,6 +298,9 @@ class Store:
                 self._notified_conclusions[key] = fingerprint
                 # 别的会话来信引起的那一轮（会话之间的往来）答完不提醒；出错停下照样提醒（同 Mac 版 SessionStore）
                 if new.snap.get("turnFrom") == "peer" and not new.snap.get("error"):
+                    return None
+                # 群里的席位干完一轮也不单独提醒（它的结果在群里交给负责人）；出错停下、等确认照样提醒
+                if self.seat_of and self.seat_of(key) and not new.snap.get("error"):
                     return None
                 # 目标还在做：这一轮停下不算完（Codex 一轮接一轮自己续做），等目标达成 / 停下时再提醒
                 if (snap_goal(new.snap) or {}).get("state") == "active":
@@ -442,6 +446,10 @@ class Store:
                 item["viewedAt"] = seen
             if snap.get("turnFrom") == "peer":
                 item["fromPeer"] = True
+            # Kiteline 为会话群开的席位：新版各端默认不把它列进会话列表（在群里以成员身份出现），老版本照常显示
+            seat = self.seat_of(record.key) if self.seat_of else None
+            if seat:
+                item["seatOf"] = seat
             if snap.get("pendingOptions") and record.activity == "waiting":
                 item["pendingOptions"] = [dict({"key": str(o.get("key")), "label": str(o.get("label")), "style": o.get("style") or "normal"},
                                                **({"labelEn": str(o["labelEn"])} if o.get("labelEn") else {}))

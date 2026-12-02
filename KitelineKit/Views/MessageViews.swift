@@ -449,14 +449,18 @@ struct UserMessage: KLView {
                 TranscriptBox(text: text)
             } else {
                 let display = translator.shown(item.id) ?? shown
-                Bubble(mine: true, text: display.isEmpty ? nil : display, actions: actions(text, files: files), selectable: !display.isEmpty) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        if let images = item.images, !images.isEmpty { MessageImages(key: key, images: images) }
-                        if !files.isEmpty { AttachedFiles(key: key, paths: files) }
-                        if !display.isEmpty { RichText(text: RichBuilder.plain(display, tone: .mine), fill: false) }
+                let hasImages = !(item.images ?? []).isEmpty
+                if hasImages || !display.isEmpty || files.isEmpty {
+                    Bubble(mine: true, text: display.isEmpty ? nil : display, actions: actions(text, files: files), selectable: !display.isEmpty) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            if let images = item.images, !images.isEmpty { MessageImages(key: key, images: images) }
+                            if !display.isEmpty { RichText(text: RichBuilder.plain(display, tone: .mine), fill: false) }
+                        }
                     }
+                    .translateHost(item.id, text: shown)
                 }
-                .translateHost(item.id, text: shown)
+                // 发过去的文件（[附件] 行）画成卡片放在气泡下面：图片直接显示、音视频能直接放、文档轻点预览（同助手回复里提到的文件）
+                if !files.isEmpty { MessageFiles(key: key, refs: files, mine: true) }
             }
             if item.queued == true {
                 Text("Claude 工作时插入").font(.ui(.caption2)).foregroundStyle(.secondary)
@@ -508,6 +512,9 @@ struct BotText: KLView {
         let text = item.text ?? ""
         let files = FileLink.mentions(in: text)
         let display = translator.shown(item.id) ?? text
+        // 回复里提到的办公文档、图片、音视频、网页：气泡下面画成文件卡片（代码文件不画）
+        let cards = files.filter(FileKind.wantsCard)
+        VStack(alignment: .leading, spacing: 8) {
         Bubble(mine: false, text: display, actions: (readOnly ? [] : [
             MenuAction(title: L("引用"), symbol: "quote.opening") { model.chat(key).quote = Quote.make(text) },
             MenuAction(title: L("加入待办"), symbol: "checklist") { addTodo(text) },
@@ -522,6 +529,8 @@ struct BotText: KLView {
             MarkdownView(display, fill: false)
         }
         .translateHost(item.id, text: text, auto: true)
+        if !cards.isEmpty { MessageFiles(key: key, refs: cards) }
+        }
         .sheetPanel(item: $adding) { AddTodosSheet(request: $0) }
         .sheetPanel(item: Binding(get: { picking.map(MentionedFiles.init) }, set: { picking = $0?.paths })) { FilePickSheet(key: key, paths: $0.paths) }
     }
@@ -1157,11 +1166,20 @@ enum SystemShare {
             popover.sourceRect = CGRect(x: top.view.bounds.midX, y: top.view.bounds.midY, width: 0, height: 0)
             popover.permittedArrowDirections = []
         }
-        top.present(controller, animated: true)
+        show(controller, from: top)
         #endif
     }
 
     #if canImport(UIKit)
+    /// 从 UIKit 弹出页面（分享面板、文件预览、存到「文件」、发送到会话面板、提示框）：深浅色跟着 App 的外观设置。
+    /// App 里的外观（设置 → 外观可单独设成深色 / 浅色）是 SwiftUI 的 preferredColorScheme，UIKit 直接弹出的页面不继承，
+    /// 系统是浅色、App 设成深色时会弹出一块浅色面板（12-02 测「转发到会话」时看到）
+    @MainActor static func show(_ controller: UIViewController, from presenter: UIViewController? = nil, animated: Bool = true) {
+        guard let presenter = presenter ?? top else { return }
+        controller.overrideUserInterfaceStyle = presenter.traitCollection.userInterfaceStyle
+        presenter.present(controller, animated: animated)
+    }
+
     /// 现在最上面那层页面（全屏看图、面板里也弹得出来）：分享面板、文件预览从它弹出
     @MainActor static var top: UIViewController? {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }

@@ -751,6 +751,8 @@ extension SelfTest {
             else if arg == "pick" { KitelineModel.shared.groupSeed = Array(KitelineModel.shared.sessions.prefix(2).map(\.id)) }
             else if arg == "split", let id = KitelineKit.groupIDs.first { KitelineKit.openSplit(KitelineModel.groupID(id), down: false); KitelineModel.shared.selection = KitelineModel.groupID(id) }
             else if arg == "drawer", let id = KitelineKit.groupIDs.first { KitelineKit.groupAction(id, "members") }
+            else if arg == "member", let id = KitelineKit.groupIDs.first { KitelineKit.groupAction(id, "member") }   // 第一位成员的设置页
+            else if arg == "board", let id = KitelineKit.groupIDs.first { KitelineKit.groupAction(id, "board") }   // 任务板（12-02 第二期）
             else if let id = KitelineKit.groupIDs.first { KitelineModel.shared.selection = KitelineModel.groupID(id) }
             else { Log.write("[capture] 还没有会话群") }
         case "title":
@@ -771,7 +773,7 @@ extension SelfTest {
         case "light": NSApp.appearance = NSAppearance(named: .aqua)
         case "action": if let action = KitelineKit.Action(rawValue: arg) { KitelineKit.perform(action, key: KitelineModel.shared.selection ?? "") }
         case "menu":
-            // 点主菜单里的一项：menu:会话/在对话里搜索…（先记下这一组里每项能不能点）
+            // 点主菜单里的一项：menu:会话/查找聊天记录…（先记下这一组里每项能不能点）
             let parts = arg.split(separator: "/").map(String.init)
             if let top = NSApp.mainMenu?.items.first(where: { $0.submenu?.title == parts[0] })?.submenu {
                 top.update()
@@ -805,7 +807,23 @@ extension SelfTest {
             } else if name == "ghost" {
                 KitelineKit.previewDrop(item?.id, zone: bits.count > 1 ? bits[1] : "")
             }
-        case "cols": Log.write("[capture] 分屏：\(KitelineKit.panes.summary)；左边栏选中 \(KitelineModel.shared.selection ?? "-")")
+        case "cols": Log.write("[capture] 分屏：\(KitelineKit.panes.summary)；左边栏选中 \(KitelineModel.shared.selection ?? "-")；当前项目 \(KitelineModel.shared.projectPane?.replacingOccurrences(of: "\n", with: "|") ?? "-")")
+        case "fakeproject":
+            // 另一台设备上的同名项目到了（fakeproject:<来源 id>|<目录>）：合成一项的 id 可能因此换掉（12-02 重启后多列被清的复现）
+            let bits = arg.split(separator: "|", maxSplits: 1).map(String.init)
+            if bits.count == 2 { ProjectsModel.shared.adopt(sourceId: bits[0], sourceName: bits[0], cwd: bits[1]) }
+            delay = 1
+        case "warm":
+            // 切走后留着的那几套分屏（切项目 / 会话组不整套重建）：warm 打出现状和窗口里谁拿着输入焦点；warm:keep:<秒> 留多久；warm:limit:<几套>（0 = 不留，回到整套重建）
+            let bits = arg.split(separator: ":").map(String.init)
+            if bits.first == "keep" { KitelineKit.setWarm(seconds: Double(bits.last ?? "")) }
+            else if bits.first == "limit" { KitelineKit.setWarm(limit: Int(bits.last ?? "")) }
+            else if bits.first == "prewarm" { KitelineKit.setWarm(prewarm: bits.last != "0") }   // warm:prewarm:0 不提前建别的项目那几套（量头一回切过去要多久）
+            else {
+                let first = window.firstResponder.map { String(describing: type(of: $0)) } ?? "-"
+                let hidden = (window.firstResponder as? NSView).map { view in sequence(first: view, next: \.superview).contains { $0.isHidden || $0.alphaValue == 0 } }
+                Log.write("[capture] 留着的分屏：\(KitelineKit.warmSummary)；焦点 \(first)\(hidden == true ? "（在藏着的视图里）" : "")")
+            }
         case "tabgroup":
             // 标签组（KitelineKit/Views/TabGroups.swift）：tabgroup:new:组名:标题1,标题2（每个一列）/ tabgroup:save:组名（当前分屏收成一组）/
             // tabgroup:go:组名（空 = 未分组）/ tabgroup:next / tabgroup:jump（⇧⌘U）/ tabgroup:expand:组名 / tabgroup:sleep:秒（对话休眠等多久）/ tabgroup:dump /
@@ -1081,6 +1099,43 @@ extension SelfTest {
                 }
             }
             delay = 0.3 + 0.25 * Double(arg.split(separator: ",").count)
+        case "mainwin":
+            // panel 之后切回主窗口：之后的 shot / click 都对主窗口
+            if let main = MainWindowController.shared.window { next = main }
+        case "folder":
+            // 对话里路径是 arg 的文件卡片点「打开所在文件夹」（本机会话在访达中显示，远端会话弹出所在文件夹面板）；folder:!<路径> = 一律用面板
+            KitelineKit.fileFolder(arg)
+            delay = 2
+        case "findtab":
+            // 「查找聊天记录」面板切页签：findtab:image / file / video / audio / link / html / reply / all；
+            // findtab:q=关键词 在搜索框里输入，findtab:go=2 点当前页签第 2 条（跳回对话里那条）
+            KitelineKit.findTab(arg)
+            delay = 1.5
+        case "media":
+            // 对话里第 n 个音视频播放器：media:1:play / 2:rate=1.5 / 2:seek=10 / 2:turn / 2:full / 1:state
+            Log.write("[capture] media \(arg)：\(KitelineKit.mediaCommand(arg))")
+            delay = 0.5
+        case "axpress":
+            // 按无障碍名字点按钮：axpress:播放#2（第 2 个叫「播放」的；先找面板，再找主窗口），日志列出点了哪个、一共几个
+            let label = arg.split(separator: "#").first.map(String.init) ?? arg
+            let nth = max(1, Int(arg.split(separator: "#").dropFirst().first ?? "1") ?? 1)
+            var hits: [NSObject] = []
+            func walk(_ element: NSObject, _ depth: Int) {
+                guard depth < 60 else { return }
+                if let ax = element as? NSAccessibilityProtocol, ax.accessibilityLabel() == label { hits.append(element) }
+                var seen = Set<ObjectIdentifier>()
+                var kids = ((element as? NSAccessibilityProtocol)?.accessibilityChildren() ?? []).compactMap { $0 as? NSObject }
+                if let view = element as? NSView { kids += view.subviews }   // 不算无障碍元素的视图（滚动容器、托管视图）也往里找
+                for child in kids where seen.insert(ObjectIdentifier(child)).inserted { walk(child, depth + 1) }
+            }
+            for root in (KitelineKit.openPanels.reversed().compactMap(\.contentView) + [window.contentView].compactMap { $0 }) where hits.isEmpty { walk(root, 0) }
+            if hits.count >= nth, let ax = hits[nth - 1] as? NSAccessibilityProtocol {
+                let ok = ax.accessibilityPerformPress()
+                Log.write("[capture] axpress \(label)#\(nth)：共 \(hits.count) 个，点了 \(ok ? "成功" : "失败")")
+            } else {
+                Log.write("[capture] axpress \(label)：没找到（共 \(hits.count) 个）")
+            }
+            delay = 1
         case "panelbutton":
             // 点最上面那个面板的红黄绿钮：panelbutton:close / zoom
             let kind: NSWindow.ButtonType = arg == "zoom" ? .zoomButton : .closeButton
@@ -1173,16 +1228,46 @@ extension SelfTest {
             Limits.inject(limits)
             SidebarStats.shared.inject(limits: limits, usage: ["totals": ["cost": 83.84, "output": 1_260_000, "requests": 356, "input": 420_000, "cacheRead": 571_000_000, "cacheWrite": 5_200_000]])
         case "limitshover":
-            // 状态栏「今日用量」的悬浮额度面板：对着那一段开出来（没有真鼠标，走同一个 show）、另存一张图，记下它和那一段、主窗口的位置
-            let panel = LimitsHoverPanel.showForCapture(above: !KitelineModel.shared.statusOnTop)
+            // 状态栏「今日用量」的悬浮额度面板：对着那一段开出来（没有真鼠标，走同一个 show）、另存一张图，记下它和那一段、主窗口的位置。
+            // limitshover:0.1:<png> 假装鼠标停在这一段左起一成的地方（面板中线跟着鼠标）
+            var path = arg
+            var at: CGFloat = 0.5
+            if let colon = arg.firstIndex(of: ":"), let value = Double(arg[..<colon]) { at = value; path = String(arg[arg.index(after: colon)...]) }
+            let panel = LimitsHoverPanel.showForCapture(above: !KitelineModel.shared.statusOnTop, at: at) {
+                KitelineModel.shared.selection = KitelineModel.usageID
+                Log.write("[capture] 点了额度面板：打开用量报表")
+            }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { MainActor.assumeIsolated {
                 guard let panel else { return Log.write("[capture] 额度面板没开出来（状态栏不在）") }
-                let anchor = LimitsHoverPanel.lastAnchor.flatMap { view in view.window?.convertToScreen(view.convert(view.bounds, to: nil)) }
-                Log.write("[capture] 额度面板 \(panel.frame.integral)，状态栏那一段 \(anchor?.integral ?? .zero)，主窗口 \(window.frame.integral)")
-                write(panel.contentView, to: arg)
-                composited(panel, to: arg.replacingOccurrences(of: ".png", with: "-live.png"))
+                let anchor = LimitsHoverPanel.lastAnchor.flatMap { view in view.window?.convertToScreen(view.convert(view.bounds, to: nil)) } ?? .zero
+                Log.write("[capture] 额度面板 \(panel.frame.integral)，状态栏那一段 \(anchor.integral)，主窗口 \(window.frame.integral)，鼠标假装在 x=\(Int(anchor.minX + anchor.width * at))")
+                // 鼠标停在哪些地方面板不收：这一段、缝、面板中间、面板透明边外、远处
+                let card = panel.frame.insetBy(dx: 18, dy: 18)
+                let up = !KitelineModel.shared.statusOnTop
+                let probes: [(String, CGPoint)] = [
+                    ("这一段", CGPoint(x: anchor.midX, y: anchor.midY)),
+                    ("中间的缝", CGPoint(x: card.midX, y: up ? anchor.maxY + 3 : anchor.minY - 3)),
+                    ("面板中间", CGPoint(x: card.midX, y: card.midY)),
+                    ("面板底部链接", CGPoint(x: card.maxX - 30, y: up ? card.minY + 10 : card.maxY - 10)),
+                    ("面板右边外", CGPoint(x: card.maxX + 12, y: card.midY)),
+                    ("面板上方外", CGPoint(x: card.midX, y: up ? card.maxY + 12 : card.minY - 12)),
+                ]
+                Log.write("[capture] 不收的范围：" + probes.map { "\($0.0)=\(LimitsHoverPanel.keepsOpen($0.1) ? "留" : "收")" }.joined(separator: " "))
+                write(panel.contentView, to: path)
+                composited(panel, to: path.replacingOccurrences(of: ".png", with: "-live.png"))
             } }
             delay = 1.5
+        case "limitsclick":
+            // 在开着的额度面板上按一下（发给面板的鼠标事件，同真点）：应打开用量报表、面板收起
+            // （新版界面里用量报表是弹出的整页 popupPage，经典版是选中那一页）
+            KitelineModel.shared.popupPage = nil
+            LimitsHoverPanel.clickForTest()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { MainActor.assumeIsolated {
+                let model = KitelineModel.shared
+                let opened = model.popupPage == KitelineModel.usageID || model.selection == KitelineModel.usageID
+                Log.write("[capture] 点面板后：面板\(LimitsHoverPanel.isShown ? "还开着" : "已收")，用量报表\(opened ? "已打开" : "没打开")")
+            } }
+            delay = 1
         case "hoverrow":
             // 左边栏标题是 arg 的会话卡片画成鼠标停在上面（看右上角的「×」）
             SessionRow.captureHover = arg

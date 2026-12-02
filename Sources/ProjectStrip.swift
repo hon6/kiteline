@@ -34,6 +34,20 @@ final class ProjectStripState: ObservableObject {
         AppConfig.defaults.set(order, forKey: "projectStripOrder")
     }
 
+    /// 项目合成一项的 id 换了（见 KitelineModel.followProjectID）：记着的打开、先后跟着换，位置不变
+    func rename(_ old: String, to new: String) {
+        if opened.contains(old) {
+            opened.remove(old)
+            opened.insert(new)
+            AppConfig.defaults.set(Array(opened), forKey: "projectStripOpened")
+        }
+        if let at = order.firstIndex(of: old) {
+            order.removeAll { $0 == new }
+            order[order.firstIndex(of: old) ?? at] = new
+            AppConfig.defaults.set(order, forKey: "projectStripOrder")
+        }
+    }
+
     /// 打开了这个项目（项目列表里点它、打开项目、跳到它的会话）：放进顶上那排
     func reopen(_ id: String) {
         guard !opened.contains(id) else { return }
@@ -43,6 +57,8 @@ final class ProjectStripState: ObservableObject {
 
     static func install() {
         KitelineKit.projectStrip = { height in AnyView(ProjectStrip(height: height)) }
+        // 同一个项目合在一起的几个 id：哪个 id 底下存着它那一套标签都认（见 ProjectSpaces.aliases）
+        ProjectSpaces.aliases = { id in ProjectsModel.shared.members(id).map(\.id) }
         // 分屏「选择会话」：新版界面开着项目时只列这个项目的会话
         KitelineKit.pickerKeeps = { key in
             MainActor.assumeIsolated {
@@ -128,7 +144,10 @@ struct ProjectStrip: KLView {
         let shown = projects.groups.filter { group in group.contains { state.opened.contains($0.id) } || group[0].id == model.projectPane }
         let rank = Dictionary(state.order.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
         // 排过的按记下的先后；还没排过的（头一次、刚打开的）先按最近活动接在后面，随后 adopt 记下来就固定了
-        let keyed: [(group: [ProjectItem], rank: Int, at: Double)] = shown.map { ($0, rank[$0[0].id] ?? Int.max, Self.lastActive($0)) }
+        let keyed: [(group: [ProjectItem], rank: Int, at: Double)] = shown.map { group in
+            // 按合在一起的几个里排得最前的那个（这一项的 id 换了也不挪位置）
+            (group, group.compactMap { rank[$0.id] }.min() ?? Int.max, Self.lastActive(group))
+        }
         let sorted = keyed.sorted { a, b in
             if a.rank != b.rank { return a.rank < b.rank }
             if a.at != b.at { return a.at > b.at }

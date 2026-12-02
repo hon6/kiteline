@@ -12,6 +12,7 @@ class Gate:
 
     def __init__(self, route, host_name):
         self.relay = None
+        self.keys = None   # 没有小程序通道的长期密钥：电脑之间经中继（peerrelay.py）不可用
 
     def start(self, host, port):
         raise OSError("not included in this build")

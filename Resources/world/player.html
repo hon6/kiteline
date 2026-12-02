@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kiteline</title>
+<!-- 对话里音视频卡片的播放窗口（Windows / Linux 客户端点了「播放」打开这里）：边下边播（/api/stream 认 Range）、进度、倍速、旋转、全屏、下载 -->
+<style>
+  :root { color-scheme: dark; --bg: #111113; --panel: #1c1c1f; --line: rgba(255,255,255,.08); --text: #f2f2f3; --dim: rgba(255,255,255,.55); --accent: #d97757; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 13px/1.45 system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+  body { display: flex; flex-direction: column; }
+  header { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+  header .meta { flex: 1; min-width: 0; }
+  header .name { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  header .sub { color: var(--dim); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .stage { flex: 1; position: relative; overflow: hidden; display: flex; align-items: center; justify-content: center; background: #000; }
+  .stage.audio { background: var(--bg); }
+  video { position: absolute; max-width: 100%; max-height: 100%; transition: transform .2s ease; }
+  audio { width: min(640px, 92%); }
+  .bar { display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-top: 1px solid var(--line); flex-wrap: wrap; }
+  .bar .group { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  button, a.btn { font: inherit; color: var(--text); background: transparent; border: 0; padding: 6px 10px; cursor: pointer; text-decoration: none; border-radius: 8px; }
+  .group button { border-radius: 0; padding: 6px 9px; }
+  .group button + button { border-left: 1px solid var(--line); }
+  button:hover, a.btn:hover { background: rgba(255,255,255,.06); }
+  button.on { background: rgba(255,255,255,.12); font-weight: 600; }
+  .spacer { flex: 1; }
+  .label { color: var(--dim); font-size: 12px; }
+  .error { position: absolute; inset: auto 0 16px 0; text-align: center; color: var(--dim); }
+</style>
+</head>
+<body>
+<header>
+  <div class="meta"><div class="name" id="name"></div><div class="sub" id="sub"></div></div>
+  <a class="btn" id="download" download>下载</a>
+</header>
+<div class="stage" id="stage"></div>
+<div class="bar">
+  <span class="label" id="speedLabel">倍速</span>
+  <span class="group" id="speeds"></span>
+  <span class="spacer"></span>
+  <button id="rotate" title="R">旋转</button>
+  <button id="full" title="F">全屏</button>
+</div>
+<script src="player.js"></script>
+</body>
+</html>

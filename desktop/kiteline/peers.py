@@ -6,7 +6,9 @@
   · 手机、客户端对这些会话的操作整条 HTTP 请求转给对方执行（forward），会话 key / 来源 id 在出入口换算；
   · 只转各自「自己的」来源，两台互加不会绕圈；
   · 绑在其中一台上的手机经 /api/computers 拿到另一台的地址、证书和替它登记的令牌，哪台在线连哪台；
-  · 电脑之间只走用户自己的网络，不经 Kiteline 的中继。
+  · 电脑之间先走用户自己的网络（局域网、公网 IP、自己的组网，免费）；都连不上时，本机开通了 Kiteline Pro 就经 Kiteline 中继
+    （12-02 起，多 agent 协作第三期；peerrelay.py：接上对方在中继上的小程序通道，端到端加密，中继验 Pro）。
+    不填地址、只填验证码也能经中继添加（凭验证码在服务器上查到对方，同手机经中继配对）。
 防撞验证码：电脑来互联一律要本机点「允许」；从公网地址来的手机配对也要点；同一个验证码输错 5 次作废（devices.Pairing）。
 """
 
@@ -23,7 +25,7 @@ import time
 import urllib.parse
 import uuid
 
-from . import config, log, tls
+from . import config, log, peerrelay, tls
 
 PREFIX = "kl:"
 OWNED_BY_PEER = {"skills", "todos", "groups"}   # 那台电脑自己管它的 watcher：这些不转过去
@@ -47,6 +49,14 @@ def is_private(ip):
     if addr.is_private or addr.is_loopback or addr.is_link_local:
         return True
     return addr.version == 4 and addr in ipaddress.ip_network("100.64.0.0/10")
+
+
+def _unb64(text):
+    try:
+        text = (text or "").replace("-", "+").replace("_", "/")
+        return base64.b64decode(text + "=" * (-len(text) % 4))
+    except (ValueError, TypeError):
+        return b""
 
 
 def self_id():
@@ -273,6 +283,8 @@ class Peers:
         self._cache = {}                 # (来源 id, hello / snapshots / link) → 那一行
         self.on_change = None
         self.id = self_id()
+        self.via = {}                    # 对方电脑 id → "direct" / "relay"（上次连上走的哪条路，只在内存里）
+        self.tunnels = peerrelay.Tunnels(self._mp_keys, lambda: app.pro.pass_() if getattr(app, "pro", None) else None)
 
     # MARK: 列表
 
@@ -352,6 +364,10 @@ class Peers:
             beat += 1
             time.sleep(15)
 
+    def refresh_all(self):
+        for peer in self.all:
+            self.refresh(peer["id"])
+
     def _changed(self):
         if self.on_change:
             try:
@@ -365,7 +381,7 @@ class Peers:
         if not peer:
             return False
         try:
-            status, _, body = self.call(peer, "GET", "/api/peer/hello", timeout=8)
+            status, _, body = self.call(peer, "GET", "/api/peer/hello", timeout=8, probe=True)
         except Exception as exc:  # noqa: BLE001
             self.problems[peer_id] = describe(exc)
             self._changed()
@@ -390,6 +406,11 @@ class Peers:
                 changed.append(True)
             p["sources"] = sources
             p["name"] = info.get("name") or p.get("name")
+            # 经中继要用的：对方小程序通道的长期公钥、对方用的中继（对方关了远程访问时是空的）
+            if isinstance(info.get("mk"), str) and len(_unb64(info["mk"])) == 32:
+                p["mk"] = info["mk"]
+            if isinstance(info.get("relay"), str):
+                p["relay"] = info["relay"]
             for address in info.get("addresses") or []:
                 if address.startswith("https://") and address not in p["addresses"]:
                     p["addresses"].append(address)
@@ -428,6 +449,29 @@ class Peers:
             return []
         return [a["base"] for a in self.app.pairing_addresses() if a["base"].startswith("https://") and "127.0.0.1" not in a["base"]]
 
+    def _mp_keys(self):
+        gate = getattr(self.app, "mpgate", None)
+        return gate.keys if gate else None
+
+    def self_mk(self):
+        keys = self._mp_keys()
+        return base64.urlsafe_b64encode(keys.public).decode("ascii").rstrip("=") if keys else ""
+
+    def self_relay(self):
+        """别的电脑经中继连本机用的中继：本机开着远程访问、小程序通道连着中继时才给"""
+        from . import mpgate
+        gate = getattr(self.app, "mpgate", None)
+        if not gate or not getattr(gate, "relay", None) or not self.app.cfg.mobile.get("remoteEnabled", True) or not mpgate.remote_allowed():
+            return ""
+        return self.app.cfg.relay()
+
+    def bind_mk(self, token, mk):
+        """对方电脑的小程序通道公钥和它的设备令牌绑在一起：它经中继来时只认这把公钥（mpgate.Session._route）"""
+        keys = self._mp_keys()
+        raw = _unb64(mk) if isinstance(mk, str) else b""
+        if keys and token and len(raw) == 32 and keys.bound_key(token) != raw.hex():
+            keys.bind(token, raw)
+
     @staticmethod
     def self_ca():
         der = tls.ca_der()
@@ -447,73 +491,156 @@ class Peers:
             context.verify_mode = ssl.CERT_NONE
         return context
 
-    def open(self, peer, method, path, query=None, body=None, headers=None, timeout=20, base=None):
-        parts = urllib.parse.urlsplit(base or peer["addresses"][0])
-        conn = http.client.HTTPSConnection(parts.hostname, parts.port or 8766, timeout=timeout, context=self._context(peer))
-        target = path + ("?" + urllib.parse.urlencode(query) if query else "")
+    def _headers(self, peer, body, headers):
         all_headers = {"X-CCP-Token": peer.get("token") or "", "X-Kiteline-Client": "kiteline-desktop/%s" % self.app.version}
+        mk = self.self_mk()
+        if mk:
+            all_headers["X-Kiteline-MK"] = mk   # 对方据此把本机的令牌和这把公钥绑上，之后本机才能经中继连它
         if body is not None:
             all_headers["Content-Type"] = "application/json"
         all_headers.update(headers or {})
-        conn.request(method, target, body=body, headers=all_headers)
+        return all_headers
+
+    def open(self, peer, method, path, query=None, body=None, headers=None, timeout=20, base=None):
+        """发出请求，返回 (连接, 路径)。不指定 base 时：上次走中继连上的照旧走中继，否则连第一个地址"""
+        target = path + ("?" + urllib.parse.urlencode(query) if query else "")
+        if base is None and peer.get("id") and self.via.get(peer["id"]) == "relay":
+            return self._open_relay(peer, method, target, body, headers, timeout), target
+        parts = urllib.parse.urlsplit(base or peer["addresses"][0])
+        conn = http.client.HTTPSConnection(parts.hostname, parts.port or 8766, timeout=timeout, context=self._context(peer))
+        conn.request(method, target, body=body, headers=self._headers(peer, body, headers))
         return conn, target
 
-    def call(self, peer, method, path, query=None, body=None, headers=None, timeout=20):
-        """一问一答：按地址顺序试，连上的排到最前。返回 (状态码, 响应头, 内容)；都连不上抛最后一个错"""
-        last = None
+    def _open_relay(self, peer, method, target, body, headers, timeout, tunnel=None):
+        tunnel = tunnel or self.tunnels.get(peer, timeout=min(timeout, 20))
+        conn = peerrelay.TunnelConn(tunnel, timeout)
+        conn.request(method, target, body=body, headers=self._headers(peer, body, headers))
+        return conn
+
+    @staticmethod
+    def _exchange(conn):
+        try:
+            response = conn.getresponse()
+            data = response.read()
+            return response.status, {k.lower(): v for k, v in response.getheaders()}, data
+        finally:
+            conn.close()
+
+    def call(self, peer, method, path, query=None, body=None, headers=None, timeout=20, probe=False):
+        """一问一答：按地址顺序试，连上的排到最前；都连不上、本机有 Pro 时经中继。返回 (状态码, 响应头, 内容)；都连不上抛错。
+        上次走中继的先走中继（省得每次都等直连超时）；probe（定时探路）时总是先试直连，通了就换回直连"""
+        peer_id = peer.get("id")
+        target = path + ("?" + urllib.parse.urlencode(query) if query else "")
+        relay_first = bool(peer_id) and not probe and self.via.get(peer_id) == "relay"
+        last = relay_problem = None
+        if relay_first:
+            try:
+                return self._exchange(self._open_relay(peer, method, target, body, headers, timeout))
+            except Exception as exc:  # noqa: BLE001
+                relay_problem = exc
         for index, base in enumerate(list(peer.get("addresses") or [])):
             try:
-                conn, _ = self.open(peer, method, path, query, body, headers, timeout if index == 0 else min(timeout, 8), base)
-                try:
-                    response = conn.getresponse()
-                    data = response.read()
-                    result = (response.status, {k.lower(): v for k, v in response.getheaders()}, data)
-                finally:
-                    conn.close()
+                wait = min(timeout, 6) if relay_first else (timeout if index == 0 else min(timeout, 8))
+                conn, _ = self.open(peer, method, path, query, body, headers, wait, base)
+                result = self._exchange(conn)
             except Exception as exc:  # noqa: BLE001
                 last = exc
                 continue
             if index > 0:
                 self._mutate(peer["id"], lambda p, b=base: p.update(addresses=[b] + [a for a in p["addresses"] if a != b]))
+            self._set_via(peer_id, "direct")
             return result
-        raise last or OSError("没有可用的地址")
+        if peer_id and not relay_first:
+            try:
+                result = self._exchange(self._open_relay(peer, method, target, body, headers, timeout))
+                self._set_via(peer_id, "relay")
+                return result
+            except Exception as exc:  # noqa: BLE001
+                relay_problem = exc
+        if last is not None and relay_problem is not None:
+            raise OSError("%s；%s" % (describe(last), describe(relay_problem)))
+        raise last or relay_problem or OSError("没有可用的地址")
+
+    def _set_via(self, peer_id, via):
+        if not peer_id or self.via.get(peer_id) == via:
+            return
+        old = self.via.get(peer_id)
+        self.via[peer_id] = via
+        peer = self.get(peer_id) or {}
+        if via == "relay":
+            log.write("连不上 Kiteline 电脑「%s」的地址，改经 Kiteline 中继连接" % peer.get("name"))
+        elif old == "relay":
+            log.write("Kiteline 电脑「%s」的地址又能连上了，换回直连" % peer.get("name"))
+            self.tunnels.drop(peer_id)   # 经中继的实时流断开、重连时走直连
+        self._changed()
 
     # MARK: 添加（本机是发起的那台）
 
     def add(self, address, code, fingerprint=None):
-        """输地址 + 对方「手机访问」页上的 6 位验证码添加；返回 (对方电脑, None) 或 (None, 原因)。要等对方点允许，最多约 90 秒"""
-        base = normalize(address)
-        if not base:
-            return None, "地址格式不对，请填 IP 或域名，例如 192.168.1.20"
+        """输地址 + 对方「手机访问」页上的 6 位验证码添加；返回 (对方电脑, None) 或 (None, 原因)。要等对方点允许，最多约 90 秒。
+        地址留空：凭验证码在 Kiteline 服务器上查到对方，经中继添加（要本机有 Kiteline Pro、对方开着远程访问）"""
         digits = "".join(ch for ch in str(code or "") if ch.isdigit())
+        found = tunnel = None
+        if not (address or "").strip():
+            if len(digits) != 6:
+                return None, "请输入对方电脑上显示的 6 位验证码"
+            if self._mp_keys() is None:
+                return None, "本机的小程序入口没有开启，无法经中继添加；请填对方电脑的地址"
+            if not (getattr(self.app, "pro", None) and self.app.pro.pass_()):
+                return None, "不填地址时经 Kiteline 中继添加，需要这台电脑开通 Kiteline Pro（见「设置 → 远程访问」）；同一网络中请填对方电脑的地址"
+            from .p2p import PAIR_GATEWAY
+            try:
+                found = peerrelay.find_by_code(PAIR_GATEWAY, digits)
+            except OSError as exc:
+                return None, str(exc)
+            if not found.get("mk") or len(_unb64(found.get("mk"))) != 32 or not found.get("relay"):
+                return None, "对方电脑的 Kiteline 版本过旧，不支持经中继添加；请先更新那台电脑，或填对方电脑的地址"
+            try:
+                tunnel = peerrelay.Tunnel(found["relay"], _unb64(found["mk"]), self._mp_keys(), self.app.pro.pass_()).connect(20)
+            except OSError as exc:
+                return None, "经中继连不上对方电脑：%s" % exc
+            base = "relay"
+            fingerprint = found.get("fp") or fingerprint
+        else:
+            base = normalize(address)
+            if not base:
+                return None, "地址格式不对，请填 IP 或域名，例如 192.168.1.20"
+        try:
+            return self._add(base, digits, fingerprint, found, tunnel)
+        finally:
+            if tunnel:
+                tunnel.close("添加完成")
+
+    def _add(self, base, digits, fingerprint, found, tunnel):
         if len(digits) != 6:
             return None, "请输入对方电脑上显示的 6 位验证码"
         my_ca = self.self_ca()
         if not my_ca:
             return None, "本机证书尚未就绪，请确认「手机访问」已开启"
         devices = self.app.devices
-        device, token_for_peer = devices.register("Kiteline", urllib.parse.urlsplit(base).hostname or "", "电脑互联", "Kiteline 电脑")
+        device, token_for_peer = devices.register("Kiteline", "" if tunnel else urllib.parse.urlsplit(base).hostname or "", "电脑互联", "Kiteline 电脑")
         devices.set_peer(device["id"], "computer", None, None)
         payload = {"code": digits, "name": self.self_name(),
                    "computer": {"id": self.id, "name": self.self_name(), "addresses": self.self_addresses(), "ca": my_ca,
-                                "token": token_for_peer, "port": self.app.cfg.https_port()}}
+                                "token": token_for_peer, "port": self.app.cfg.https_port(),
+                                "mk": self.self_mk(), "relay": self.self_relay()}}
         probe = {"id": "", "addresses": [base], "token": ""}
-        log.write("添加 Kiteline 电脑：向 %s 请求互联，等待对方电脑上确认" % base)
+        log.write("添加 Kiteline 电脑：向 %s 请求互联，等待对方电脑上确认" % ("经中继" if tunnel else base))
 
         def fail(why):
             devices.revoke(device["id"])
             log.write("添加 Kiteline 电脑失败（%s）：%s" % (base, why))
             return None, why
         try:
-            conn, _ = self.open(probe, "POST", "/pair", body=json.dumps(payload).encode("utf-8"), timeout=90, base=base)
-            try:
-                response = conn.getresponse()
-                status, raw = response.status, response.read()
-            finally:
-                conn.close()
+            pair_body = json.dumps(payload).encode("utf-8")
+            if tunnel:
+                conn = self._open_relay(probe, "POST", "/pair", pair_body, None, 90, tunnel=tunnel)
+            else:
+                conn, _ = self.open(probe, "POST", "/pair", body=pair_body, timeout=90, base=base)
+            status, _, raw = self._exchange(conn)
         except Exception as exc:  # noqa: BLE001
             why = describe(exc)
-            if isinstance(exc, (socket.timeout, ConnectionRefusedError)):
+            if isinstance(exc, (socket.timeout, ConnectionRefusedError)) and not tunnel:
                 why += FIREWALL_HINT
             return fail(why)
         try:
@@ -536,22 +663,38 @@ class Peers:
         if not der:
             return fail("对方电脑没有给出证书")
         if fingerprint and hashlib.sha256(der).hexdigest() != fingerprint.lower():
-            return fail("对方电脑的证书指纹与局域网中宣告的不一致，已中止")
+            return fail("对方电脑的证书指纹与%s的不一致，已中止" % ("服务器上登记" if tunnel else "局域网中宣告"))
         name = (info.get("name") or "Kiteline 电脑")[:60]
-        addresses = [base] + [a for a in info.get("addresses") or [] if a.startswith("https://") and a != base]
+        others = [a for a in info.get("addresses") or [] if a.startswith("https://") and a != base]
+        addresses = others if tunnel else [base] + others
         peer = {"id": peer_id, "name": name, "addresses": addresses, "token": reply["token"], "ca": ca, "deviceId": device["id"],
                 "addedAt": time.time() * 1000, "sources": [], "enrolled": {}}
-        # 对方报的根证书要真能验过这条连接（中间有人冒充的话验不过）
-        try:
-            status, _, _ = self.call(dict(peer, addresses=[base]), "GET", "/api/peer/hello", timeout=10)
-        except Exception as exc:  # noqa: BLE001
-            return fail("对方电脑的证书与连接不符，已中止（%s）" % describe(exc))
+        mk = info.get("mk") or (found or {}).get("mk") or ""
+        if len(_unb64(mk)) == 32:
+            peer["mk"] = mk
+        peer["relay"] = info.get("relay") if isinstance(info.get("relay"), str) else (found or {}).get("relay") or ""
+        if tunnel:
+            # 经中继添加的：对方身份由握手核对过（公钥 = 服务器上登记的、对方解得开），证书指纹也核对过；接着就走中继
+            if peer.get("mk") != found.get("mk") and _unb64(peer.get("mk")) != _unb64(found.get("mk")):
+                return fail("对方电脑的身份与服务器上登记的不一致，已中止")
+            try:
+                status, _, _ = self._exchange(self._open_relay(dict(peer), "GET", "/api/peer/hello", None, None, 15, tunnel=tunnel))
+            except Exception as exc:  # noqa: BLE001
+                return fail("经中继连不上对方电脑（%s）" % describe(exc))
+        else:
+            # 对方报的根证书要真能验过这条连接（中间有人冒充的话验不过）
+            try:
+                status, _, _ = self.call(dict(peer, id="", addresses=[base]), "GET", "/api/peer/hello", timeout=10)
+            except Exception as exc:  # noqa: BLE001
+                return fail("对方电脑的证书与连接不符，已中止（%s）" % describe(exc))
         if status != 200:
             return fail("对方电脑返回 %d" % status)
+        if tunnel:
+            self.via[peer_id] = "relay"
         devices.rename(device["id"], name)
         devices.set_peer(device["id"], "computer", peer_id, None)
         self._store(peer, keep_device=device["id"])
-        log.write("已添加 Kiteline 电脑「%s」（%s）" % (name, base))
+        log.write("已添加 Kiteline 电脑「%s」（%s）" % (name, "经中继" if tunnel else base))
         threading.Thread(target=self.refresh, args=(peer_id,), daemon=True).start()
         return peer, None
 
@@ -579,6 +722,8 @@ class Peers:
             self._peers = [p for p in self._peers if p["id"] != peer_id]
             self._save()
             theirs = [s for s, _, pid in self._subscribers.values() if pid == peer_id]
+        self.tunnels.drop(peer_id)
+        self.via.pop(peer_id, None)
         for stream in theirs:
             stream.close()
         if peer.get("deviceId"):
@@ -625,6 +770,7 @@ class Peers:
                 self.app.server.revoke_device(device["id"])
         device, token = devices.register(request.headers.get("user-agent", "Kiteline"), request.remote, "电脑互联", name)
         devices.set_peer(device["id"], "computer", peer_id, None)
+        self.bind_mk(token, info.get("mk"))   # 对方以后经中继来时只认它这把公钥（经中继配对的，mpgate 也会绑）
         their_token, ca = info.get("token"), info.get("ca")
         if their_token and ca:
             addresses = [a for a in info.get("addresses") or [] if str(a).startswith("https://")]
@@ -636,10 +782,15 @@ class Peers:
                     addresses.append(seen)
             peer = {"id": peer_id, "name": name, "addresses": addresses, "token": their_token, "ca": ca, "deviceId": device["id"],
                     "addedAt": time.time() * 1000, "sources": [], "enrolled": {}}
+            if len(_unb64(info.get("mk"))) == 32:
+                peer["mk"] = info["mk"]
+            if isinstance(info.get("relay"), str):
+                peer["relay"] = info["relay"]
             threading.Thread(target=lambda: (self._store(peer, keep_device=device["id"]), self.refresh(peer_id)), daemon=True).start()
         log.write("Kiteline 电脑「%s」（%s）已添加这台电脑" % (name, request.remote))
         return Response.json({"ok": True, "token": token, "deviceId": device["id"],
-                              "computer": {"id": self.id, "name": self.self_name(), "addresses": self.self_addresses(), "ca": self.self_ca()}})
+                              "computer": {"id": self.id, "name": self.self_name(), "addresses": self.self_addresses(), "ca": self.self_ca(),
+                                           "mk": self.self_mk(), "relay": self.self_relay()}})
 
     def local_sources(self):
         items = []
@@ -660,8 +811,11 @@ class Peers:
         peer_id = device["peer"]
         method, path, body = request.method, request.path, request.json or {}
         if (method, path) == ("GET", "/api/peer/hello"):
+            # 对方报来它的小程序通道公钥：和它的令牌绑上（老版本互联的电脑在这里补上，之后才能经中继来）
+            self.bind_mk(request.headers.get("x-ccp-token") or request.query.get("t"), request.headers.get("x-kiteline-mk"))
             return Response.json({"id": self.id, "name": self.self_name(), "version": self.app.version,
-                                  "addresses": self.self_addresses(), "sources": self.local_sources()})
+                                  "addresses": self.self_addresses(), "sources": self.local_sources(),
+                                  "mk": self.self_mk(), "relay": self.self_relay()})
         if (method, path) == ("GET", "/api/peer/watch"):
             src = request.query.get("src", "")
             if not any(s["id"] == src for s in self.local_sources()):

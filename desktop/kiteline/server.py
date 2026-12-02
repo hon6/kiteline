@@ -1455,46 +1455,238 @@ def r_file(s, request, *_):
                                "edit": request.query.get("edit") == "1"})
 
 
-def r_download(s, request, *_):
-    """电脑上的文件原样取回手机（Claude 回复里提到的路径、手机发过去的附件）：手机上预览、转发到别的 App。
-    路径可以在项目目录以外；相对路径按会话目录算（已结束的会话由手机带上 cwd）（同 Mac 版 MobileServer.download）"""
-    path = request.query.get("path", "")
-    if not path or len(path) >= 4096:
-        return Response.error("缺少参数", 400)
+CHUNK_MAX = 8 * 1024 * 1024
+
+
+class FileError(Exception):
+    def __init__(self, message, status=404):
+        super().__init__(message)
+        self.status = status
+
+
+def _file_target(s, request):
     key = request.query.get("key", "")
     target = s.app.store.resolve_any(key)
     if not target:
-        return Response.error("会话不存在，或其所在机器离线", 404)
+        raise FileError("会话不存在，或其所在机器离线", 404)
     _, source = target
     record = s.app.store.record(key)
     cwd = (record.snap.get("cwd") if record else None) or request.query.get("cwd", "")
-    log.write("手机取文件：%s" % path[:120])
-    payload = {"cmd": "get_file", "path": path, "cwd": cwd, "reveal": request.query.get("reveal") == "1"}
+    return source, cwd
+
+
+def _file_request(s, source, payload, path, timeout=120):
+    """发给会话所在机器的 watcher；那边没有这个文件、路径又是绝对路径时，再到本机找一次：远端的 agent 常把文件拷到用户这台电脑上
+    （经挂载目录、scp），回复里写的却是本机路径，远端自然找不到。相对路径只按会话目录算，不兜底（同 Mac 版 MobileServer.fileRequest）"""
     try:
-        response = source.request(payload, timeout=120)
+        return source.request(payload, timeout=timeout)
     except Exception as exc:  # noqa: BLE001
-        # 会话在别的机器上、那边没有这个文件时，再到本机找一次：远端的 agent 常把文件拷到用户这台电脑上
-        # （经挂载目录、scp），回复里写的却是本机路径，远端自然找不到。相对路径只按会话目录算，不兜底（同 Mac 版）
         local = None
         absolute = path.startswith(("/", "~/", "~\\")) or re.match(r"^[A-Za-z]:[\\/]", path)
         if getattr(source, "kind", "") != "local" and absolute and str(exc).startswith("文件不存在"):
             with s.app.store.lock:
                 local = next((x for x in s.app.store.sources.values() if getattr(x, "kind", "") == "local" and x.live), None)
         if not local:
-            return Response.error(str(exc), 404)
-        log.write("会话所在机器没有这个文件，改在本机找")
+            raise FileError(str(exc), 404)
+        if "offset" not in payload:
+            log.write("会话所在机器没有这个文件，改在本机找")
         try:
-            response = local.request(payload, timeout=120)
+            return local.request(payload, timeout=timeout)
         except Exception:  # noqa: BLE001
-            return Response.error(str(exc), 404)
+            raise FileError(str(exc), 404)
+
+
+def r_download(s, request, *_):
+    """电脑上的文件原样取回手机（Claude 回复里提到的路径、手机发过去的附件）：手机上预览、转发到别的 App。
+    路径可以在项目目录以外；相对路径按会话目录算（已结束的会话由手机带上 cwd）（同 Mac 版 MobileServer.download）。
+    带 offset（+ length）是分段取：对话里的音视频边下边播，一段最多 8 MB，不受整份 50 MB 的限制"""
+    path = request.query.get("path", "")
+    if not path or len(path) >= 4096:
+        return Response.error("缺少参数", 400)
+    try:
+        source, cwd = _file_target(s, request)
+        offset = request.query.get("offset")
+        offset = max(0, int(offset)) if offset not in (None, "") else None
+        length = max(0, min(int(request.query.get("length") or CHUNK_MAX), CHUNK_MAX))
+        if offset is None:
+            log.write("手机取文件：%s" % path[:120])
+        payload = {"cmd": "get_file", "path": path, "cwd": cwd, "reveal": request.query.get("reveal") == "1"}
+        if offset is not None:
+            payload.update({"offset": offset, "length": length})
+        response = _file_request(s, source, payload, path)
+    except FileError as exc:
+        return Response.error(str(exc), exc.status)
+    except ValueError:
+        return Response.error("参数无效", 400)
     if response.get("secret"):
         return Response.json({"ok": False, "secret": True, "error": "此文件可能包含密钥或密码，默认不传到手机"}, 403)
     try:
         data = base64.b64decode(response.get("data") or "", validate=True)
     except (ValueError, TypeError):
         return Response.error("文件数据损坏", 502)
-    return Response(200, {"Content-Type": response.get("mime") or "application/octet-stream", "X-Content-Type-Options": "nosniff",
-                          "Cache-Control": "no-store", "Content-Security-Policy": "sandbox; default-src 'none'"}, data)
+    total = response.get("size") or len(data)
+    if offset is not None and "offset" not in response:   # 旧版 watcher 不认 offset，回的是整份
+        data = data[offset:offset + length]
+    headers = {"Content-Type": response.get("mime") or "application/octet-stream", "X-Content-Type-Options": "nosniff",
+               "Cache-Control": "no-store", "Content-Security-Policy": "sandbox; default-src 'none'", "X-File-Size": str(total)}
+    if request.query.get("attach") == "1":
+        # 播放窗口的「下载」：浏览器存成文件（原名）
+        from urllib.parse import quote
+        headers["Content-Disposition"] = "attachment; filename*=UTF-8''%s" % quote(response.get("name") or os.path.basename(path))
+    return Response(200, headers, data)
+
+
+def r_stream(s, request, *_):
+    """浏览器里的播放器（<video> / <audio>：客户端的播放窗口、网页版）用：认 Range 头、回 206；令牌走 ?t=（同 Mac 版 stream）"""
+    path = request.query.get("path", "")
+    if not path or len(path) >= 4096:
+        return Response.error("缺少参数", 400)
+    lower, upper = 0, None
+    m = re.match(r"bytes=(\d*)-(\d*)", request.headers.get("range", "") or "")
+    if m:
+        lower = int(m.group(1) or 0)
+        upper = int(m.group(2)) if m.group(2) else None
+    length = min(CHUNK_MAX, (upper - lower + 1) if upper is not None else CHUNK_MAX)
+    try:
+        source, cwd = _file_target(s, request)
+        response = _file_request(s, source, {"cmd": "get_file", "path": path, "cwd": cwd, "offset": lower, "length": max(0, length)}, path)
+    except FileError as exc:
+        return Response.error(str(exc), exc.status)
+    if response.get("secret"):
+        return Response.error("此文件可能包含密钥或密码，默认不传到手机", 403)
+    try:
+        data = base64.b64decode(response.get("data") or "", validate=True)
+    except (ValueError, TypeError):
+        return Response.error("文件数据损坏", 502)
+    total = response.get("size") or len(data)
+    if "offset" not in response:
+        data = data[lower:lower + length]
+    if lower >= max(total, 1):
+        return Response(416, {"Content-Range": "bytes */%d" % total}, b"")
+    return Response(206, {"Content-Type": response.get("mime") or "application/octet-stream",
+                          "Content-Range": "bytes %d-%d/%d" % (lower, lower + max(len(data), 1) - 1, total),
+                          "Accept-Ranges": "bytes", "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"}, data)
+
+
+def r_folder(s, request, *_):
+    """文件卡片「打开所在文件夹」：path 是文件列它所在的文件夹（select 选中它），是文件夹列它（同 Mac 版 folder）。
+    会话所在机器没有、路径又是绝对路径时到本机找，回 local: true；之后带 local=1 直接问本机"""
+    path = request.query.get("path", "")
+    if not path or len(path) > 4096:
+        return Response.error("缺少参数", 400)
+    try:
+        source, cwd = _file_target(s, request)
+    except FileError as exc:
+        return Response.error(str(exc), exc.status)
+    payload = {"cmd": "folder", "path": path, "cwd": cwd, "hidden": request.query.get("hidden") == "1"}
+    local = None
+    if getattr(source, "kind", "") != "local":
+        with s.app.store.lock:
+            local = next((x for x in s.app.store.sources.values() if getattr(x, "kind", "") == "local" and x.live), None)
+    try:
+        if request.query.get("local") == "1" and local:
+            return Response.json(dict(local.request(payload, timeout=30), ok=True, local=True))
+        try:
+            return Response.json(dict(source.request(payload, timeout=30), ok=True))
+        except Exception as exc:  # noqa: BLE001
+            absolute = path.startswith(("/", "~/", "~\\")) or re.match(r"^[A-Za-z]:[\\/]", path)
+            if not (local and absolute and str(exc).startswith("文件不存在")):
+                raise
+            try:
+                return Response.json(dict(local.request(payload, timeout=30), ok=True, local=True))
+            except Exception:  # noqa: BLE001
+                raise exc
+    except Exception as exc:  # noqa: BLE001
+        msg = str(exc)
+        if "未知" in msg or "unknown" in msg.lower():
+            msg = "该电脑上的 Kiteline 组件版本较旧，请更新后重试"
+        return Response.error(msg, 404)
+
+
+def r_fileinfo(s, request, *_):
+    """对话里文件卡片：一条消息提到的几个文件各自的实际路径、大小、类型（?paths= 是 JSON 数组）（同 Mac 版 fileInfo）"""
+    try:
+        paths = json.loads(request.query.get("paths") or "[]")
+        assert isinstance(paths, list) and paths
+    except (ValueError, AssertionError):
+        return Response.error("缺少参数", 400)
+    paths = [str(p) for p in paths[:24]]
+    try:
+        source, cwd = _file_target(s, request)
+        files = source.request({"cmd": "files_info", "paths": paths, "cwd": cwd}, timeout=40).get("files") or []
+    except FileError as exc:
+        return Response.error(str(exc), exc.status)
+    except Exception as exc:  # noqa: BLE001
+        return Response.error(str(exc), 502)
+    missing = [i for i, item in enumerate(files)
+               if str(item.get("error") or "").startswith("文件不存在") and re.match(r"^(/|~[/\\]|[A-Za-z]:[\\/])", str(item.get("ref") or ""))]
+    if missing and getattr(source, "kind", "") != "local":
+        with s.app.store.lock:
+            local = next((x for x in s.app.store.sources.values() if getattr(x, "kind", "") == "local" and x.live), None)
+        if local:
+            try:
+                found = local.request({"cmd": "files_info", "paths": [files[i]["ref"] for i in missing], "cwd": cwd}, timeout=40).get("files") or []
+                for i, item in zip(missing, found):
+                    if not item.get("error"):
+                        files[i] = dict(item, local=True)
+            except Exception:  # noqa: BLE001
+                pass
+    return Response.json({"ok": True, "files": files})
+
+
+def fit_thumbnail(data, side):
+    """保持比例缩到长边不超过 side 的 JPEG；认不出返回 None"""
+    try:
+        import io
+        from PIL import Image, ImageOps
+        with Image.open(io.BytesIO(data)) as image:
+            if image.width * image.height > 60_000_000:
+                return None
+            image.draft("RGB", (side, side))
+            image = ImageOps.exif_transpose(image)
+            if image.mode in ("RGBA", "LA", "P"):
+                # 透明的（PNG 截图、图标）铺白底：直接转 JPEG 透明处会变黑
+                image = image.convert("RGBA")
+                flat = Image.new("RGB", image.size, (255, 255, 255))
+                flat.paste(image, mask=image.getchannel("A"))
+                image = flat
+            image = image.convert("RGB")
+            image.thumbnail((side, side), Image.LANCZOS)
+            out = io.BytesIO()
+            image.save(out, "JPEG", quality=75, optimize=True)
+            return out.getvalue()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def r_filethumb(s, request, *_):
+    """文件卡片的预览图（视频封面、PDF 第一页、图片缩小版）和视频时长、画面大小（同 Mac 版 fileThumb）"""
+    path = request.query.get("path", "")
+    if not path or len(path) >= 4096:
+        return Response.error("缺少参数", 400)
+    try:
+        side = max(64, min(int(request.query.get("size") or 480), 1280))
+    except ValueError:
+        side = 480
+    try:
+        source, cwd = _file_target(s, request)
+        response = _file_request(s, source, {"cmd": "file_thumb", "path": path, "cwd": cwd, "size": side}, path, timeout=60)
+    except FileError as exc:
+        return Response.error(str(exc), exc.status)
+    out = {"ok": True}
+    for k in ("duration", "w", "h", "size", "name"):
+        if response.get(k) is not None:
+            out[k] = response[k]
+    data = None
+    try:
+        data = base64.b64decode(response.get("data") or "", validate=True) or None
+    except (ValueError, TypeError):
+        pass
+    if data and len(data) > 300_000:
+        data = fit_thumbnail(data, side) or data
+    if data:
+        out["thumb"] = base64.b64encode(data).decode("ascii")
+    return Response.json(out)
 
 
 def r_files_find(s, request, *_):
@@ -1551,6 +1743,21 @@ def r_search(s, request, *_):
         response.pop("id", None)
         return Response.json(response)
     return Response.json(aggregate.search(s.app.store, q))
+
+
+def r_finds(s, request, *_):
+    """对话页「查找聊天记录」的页签：这段对话里的图片、文件、视频、音频、链接、网页、回复（watcher 分好类，同 Mac 版）"""
+    target = s.app.store.resolve_any(request.query.get("key") or "")
+    if not target:
+        return Response.error("会话不存在，或其所在机器离线", 404)
+    session_id, source = target
+    try:
+        response = source.request({"cmd": "finds", "sessionId": session_id}, timeout=60)
+    except Exception as exc:  # noqa: BLE001
+        return Response.error("该电脑上的 Kiteline 组件版本较旧，请更新后重试" if "未知请求" in str(exc) else str(exc), 502)
+    response.pop("event", None)
+    response.pop("id", None)
+    return Response.json(response)
 
 
 def r_projects(s, request, *_):
@@ -1925,6 +2132,23 @@ def r_p2p_join(s, request, kind, who, device_id):
     return Response.json({"ok": False, "error": "电脑的远程访问尚未就绪" if enabled else "电脑未开启远程访问（Kiteline 设置 → 远程访问）"})
 
 
+def r_pro(s, request, kind, who, device_id):
+    """这台电脑的 Kiteline Pro（pro.py）：已订阅的 iPhone / 小程序拿设备码替它开通；客户端「远程访问」页看状态。
+    互联的电脑拿不到（设备码能换通行证）"""
+    if kind == "device" and who.get("kind") == "computer":
+        return Response.error("只有手机和本机能用", 403)
+    return Response.json(dict(s.app.pro.status(), ok=True))
+
+
+def r_pro_refresh(s, request, kind, who, device_id):
+    if kind == "device" and who.get("kind") == "computer":
+        return Response.error("只有手机和本机能用", 403)
+    status = s.app.pro.refresh(force=True)
+    if status["pro"]:
+        threading.Thread(target=s.app.peers.refresh_all, daemon=True).start()   # 刚开通：连不上的电脑马上试中继
+    return Response.json(dict(status, ok=True))
+
+
 def r_clientlog(s, request, *_):
     message = str((request.json or {}).get("msg") or "").replace("\n", " ")[:300]
     if message:
@@ -2236,9 +2460,9 @@ ROUTES = {
     ("POST", "/api/answer"): r_answer, ("POST", "/api/voice"): r_voice, ("GET", "/api/voices"): r_voices,
     ("GET", "/api/voice-audio"): r_voice_audio, ("GET", "/api/git"): r_git, ("GET", "/api/git/diff"): r_git_diff,
     ("GET", "/api/repo"): r_repo_get, ("POST", "/api/repo"): r_repo_post, ("POST", "/api/fs"): r_fs, ("POST", "/api/term"): r_term, ("POST", "/api/restart"): r_restart, ("POST", "/api/browser"): r_browser,
-    ("GET", "/api/files"): r_files, ("GET", "/api/file"): r_file, ("GET", "/api/files/find"): r_files_find, ("GET", "/api/download"): r_download,
+    ("GET", "/api/files"): r_files, ("GET", "/api/file"): r_file, ("GET", "/api/files/find"): r_files_find, ("GET", "/api/download"): r_download, ("GET", "/api/stream"): r_stream, ("GET", "/api/fileinfo"): r_fileinfo, ("GET", "/api/folder"): r_folder, ("GET", "/api/filethumb"): r_filethumb,
     ("GET", "/api/tests"): r_tests, ("GET", "/api/session-meta"): r_session_meta, ("GET", "/api/sessions"): r_sessions,
-    ("GET", "/api/search"): r_search, ("GET", "/api/projects"): r_projects, ("GET", "/api/dirs"): r_dirs, ("POST", "/api/dirs"): r_dirs, ("GET", "/api/repo-info"): r_repo_info,
+    ("GET", "/api/search"): r_search, ("GET", "/api/finds"): r_finds, ("GET", "/api/projects"): r_projects, ("GET", "/api/dirs"): r_dirs, ("POST", "/api/dirs"): r_dirs, ("GET", "/api/repo-info"): r_repo_info,
     ("GET", "/api/digest"): r_digest, ("POST", "/api/digest/push"): r_digest_push, ("POST", "/api/morning/push"): r_morning_push,
     ("GET", "/api/usage"): r_usage, ("GET", "/api/brag"): r_brag, ("POST", "/api/brag/shared"): r_brag_shared, ("GET", "/api/limits"): r_limits, ("GET", "/api/budget"): r_budget, ("POST", "/api/budget"): r_budget_set,
     ("POST", "/api/budget/check"): r_budget_check, ("GET", "/api/ping"): r_ping, ("GET", "/api/info"): r_info,
@@ -2250,7 +2474,7 @@ ROUTES = {
     ("GET", "/api/avatar"): r_avatar, ("GET", "/api/watch"): r_watch, ("POST", "/api/watch"): r_watch_set,
     ("POST", "/api/agent-face"): r_agent_face, ("GET", "/api/agent-avatar"): r_agent_avatar,
     ("GET", "/api/agent-info"): r_agent_info, ("GET", "/api/machine"): r_machine, ("POST", "/api/feedback"): r_feedback,
-    ("POST", "/api/watch/status"): r_watch_status, ("POST", "/api/p2p/join"): r_p2p_join, ("POST", "/api/clientlog"): r_clientlog,
+    ("POST", "/api/watch/status"): r_watch_status, ("POST", "/api/p2p/join"): r_p2p_join, ("GET", "/api/pro"): r_pro, ("POST", "/api/pro/refresh"): r_pro_refresh, ("POST", "/api/clientlog"): r_clientlog,
     ("POST", "/api/presence"): r_presence, ("GET", "/api/push/key"): r_push_key, ("POST", "/api/push/subscribe"): r_push_subscribe, ("POST", "/api/live/register"): r_live_register,
     ("GET", "/api/share"): r_share_list, ("POST", "/api/share"): r_share_create, ("POST", "/api/share/stop"): r_share_stop, ("POST", "/api/share/ask"): r_share_ask,
     ("POST", "/api/push/unsubscribe"): r_push_unsubscribe, ("POST", "/api/push/test"): r_push_test,

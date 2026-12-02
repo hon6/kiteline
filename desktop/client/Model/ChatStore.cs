@@ -19,6 +19,12 @@ public sealed partial class ChatStore : ObservableObject
     [ObservableProperty] bool hasMore = true;
     [ObservableProperty] bool loading;
     [ObservableProperty] bool loaded;
+    /// 这一次读是「已经有内容了，再取一遍最新的」（切回这套分屏、断线重连）：不转圈，内容没变页面就不动
+    public bool Quiet;
+    /// 头一回读就没读到（启动时恢复出来的标签页，会话所在的电脑还没连上）：Retrying = 隔一会儿自己再读（页面照样画骨架），
+    /// Failed = 试了几次都不行，页面上写明并给「重试」；不能留一片空白（12-02，同 Mac）
+    [ObservableProperty] bool retrying;
+    [ObservableProperty] bool failed;
     /// 每次内容变了加一：对话页看它重排
     [ObservableProperty] int revision;
 
@@ -92,16 +98,20 @@ public sealed partial class ChatStore : ObservableObject
     {
         var users = new List<ChatItem>();
         var any = false;
+        var changed = false;
         var goalNoted = false;
         foreach (var item in incoming)
         {
             any = true;
+            if (!changed && !(items.TryGetValue(item.Id, out var had) && had.Equals(item))) changed = true;
             if (item.T == "result" && item.ToolId is string toolId) results[toolId] = item;
             if (item.T == "user" && seenUsers.Add($"{item.Id}|{item.Ts ?? 0}")) users.Add(item);
             if (item.T == "event" && item.Goal is not null) goalNoted = true;
             items[item.Id] = item;
         }
         if (!any) return;
+        // 重新读回来的还是原来那些（切回这套分屏、断线重连时的刷新）：什么都没变，别让页面白排一遍
+        if (!changed && users.Count == 0 && live is null && held.Count == 0 && !goalNoted) return;
         PlaceQueued(incoming);
         if (users.Count > 0 && pending.Count > 0) Settle(users);
         if (held.Count > 0) held = SettleHeld(held, incoming.ToList());
@@ -182,6 +192,8 @@ public sealed partial class ChatStore : ObservableObject
         results.Clear();
         HasMore = true;
         Loaded = false;
+        Retrying = false;
+        Failed = false;
         Revision++;
     }
 

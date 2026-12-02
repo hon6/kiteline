@@ -5,6 +5,7 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Kiteline.Model;
 using Kiteline.UI;
 using static Kiteline.Lang;
@@ -275,6 +276,72 @@ public sealed class GroupChatPage : Panel
     /// 右边滑出的成员面板（同 QQ 群）：成员一行一个，顶上「添加成员」；点面板外面收起
     readonly StackPanel members = new() { Spacing = 2 };
     readonly Border drawer, dim;
+    readonly DockPanel dock;
+    readonly ScrollViewer drawerScroll;
+    /// 新的成员面板（后台有 groupRoles 时放进成员栏，见 GroupRoster.cs）和顶上那排成员
+    readonly GroupRosterPanel roster;
+    readonly ContentControl strip = new();
+    /// 任务板（后台有 groupBoard 时）：成员条下面一条进度；面板和成员面板放同一栏，boardMode = 这一栏现在是任务板
+    readonly GroupBoardPanel board;
+    readonly ContentControl boardStrip = new();
+    readonly TextBlock drawerTitle = Ui.Text(L("群成员"), 14, FontWeight.SemiBold);
+    bool boardMode;
+    bool autoOpened;
+
+    bool Pinned => GroupState.RolesSupported && Bounds.Width >= 900;
+    bool Narrow => GroupState.RolesSupported && Bounds.Width > 0 && Bounds.Width < 560;
+    string Hidden => Narrow ? "translateY(-40px)" : "translateX(340px)";
+
+    /// 成员栏放哪、多宽（见上）
+    void Place()
+    {
+        if (!GroupState.RolesSupported) return;
+        drawer.Width = Narrow ? double.NaN : 332;
+        drawer.HorizontalAlignment = Narrow ? HorizontalAlignment.Stretch : HorizontalAlignment.Right;
+        drawer.VerticalAlignment = Narrow ? VerticalAlignment.Top : VerticalAlignment.Stretch;
+        drawer.MaxHeight = Narrow ? Math.Max(240, Bounds.Height * 0.8) : double.PositiveInfinity;
+        drawer.Margin = Narrow ? new Thickness(8) : new Thickness(0, 8, 8, 8);
+        dock.Margin = new Thickness(0, 0, drawerOpen && Pinned ? 340 : 0, 0);
+        strip.IsVisible = !(drawerOpen && Pinned && !boardMode);   // 名单常驻在右边时不再重复摆一排（同 Mac）
+        dim.IsHitTestVisible = !Pinned;
+        if (drawerOpen) dim.Opacity = Pinned ? 0 : 1;
+        if (!drawerOpen) drawer.RenderTransform = Avalonia.Media.Transformation.TransformOperations.Parse(Hidden);
+        if (Pinned && !autoOpened && IsAttachedToVisualTree())
+        {
+            autoOpened = true;
+            ToggleDrawer(true);
+        }
+    }
+
+    bool IsAttachedToVisualTree() => this.GetVisualRoot() is not null;
+
+    /// 点了顶上那排里的成员：打开成员栏并直接到它的设置
+    void OpenMember(string key)
+    {
+        if (boardMode) { boardMode = false; ShowDrawerContent(); }
+        if (!drawerOpen) ToggleDrawer(true);
+        roster.Show(key);
+    }
+
+    /// 打开任务板（成员栏那一块换成任务板）；已经开着任务板就收起
+    void OpenBoard()
+    {
+        if (drawerOpen && boardMode) { ToggleDrawer(false); return; }
+        boardMode = true;
+        ShowDrawerContent();
+        if (!drawerOpen) ToggleDrawer(true);
+        else Place();
+    }
+
+    /// 成员栏里放成员面板还是任务板
+    void ShowDrawerContent()
+    {
+        drawerTitle.Text = boardMode ? L("任务板") : L("群成员");
+        memberCountInDrawer.IsVisible = !boardMode;
+        if (boardMode) { drawerScroll.Content = board; board.Refresh(); }
+        else if (GroupState.RolesSupported) drawerScroll.Content = roster;
+        else drawerScroll.Content = members;
+    }
     bool drawerOpen;
     bool loaded;
     /// 开着的群聊页（标签栏上的成员按钮找它开关成员面板）
@@ -293,27 +360,42 @@ public sealed class GroupChatPage : Panel
     public GroupChatPage(string id)
     {
         this.id = id;
-        this.Res(BackgroundProperty, "ChatBackground");
+        this.Res(BackgroundProperty, "GroupBackground");
         scroll = new ScrollViewer { Content = messages, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
         composer = new Composer(MainModel.GroupPrefix + id, new ComposeGroup(id));
         var deck = new Border { Child = composer, Padding = new Thickness(0, 8, 0, 0) };
-        deck.Res(Border.BackgroundProperty, "ChatBackground");
-        var dock = new DockPanel();
+        deck.Res(Border.BackgroundProperty, "GroupBackground");
+        dock = new DockPanel();
         DockPanel.SetDock(deck, Dock.Bottom);
         DockPanel.SetDock(notice, Dock.Bottom);
+        DockPanel.SetDock(strip, Dock.Top);
+        DockPanel.SetDock(boardStrip, Dock.Top);
         dock.Children.Add(deck);
         dock.Children.Add(notice);
+        dock.Children.Add(strip);
+        dock.Children.Add(boardStrip);
         dock.Children.Add(scroll);
+        roster = new GroupRosterPanel(id, () => ToggleDrawer(false), key =>
+        {
+            composer.Group?.Recipients.Clear();
+            composer.Group?.Recipients.Add(key);
+            composer.Update(null);
+            ToggleDrawer(false);
+        });
+        board = new GroupBoardPanel(id);
         // 成员面板：盖在对话上，从右边滑进来；后面一层淡黑，点它收起
         dim = new Border { Background = new SolidColorBrush(Color.FromArgb(46, 0, 0, 0)), IsVisible = false, Opacity = 0 };
         dim.Transitions = [new Avalonia.Animation.DoubleTransition { Property = OpacityProperty, Duration = TimeSpan.FromMilliseconds(200) }];
         dim.PointerPressed += (_, e) => { ToggleDrawer(false); e.Handled = true; };
         var close = new Tap(Ui.Sym("xmark", 11, "Text2").HAlign(HorizontalAlignment.Center), () => ToggleDrawer(false), 6) { Width = 26, Height = 26 }.Keys("Transparent", "Fill08");
-        var drawerHead = Ui.H(6, Ui.Text(L("群成员"), 14, FontWeight.SemiBold), memberCountInDrawer, new Spacer(6), close.Tip(L("收起"))).Pad(16, 14, 12, 8);
+        var drawerHead = Ui.H(6, drawerTitle, memberCountInDrawer, new Spacer(6), close.Tip(L("收起"))).Pad(16, 14, 12, 8);
         var drawerDock = new DockPanel();
         DockPanel.SetDock(drawerHead, Dock.Top);
         drawerDock.Children.Add(drawerHead);
-        drawerDock.Children.Add(new ScrollViewer { Content = members.Margin(6, 0, 6, 16), HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled });
+        drawerScroll = new ScrollViewer { Content = members.Margin(6, 0, 6, 16), HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
+        drawerDock.Children.Add(drawerScroll);
+        // 这一块多宽：够宽成员栏常驻在右边、不盖对话；窄的一列从顶上落下来、只盖这一列
+        PropertyChanged += (_, e) => { if (e.Property == BoundsProperty) Place(); };
         drawer = new Border
         {
             // 浮在群聊页右边的一张玻璃卡片（同 Mac 版：只占群聊这一块，四周留边、圆角）
@@ -352,16 +434,33 @@ public sealed class GroupChatPage : Panel
     /// 标签栏上的成员按钮：开 / 收这个群的成员面板
     public static void ToggleMembers(string id)
     {
-        if (open.TryGetValue(id, out var page)) page.ToggleDrawer(!page.drawerOpen);
+        if (open.TryGetValue(id, out var page))
+        {
+            if (page.drawerOpen && page.boardMode) { page.boardMode = false; page.ShowDrawerContent(); page.Place(); DrawerChanged?.Invoke(); return; }
+            page.ToggleDrawer(!page.drawerOpen);
+        }
     }
 
-    public static bool MembersOpen(string id) => open.TryGetValue(id, out var page) && page.drawerOpen;
+    /// 自测用（步骤 groupmember）：打开第一位成员的设置页
+    public static void OpenFirstMember(string id)
+    {
+        if (open.TryGetValue(id, out var page) && GroupState.Shared.Items.FirstOrDefault(x => x.Id == id)?.Roster.FirstOrDefault() is { } member) page.OpenMember(member.Key);
+    }
+
+    public static bool MembersOpen(string id) => open.TryGetValue(id, out var page) && page.drawerOpen && !page.boardMode;
+
+    /// 标签栏「更多」里的「任务板」、自测步骤 group:board：打开这个群的任务板
+    public static void ToggleBoard(string id)
+    {
+        if (open.TryGetValue(id, out var page)) page.OpenBoard();
+    }
 
     /// 标签栏「更多」、右键标签里群的操作（同 iOS / Mac 版 GroupPaneMenu）：folded = 标签栏上的按钮折进来了，成员排最前面
     public static IEnumerable<Control> MenuItems(string id, bool folded)
     {
         if (GroupState.Shared.Group(id) is not GroupInfo group) yield break;
         if (folded) yield return Ui.Item(L("群成员"), () => ToggleMembers(id));
+        if (GroupState.BoardSupported) yield return Ui.Item(L("任务板"), () => ToggleBoard(id));
         yield return Ui.Item(L("添加成员"), () => GroupPicker.Open([], id));
         yield return Ui.Item(L("修改群名"), () => GroupRename.Open(id));
         yield return group.Paused ? Ui.Item(L("继续转发"), () => _ = GroupState.Shared.Pause(id, false)) : Ui.Item(L("暂停转发"), () => _ = GroupState.Shared.Pause(id, true));
@@ -396,9 +495,21 @@ public sealed class GroupChatPage : Panel
     {
         drawerOpen = show;
         if (show) { drawer.IsVisible = true; dim.IsVisible = true; }
-        drawer.RenderTransform = Avalonia.Media.Transformation.TransformOperations.Parse(show ? "translateX(0px)" : "translateX(340px)");
-        dim.Opacity = show ? 1 : 0;
-        if (!show) DispatcherTimer.RunOnce(() => { if (!drawerOpen) { drawer.IsVisible = false; dim.IsVisible = false; } }, TimeSpan.FromMilliseconds(240));
+        if (GroupState.RolesSupported)
+        {
+            if (show && !boardMode) { roster.ShowList(); _ = GroupState.Shared.LoadAgents(); }
+            Place();
+        }
+        drawer.RenderTransform = Avalonia.Media.Transformation.TransformOperations.Parse(show ? "translate(0px, 0px)" : Hidden);
+        dim.Opacity = show && !Pinned ? 1 : 0;
+        if (!show) DispatcherTimer.RunOnce(() =>
+        {
+            if (drawerOpen) return;
+            drawer.IsVisible = false;
+            dim.IsVisible = false;
+            // 收起后下次默认还是成员面板
+            if (boardMode) { boardMode = false; ShowDrawerContent(); Place(); }
+        }, TimeSpan.FromMilliseconds(240));
         DrawerChanged?.Invoke();
     }
 
@@ -417,6 +528,19 @@ public sealed class GroupChatPage : Panel
             return;
         }
         memberCountInDrawer.Text = group.Members.Count.ToString();
+        if (GroupState.RolesSupported)
+        {
+            if (!boardMode && drawerScroll.Content != roster) drawerScroll.Content = roster;
+            strip.Content = GroupRosterPanel.Strip(group, OpenMember, () =>
+            {
+                if (boardMode) { boardMode = false; ShowDrawerContent(); Place(); }
+                if (!drawerOpen) ToggleDrawer(true); else roster.ShowList();
+            });
+            roster.Refresh();
+        }
+        else strip.Content = null;
+        boardStrip.Content = GroupBoardView.Shows(group) ? GroupBoardView.Strip(group, OpenBoard) : null;
+        if (boardMode) board.Refresh();
         members.Children.Clear();
         var plus = new Border { Width = 34, Height = 34, CornerRadius = new CornerRadius(9), Child = Ui.Sym("plus", 15, "Accent").HAlign(HorizontalAlignment.Center).VAlign(VerticalAlignment.Center) }
             .Res(Border.BackgroundProperty, "IconTile");
@@ -431,11 +555,17 @@ public sealed class GroupChatPage : Panel
                 Ui.Text(L("成员会话都已关闭。发消息后会在原来的项目里恢复它们，接着协作。"), 12, color: "Text2", lines: 2).Wrap().Shrink()).Pad(16, 8).Res(Border.BackgroundProperty, "Fill03");
         else notice.Content = null;
         composer.Update(null);
-        var list = GroupState.Shared.Messages(id);
+        // notice 是后台单独说给某个成员的提示（「你是负责人」），不是群里的往来，不显示
+        var list = GroupState.Shared.Messages(id).Where(m => m.Event != "notice").ToList();
         var atBottom = scroll.Offset.Y >= scroll.Extent.Height - scroll.Viewport.Height - 40;
         messages.Children.Clear();
         if (list.Count == 0 && group.Topic is { Length: > 0 } topic) messages.Children.Add(Ui.Text(topic, 12, color: "Text2", lines: 0).Wrap());
-        foreach (var message in list) messages.Children.Add(MessageView(group, message));
+        // 最新那张计划卡片、而且计划还在等确认：才带按钮
+        var activePlan = group.PlanState == "pending" ? list.LastOrDefault(m => m.Plan)?.Id : null;
+        foreach (var message in list)
+            messages.Children.Add(message.Plan && GroupState.BoardSupported ? GroupBoardView.PlanCard(group, message, message.Id == activePlan)
+                : message.Invite is not null && GroupState.BoardSupported ? GroupBoardView.InviteCard(group, message)
+                : MessageView(group, message));
         if (list.Count != shownCount || atBottom) Dispatcher.UIThread.Post(() => scroll.ScrollToEnd(), DispatcherPriority.Background);
         shownCount = list.Count;
     }
@@ -475,12 +605,13 @@ public sealed class GroupChatPage : Panel
                 delivery.Length > 0 ? Ui.Text(delivery, 10.5, color: failed ? "Red" : "Text2", lines: 0).Wrap() : null]).HAlign(HorizontalAlignment.Right);
         }
         var member = group.Member(message.From);
-        var name = member?.Name ?? message.FromTitle;
+        var name = member is null ? message.FromTitle : group.Label(member);
         var header = Ui.H(5, Ui.Text(name, 12, FontWeight.SemiBold).Trim(), member?.Place is { Length: > 0 } place ? Ui.Text(place, 10.5, color: "Text3").Trim() : null,
-            message.To is { Count: > 0 } to ? Ui.Text(L("→ %@", string.Join(L("、"), to.Select(k => group.Member(k)?.Name ?? k))), 10.5, color: "Text2").Trim() : null,
+            message.To is { Count: > 0 } to ? Ui.Text(L("→ %@", string.Join(L("、"), to.Select(k => group.Member(k) is GroupMember m ? group.Label(m) : k))), 10.5, color: "Text2").Trim() : null,
             Ui.Text(Format.ListTime(message.Ts), 10.5, color: "Text3"));
         var body = new Bubble(false, true, new MarkdownView(message.Text, false), message.Text, [(L("打开这个会话"), () => MainModel.Shared.Selection = message.From)]);
-        var avatar = new SessionAvatar(name, "idle", 34, SessionFace.Make(message.From, 34, 0.23)).OnTap(() => MainModel.Shared.Selection = message.From);
+        // 头像是 agent 的标志（会话换过头像就按换的画）：一眼看出是哪家 agent
+        Control avatar = (SessionFace.Make(message.From, 34, 0.23) ?? AgentFaceView.Make(member?.AgentId ?? Agents.DefaultId, null, 34, 0.26)).OnTap(() => MainModel.Shared.Selection = message.From);
         return Ui.HTop(8, avatar, Ui.VFill(4, header, body.MaxW(620).HAlign(HorizontalAlignment.Left),
             delivery.Length > 0 ? Ui.Text(delivery, 10.5, color: failed ? "Red" : "Text2", lines: 0).Wrap() : null).Shrink());
     }
@@ -488,7 +619,7 @@ public sealed class GroupChatPage : Panel
     /// 「已送达 A、B」「A 已关闭，恢复时补上」「未送达 A：原因」……（同 iOS 版）
     static string Delivery(GroupInfo group, GroupMessage message)
     {
-        string Name(string key) => group.Member(key)?.Name ?? L("会话");
+        string Name(string key) => group.Member(key) is GroupMember m ? group.Label(m) : L("会话");
         string Names(IEnumerable<string> keys) => string.Join(L("、"), keys.Select(Name));
         var by = message.States.GroupBy(p => p.Value).ToDictionary(g => g.Key, g => g.Select(p => p.Key).OrderBy(k => k).ToList());
         var parts = new List<string>();

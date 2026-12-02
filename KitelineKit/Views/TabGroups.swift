@@ -61,13 +61,24 @@ public final class TabGroups: KLObservable {
 
     // MARK: 切换
 
+    /// 正显示的那组存着的那套分屏（未分组、没有 = nil）
+    var activeLayout: Data? { active.flatMap { group($0)?.layout } }
+
+    /// 这一组那套分屏在 ChatPanes 里叫什么（spaceID；nil = 未分组的标签页）
+    static func space(_ id: UUID?) -> String { "g:" + (id?.uuidString ?? "") }
+
     /// 切到某组（nil = 未分组的标签页）；focus = 切过去后显示组里的这个会话。先把正显示的那套存回它自己的组
     func activate(_ id: UUID?, focus: String? = nil) {
         guard id == nil || group(id) != nil else { return }
         if id != active {
             stash()
             active = id
+            #if os(macOS)
+            // 带上「这套是谁的」：换下去的那组视图留着不拆，切回来直接显示（见 ChatPanes.Warm）
+            panes.load(id == nil ? loose : group(id)?.layout, space: Self.space(id))
+            #else
             panes.load(id == nil ? loose : group(id)?.layout)
+            #endif
             if id == nil { loose = nil; looseKeys = [] }
             panes.save()
             save()
@@ -79,6 +90,9 @@ public final class TabGroups: KLObservable {
 
     /// 正显示的那套存回它自己的组 / 未分组
     private func stash() {
+        #if KITELINE_MAC
+        if KitelineKit.projectSpaces.enabled { return }   // 新版界面：正显示的是项目那一套，不是这组的（见 mirror）
+        #endif
         let layout = panes.layout(), keys = panes.keys
         if let active, let index = groups.firstIndex(where: { $0.id == active }) {
             groups[index].layout = layout
@@ -107,6 +121,9 @@ public final class TabGroups: KLObservable {
             active = id
             loose = nil
             looseKeys = []
+            #if os(macOS)
+            panes.adopt(space: Self.space(id))   // 正显示的这套现在是这一组的了（切走时留着的视图按它认）
+            #endif
             save()
             return id
         }
@@ -238,6 +255,10 @@ public final class TabGroups: KLObservable {
             // 分屏那份没读回来（存坏了、被清掉）：用这组切走时存的那份
             if panes.isPristine, let layout = group(active)?.layout { panes.load(layout) }
         }
+        #if os(macOS)
+        // 读回来的这套是正显示的那组的（新版界面按项目分套时已经记过了，不改）
+        if panes.spaceID.isEmpty { panes.adopt(space: Self.space(active)) }
+        #endif
         store = (defaults, key)
         // 分屏每次存盘时，正显示的那组也存一份副本（分屏那份丢了还能从这里恢复）
         panes.onSave = { [weak self] in self?.mirror() }
@@ -246,6 +267,10 @@ public final class TabGroups: KLObservable {
     }
 
     private func mirror() {
+        #if KITELINE_MAC
+        // 新版界面：分屏是按项目分的那一套，不是这组的——别把正显示的组改成那个项目开着的会话（12-02 客户端上测出，这里同款）
+        if KitelineKit.projectSpaces.enabled { return }
+        #endif
         guard let active, let index = groups.firstIndex(where: { $0.id == active }) else { return }
         let layout = panes.layout(), keys = panes.keys
         guard groups[index].layout != layout || groups[index].keys != keys else { return }

@@ -216,6 +216,8 @@ final class SessionStore {
             if notifiedConclusions[key] != fingerprint {
                 notifiedConclusions[key] = fingerprint
                 if new.snapshot.fromPeer, new.snapshot.error == nil { return nil }
+                // 群里的席位（Kiteline 为群开的会话）干完一轮不单独提醒：结果它会在群里交给负责人
+                if Groups.shared.seatOf(key) != nil, new.snapshot.error == nil { return nil }
                 // 目标还在做：这一轮停下不算完（达成了下一刻就到、停下了过几秒就认出来），等目标的提醒
                 if new.snapshot.goal?.state == "active" { return nil }
                 return .concluded(message: message)

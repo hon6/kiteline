@@ -81,6 +81,11 @@ struct Composer: KLView {
 
     var klBody: some View {
         VStack(spacing: 0) {
+            // 群：打了「@」就在上面浮出一排成员，选了补全名字并加进收件人（见 GroupBoard.swift 的 GroupMention）
+            if let group, enabled, !talking, let query = GroupMention.query(text.wrappedValue) {
+                GroupMentionList(target: group, query: query, done: { text.wrappedValue = $0 }, text: text.wrappedValue)
+                    .transition(.opacity)
+            }
             // 横着的 iPhone 键盘一弹就只剩一百多点高：快捷短语这一行不放（「+」→ 常用语里有）
             if focused, enabled, empty, !talking, !(session?.isWaiting ?? false), !model.quickReplies.isEmpty, chat.quote == nil, verticalSize != .compact {
                 phrases.transition(.opacity)

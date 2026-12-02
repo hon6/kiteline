@@ -24,6 +24,8 @@ struct ChatView: KLView {
     /// 越聊越卡（11-10）。平时只画最后 shownRows 行，更早的点「查看更早的消息」再展开；回到底部来了新消息时收回
     @State private var limit = ChatView.shownRows
     static let shownRows = 100
+    /// 自测用：对话页一共新建（上屏）过几次——切项目 / 会话组时留着的那套切回来不该涨（见 ChatPanes.Warm）
+    @MainActor static var appeared = 0
     @State private var showInfo = false
     /// Agent 详情（点助手头像、标题栏的 agent 标志、会话菜单）
     @State private var showAgentInfo = false
@@ -76,6 +78,9 @@ struct ChatView: KLView {
     @Environment(\.openRoute) private var open
     /// 在分屏里：哪一块、是不是当前块（不在分屏里是 nil）
     @Environment(\.chatPane) private var pane
+    /// 在切走后留着的那套分屏里（Mac，见 ChatPanes.Warm）：藏着、没在看
+    @Environment(\.paneSpace) private var space
+    private var dormant: Bool { space?.dormant ?? false }
     #if os(iOS)
     @State private var voice = VoiceSession()
     #endif
@@ -187,6 +192,7 @@ struct ChatView: KLView {
             .klOnChange(of: rows.map(\.id), initial: true) { _, ids in window.setOrder(ids) }
             .klOnChange(of: PaneResize.shared.active) { _, on in
                 if on {
+                    guard !dormant else { return }   // 藏着的那套大小是定住的，拖窗口不用管它
                     guard chatWidth > 0, scroll.outer.width > 0, scroll.outer.height > 0 else { return }
                     frozen = FrozenWidth(outer: scroll.outer.width, height: scroll.outer.height, chat: chatWidth, message: messageWidth)
                     window.park()
@@ -506,6 +512,9 @@ struct ChatView: KLView {
             Task { _ = await model.closeSession(key) }
         }
         .onAppear {
+            ChatView.appeared += 1
+            // 在藏着的那套里新建出来的（它在正显示的那套里的那一份刚关掉，藏着的这份补回来）：先不算打开，切回来再算
+            if dormant { return }
             onScreen = true
             model.open(key, focus: pane?.isFocused ?? true)
             if let jump = model.jumpRequests.removeValue(forKey: key) { jumpTarget = jump }
@@ -519,6 +528,18 @@ struct ChatView: KLView {
         // 点进分屏里的这一块：恢复出来的、回到前台时停着的页面从这时起算打开过（见 AppModel.engaged）
         .klOnChange(of: pane?.isFocused ?? false) { _, focused in
             if focused { model.engaged(key) }
+        }
+        // 所在的那套分屏被切走（藏起来留着）/ 切回来：同对话页关了 / 又打开（看过的时间、新消息分隔线、休眠都照旧）
+        .klOnChange(of: dormant) { _, hidden in
+            if hidden {
+                guard onScreen else { return }
+                onScreen = false
+                model.close(key)
+            } else if !onScreen {
+                onScreen = true
+                model.open(key, focus: pane?.isFocused ?? true)
+                if let jump = model.jumpRequests.removeValue(forKey: key) { jumpTarget = jump }
+            }
         }
         .task { await model.loadPastMeta(key) }
         #if SNAPSHOT
@@ -549,6 +570,8 @@ struct ChatView: KLView {
         }
         #endif
         .onDisappear {
+            // 藏着的时候被拆掉的（留够久了、那套被扔了）：切走那会儿已经按关了算过
+            if dormant, !onScreen { return }
             onScreen = false
             model.close(key)
         }
@@ -748,9 +771,18 @@ struct ChatView: KLView {
     @ViewBuilder
     private func historyHeader(_ chat: ChatStore, loadOlder: @escaping () async -> Void) -> some View {
         Group {
-            if chat.loading, chat.items.isEmpty, !chat.loaded {
-                // 头一回打开（尤其是已结束的会话要从电脑上读记录）：先画几条消息的骨架，别一片空白
+            if chat.loading || chat.retrying, chat.items.isEmpty, !chat.loaded {
+                // 头一回打开（尤其是已结束的会话要从电脑上读记录）：先画几条消息的骨架，别一片空白。
+                // 没读到、隔一会儿再读的那段时间（retrying）也画着
                 SkeletonPage("正在读取对话…", style: .messages(4))
+            } else if chat.failed, chat.items.isEmpty, !chat.loaded {
+                // 试了几次都没读到（会话所在的电脑一直没连上）：写明，给个重试
+                VStack(spacing: 10) {
+                    Text("对话没有读取到，可能是这个会话所在的电脑还没有连上。").font(.ui(.footnote)).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    Button("重试") { model.reloadHistory(key) }.font(.ui(.footnote))
+                }
+                .padding(24)
             } else if chat.loading {
                 ProgressView().padding(10)
             } else if chat.hasMore && chat.loaded {
@@ -771,6 +803,9 @@ struct ChatView: KLView {
         if DeviceBench.freeze, DeviceBench.scrolling, let rows = freeze.rows { return rows }
         #endif
         if freeze.active, let rows = freeze.rows { return rows }
+        // 藏着的时候不跟新内容（不读消息，来了新的也不重排）；切回来按最新的排一次
+        // （提前建好的那套头一回还没有内容：等内容到了排一次，之后才冻住）
+        if dormant, let rows = freeze.rows, !rows.isEmpty { return rows }
         let rows = PerfTrace.measure("行布局 \(chat.items.count) 条") { chat.rows(activity: activity) }
         freeze.rows = rows
         return rows

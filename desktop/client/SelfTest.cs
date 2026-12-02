@@ -52,6 +52,43 @@ static class SelfTest
                 // project:<项目名>（项目栏里选中它、分屏切到它那一套）/ project:off / project:file:<相对路径>（在分屏里开成文件标签）、popup:today|usage
                 case "layout": Model.Layout.Set(arg != "classic"); break;
                 case "sidetab": Model.Layout.SideTab = arg; break;
+                // 切项目的快慢（12-02）：swbench:<项目名|off> 切过去，打出头一轮（切换 + 排版 + 画一帧）和之后 2 秒里主线程又忙了多久；
+                // warm 打印留着几套、对话页几份（几份停着）；warm:limit:<几套>（0 = 不留，当基线）、warm:keep:<秒>
+                case "swbench":
+                {
+                    // swbench:group:<会话组名>：切会话组（经典界面）
+                    var benchGroup = arg.StartsWith("group:") ? TabGroupState.Shared.Items.FirstOrDefault(x => x.Name == arg[6..])?.Id : null;
+                    var target = benchGroup is not null ? "" : arg == "off" ? "" : Model.ProjectList.Items.FirstOrDefault(x => x.Name == arg)?.Id;
+                    if (target is null || (arg.StartsWith("group:") && benchGroup is null)) { Console.WriteLine("[capture] swbench：没有 " + arg); break; }
+                    var benchWatch = System.Diagnostics.Stopwatch.StartNew();
+                    if (benchGroup is not null) TabGroupState.Shared.Activate(benchGroup);
+                    else { Model.Layout.OpenProject = target; Model.ProjectSpaces.Switch(target); }
+                    Dispatcher.UIThread.RunJobs();
+                    var layoutMs = benchWatch.Elapsed.TotalMilliseconds;   // 切换 + 建 / 换对话页 + 排版
+                    AvaloniaHeadlessPlatform.ForceRenderTimerTick(); Dispatcher.UIThread.RunJobs();
+                    window.CaptureRenderedFrame()?.Dispose();
+                    var firstMs = benchWatch.Elapsed.TotalMilliseconds;
+                    double later = 0, worst = 0;
+                    var until = DateTime.Now.AddSeconds(2);
+                    while (DateTime.Now < until)
+                    {
+                        benchWatch.Restart();
+                        Dispatcher.UIThread.RunJobs(); AvaloniaHeadlessPlatform.ForceRenderTimerTick(); Dispatcher.UIThread.RunJobs();
+                        var ms = benchWatch.Elapsed.TotalMilliseconds;
+                        if (ms > 8) { later += ms; worst = Math.Max(worst, ms); }
+                        Thread.Sleep(15);
+                    }
+                    Console.WriteLine($"[capture] 切到 {arg}：换好排好 {layoutMs:0}ms，连画一帧 {firstMs:0}ms，之后 2 秒里又忙 {later:0}ms（最长一轮 {worst:0}ms）");
+                    break;
+                }
+                case "warm" when arg.StartsWith("limit:"): ChatPanes.WarmLimit = int.Parse(arg[6..]); break;
+                case "warm" when arg.StartsWith("keep:"): ChatPanes.WarmMs = double.Parse(arg[5..]) * 1000; break;
+                case "warm":
+                {
+                    var views = window.GetVisualDescendants().OfType<Views.ChatPanesView>().FirstOrDefault();
+                    Console.WriteLine($"[capture] 留着：正显示 {ChatPanes.Shared.SpaceId.Replace("\n", "/")}，开着 {ChatPanes.Shared.Keys.Count} 个，留着的 {ChatPanes.Shared.WarmKeys.Count} 个；{views?.Summary}");
+                    break;
+                }
                 // 项目栏的缓存（自测不读偏好）：projectscache:<json 文件，一组项目> 当作上次存的，再读一次
                 case "projectscache": if (J.Parse(File.ReadAllBytes(arg)) is System.Text.Json.Nodes.JsonArray savedProjects) Model.ProjectList.SeedForTest(savedProjects); break;
                 case "project" when arg == "off": Model.Layout.OpenProject = ""; Model.ProjectSpaces.Switch(""); break;
@@ -79,9 +116,31 @@ static class SelfTest
                         bar.SeedForTest(Views.LimitDevice.ParseAll(J.Parse(System.Text.Encoding.UTF8.GetBytes(json))), (83.84, 1_260_000, 356, 577_900_000));
                     break;
                 }
-                case "limitshover": foreach (var bar in window.GetVisualDescendants().OfType<Views.StatusBar>().ToList()) bar.ShowHover(); break;
+                // limitshover:0.1 假装鼠标停在这一段左起一成的地方（面板中线跟着鼠标）
+                case "limitshover":
+                {
+                    var at = double.TryParse(arg, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var f) ? f : 0.5;
+                    var bars = window.GetVisualDescendants().OfType<Views.StatusBar>().ToList();
+                    foreach (var bar in bars) bar.ShowHover(at);
+                    Pump(0.5);
+                    foreach (var bar in bars) Console.WriteLine($"[capture] 额度面板：{bar.HoverReport()}");
+                    break;
+                }
                 case "popup": Views.PagePopup.Show(arg == "usage" ? Model.MainModel.UsageId : Model.MainModel.TodayId); break;
                 case "tab": main.ListTab = arg; break;                                                          // 左边栏页签：sessions / groups / tabgroups
+                // tabgroup:new:<名>:<会话标题,会话标题>：建一个会话组（同 Mac 的自测步骤）
+                case "tabgroup" when arg.StartsWith("new:"):
+                {
+                    var spec = arg[4..].Split(':', 2);
+                    var groupKeys = (spec.Length > 1 ? spec[1] : "").Split(',').Select(t => model.Sessions.FirstOrDefault(x => x.Title == t)?.Key).OfType<string>().ToList();
+                    Console.WriteLine($"[capture] 建会话组 {spec[0]}（{groupKeys.Count} 个会话）：{TabGroupState.Shared.Create(spec[0], groupKeys)}");
+                    break;
+                }
+                // tabgroup:dump：各组现在有哪些会话（* = 正显示的那组）
+                case "tabgroup" when arg == "dump":
+                    Console.WriteLine("[capture] 会话组：" + string.Join(" | ", TabGroupState.Shared.Items.Select(x => (x.Id == TabGroupState.Shared.Active ? "*" : "") + x.Name + "[" +
+                        string.Join(",", x.Keys.Select(k => model.Sessions.FirstOrDefault(y => y.Key == k)?.Title ?? "?")) + "]")));
+                    break;
                 case "tabgroup": if (TabGroupState.Shared.Items.FirstOrDefault(x => x.Name == arg) is { } tg) TabGroupState.Shared.Activate(tg.Id); break;   // 切到这组（按名字）
                 case "tabcolor": { var parts2 = arg.Split(':'); if (TabGroupState.Shared.Items.FirstOrDefault(x => x.Name == parts2[0]) is { } tc) TabGroupState.Shared.Update(tc.Id, tc.Name, parts2[1]); break; }   // 改组的颜色（组名:颜色id）
                 case "tabedit": if (TabGroupState.Shared.Items.FirstOrDefault(x => x.Name == arg) is { } tEd) TabGroupEdit.Open(tEd.Id); break;   // 打开编辑弹窗
@@ -89,16 +148,19 @@ static class SelfTest
                 case "tabexpand": if (TabGroupState.Shared.Items.FirstOrDefault(x => x.Name == arg) is { } te) TabGroupState.Shared.ToggleExpanded(te.Id); break;   // 展开 / 收起这组
                 case "groupmembers": Views.GroupChatPage.StartWithMembers = true; break;   // 之后打开的群聊页直接展开成员面板
                 case "grouppick": Views.GroupPicker.Open([], null); break;                  // 点「建群」：拉群面板（什么都没勾）
-                // 第一个群的输入栏（同会话的输入栏）：groupattach:<图片路径>[*张数] = 附图（同粘贴截图）；groupsend:<文字> = 打字后点发送
-                case "groupattach" or "groupsend":
+                // 第一个群的输入栏（同会话的输入栏）：groupattach:<图片路径>[*张数] = 附图（同粘贴截图）；groupsend:<文字> = 打字后点发送；grouptype:<文字> = 只填字（看 @ 浮层）
+                case "groupattach" or "groupsend" or "grouptype":
                     if (GroupState.Shared.Items.FirstOrDefault() is not GroupInfo g0) { Console.WriteLine("[capture] 还没有会话群"); break; }
                     if (window.GetVisualDescendants().OfType<Views.Composer>().FirstOrDefault(c => c.TargetKey == MainModel.GroupPrefix + g0.Id) is not Views.Composer box)
                     { Console.WriteLine("[capture] 群的输入栏没开着"); break; }
                     if (name == "groupsend") { box.Submit(arg); break; }
+                    if (name == "grouptype") { box.Fill(arg); break; }
                     var shot = arg.Split('*');
                     box.Attach(Enumerable.Repeat(File.ReadAllBytes(shot[0]), shot.Length > 1 ? int.Parse(shot[1]) : 1).ToList());
                     break;
                 // 第一个群：group = 开进当前块的标签；groupsplit = 开在右侧分屏；groupdrawer = 点标签栏上的成员按钮；groupjoin:<会话标题> = 把会话拖到群那块中间
+                case "groupmember": if (GroupState.Shared.Items.FirstOrDefault() is GroupInfo gm) Views.GroupChatPage.OpenFirstMember(gm.Id); break;   // 第一位成员的设置页
+                case "groupboard": if (GroupState.Shared.Items.FirstOrDefault() is GroupInfo gb) Views.GroupChatPage.ToggleBoard(gb.Id); break;   // 第一个群的任务板
                 case "group" or "groupsplit" or "groupdrawer" or "groupjoin":
                     if (GroupState.Shared.Items.FirstOrDefault() is not GroupInfo first) { Console.WriteLine("[capture] 还没有会话群"); break; }
                     var groupKey = MainModel.GroupPrefix + first.Id;
@@ -355,7 +417,17 @@ static class SelfTest
                     break;
                 case "size": var wh = arg.Split('x').Select(double.Parse).ToArray(); window.Width = wh[0]; window.Height = wh[1]; break;
                 case "cols": Console.WriteLine($"[capture] 分屏：{ChatPanes.Shared.Summary}；左边栏选中 {main.Selection ?? "-"}"); break;
+                // panesizes：各块量过的大小和拖到右边缘那一点算出的落点（? = 没量过，拖标签只能落到中间、分不出列）
+                case "panesizes":
+                    Console.WriteLine("[capture] 各块大小：" + string.Join("；", ChatPanes.Shared.Panes.Select((p, i) =>
+                        $"块{i + 1} " + (ChatPanes.Shared.Sizes.TryGetValue(p.Id, out var ps) ? $"{ps.Width:0}x{ps.Height:0} 右缘→{ChatPanes.Shared.Zone(ps.Width - 4, ps.Height / 2, p.Id, null, "x")}" : "? 右缘→" + ChatPanes.Shared.Zone(600, 300, p.Id, null, "x")))));
+                    break;
                 case "shot": Pump(0.4); Shot(window, arg); break;
+                // 「查找聊天记录」面板：findtab:<all|image|file|video|audio|link|html|reply> 切页签，findtab:q=关键词 输入
+                case "findtab": Views.ChatSheets.DebugFind?.Invoke(arg); break;
+                // 文件卡片「打开所在文件夹」：folder:<路径>（对左边栏选中的会话；远端会话弹出所在文件夹面板，之后用 dialogshot 截）；
+                // folder:!<路径> = 本机会话也用面板（不打开文件管理器）
+                case "folder": if (main.Selection is string folderKey) Views.ChatSheets.RevealFolder(folderKey, arg.TrimStart('!'), null, arg.StartsWith('!')); break;
                 // 会话里的终端：往正在看的终端里打字（keytext:ls -la）、按键（key:Enter / key:C+ctrl），走真的键盘事件
                 case "keytext":
                     window.GetVisualDescendants().OfType<Terminal.TermView>().FirstOrDefault(v => v.IsEffectivelyVisible)?.FocusInput();

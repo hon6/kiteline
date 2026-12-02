@@ -10,6 +10,18 @@ namespace Kiteline.Model;
 
 public sealed record GroupMember(string Key, string Title, string? Machine, string? Project, string? Agent)
 {
+    /// 角色（「后端」「测试」）、一句话职责：用户定的或负责人指派的；Model / Effort 是指定的模型、思考强度（null = 跟随会话自己的）；
+    /// Lock = 用户锁定（负责人改不了）；Seat = Kiteline 为这个群开的会话（拉 agent 进群）
+    public string? Cwd { get; init; }
+    public string? Role { get; init; }
+    public string? Duty { get; init; }
+    public string? Model { get; init; }
+    public string? Effort { get; init; }
+    public bool Lock { get; init; }
+    public bool Seat { get; init; }
+    public string SourceId => Key.Split('#', 2)[0];
+    public string AgentId => string.IsNullOrEmpty(Agent) ? Agents.DefaultId : Agent;
+
     /// 「gpu-server · content-studio」
     public string Place => string.Join(" · ", new[] { Machine is null ? null : Lang.Machine(Machine), Project }.Where(s => !string.IsNullOrEmpty(s)));
 
@@ -17,7 +29,11 @@ public sealed record GroupMember(string Key, string Title, string? Machine, stri
     public string Name => AppModel.Shared.Session(Key)?.Title ?? Title;
 
     public static GroupMember? Parse(JsonNode? n) =>
-        n.Str("key") is string key ? new GroupMember(key, n.Str("title") ?? "", n.Str("machine"), n.Str("project"), n.Str("agent")) : null;
+        n.Str("key") is string key ? new GroupMember(key, n.Str("title") ?? "", n.Str("machine"), n.Str("project"), n.Str("agent"))
+        {
+            Cwd = n.Str("cwd"), Role = n.Str("role"), Duty = n.Str("duty"), Model = n.Str("model"), Effort = n.Str("effort"),
+            Lock = n.Truthy("lock"), Seat = n.Truthy("seat"),
+        } : null;
 }
 
 /// 群消息里的一张图 / 一个文件：Ref 是电脑上存的文件名，Name 是原名
@@ -44,6 +60,9 @@ public sealed class GroupMessage
     public List<string> Args = [];
     /// 用户随消息发的图、文件（存在电脑上，经 /api/groups/media 取）
     public List<GroupMedia> Images = [], Files = [];
+    /// 任务板：计划卡片（负责人提交的计划）、拉人卡片（请求编号）
+    public bool Plan;
+    public string? Invite;
 
     public bool Mine => From == "me";
     public bool System => From == "system";
@@ -59,6 +78,7 @@ public sealed class GroupMessage
             To = n.Get("to") is JsonArray ? n.Strings("to") : null, States = Map(n.Get("states")), Notes = Map(n.Get("notes")),
             ItemId = n.Str("itemId"), Event = n.Str("event"), Args = n.Get("args") is JsonArray ? n.Strings("args") : [],
             Images = GroupMedia.List(n.Get("images")), Files = GroupMedia.List(n.Get("files")),
+            Plan = n.Truthy("plan"), Invite = n.Str("invite"),
         };
     }
 
@@ -78,6 +98,27 @@ public sealed class GroupMessage
                 "paused" => L("已暂停转发"),
                 "resumed" => L("已继续转发"),
                 "autopaused" => L("agent 之间已连续往来 %@ 条，已暂停转发；轻点「继续转发」接着投递", Args.FirstOrDefault() ?? ""),
+                "lead" => L("%@ 成为负责人", names),
+                "unlead" => L("%@ 不再是负责人", names),
+                "role" when Args.Count == 2 => L("%@ 的角色改为「%@」", Args[0], Args[1]),
+                "tuned" => L("%@ 的设置有调整", names),
+                "seat_failed" when Args.Count == 2 => L("%@ 未能加入：%@", Args[0], Args[1]),
+                // 任务板（12-02 第二期）
+                "plan_pending" when Args.Count == 1 => L("负责人提交了计划（%@ 项任务），等你确认", Args[0]),
+                "plan_ok" => L("你确认了计划，任务开始派发"),
+                "plan_revise" => L("你对计划提了意见"),
+                "task_sent" when Args.Count == 3 => L("%@ %@ 派给 %@", Args[0], Args[1], Args[2]),
+                "task_review" when Args.Count == 3 => L("%@ %@ 已交付，等负责人验收", Args[0], Args[1]),
+                "task_done" when Args.Count == 2 => L("%@ %@ 已完成", Args[0], Args[1]),
+                "task_reject" when Args.Count == 3 => L("%@ %@ 被打回：%@", Args[0], Args[1], Args[2]),
+                "task_blocked" when Args.Count == 4 => L("%@ %@ 受阻：%@", Args[0], Args[1], Args[3]),
+                "task_dropped" when Args.Count == 2 => L("%@ %@ 已取消", Args[0], Args[1]),
+                "task_reopen" when Args.Count == 2 => L("%@ %@ 重新打开", Args[0], Args[1]),
+                "board_done" when Args.Count == 1 => L("全部 %@ 项任务已完成", Args[0]),
+                "agreement" when Args.Count == 1 => L("新约定：%@", Args[0]),
+                "invite" when Args.Count == 1 => L("负责人想拉 %@ 进群，等你允许", Args[0]),
+                "invite_ok" when Args.Count == 1 => L("你允许拉 %@ 进群", Args[0]),
+                "invite_no" when Args.Count == 1 => L("你没有同意拉 %@ 进群", Args[0]),
                 _ => Text,
             };
         }
@@ -94,8 +135,27 @@ public sealed class GroupInfo
     public int Count;
     public List<GroupMember> Members = [];
     public GroupMessage? Last;
+    /// 负责人（成员 key）；正在后台启动、还没成为成员的 agent
+    public string? Lead;
+    public List<GroupSeatPending> Starting = [];
+    /// 任务板：任务、约定、计划（pending 等你确认 / approved / revise；null = 还没提交）、计划要不要先给你确认、负责人的拉人请求
+    public List<GroupTask> Tasks = [];
+    public List<string> Agreements = [];
+    public string? PlanState, PlanNote;
+    public bool ConfirmPlan = true;
+    public List<GroupInvite> Invites = [];
+
+    public GroupTask? FindTask(string id) => Tasks.FirstOrDefault(t => t.Id == id);
+    public int BoardDone => Tasks.Count(t => t.State == "done");
+    public int BoardTotal => Tasks.Count(t => t.State != "dropped");
 
     public GroupMember? Member(string key) => Members.FirstOrDefault(m => m.Key == key);
+
+    /// 成员在群里怎么称呼：负责人 / 角色，没有角色用会话标题
+    public string Label(GroupMember m) => m.Key == Lead ? L("负责人") : m.Role ?? m.Name;
+
+    /// 负责人排最前，其余按进群先后
+    public IEnumerable<GroupMember> Roster => Members.Where(m => m.Key == Lead).Concat(Members.Where(m => m.Key != Lead));
 
     /// 还有成员会话在跑的 = 进行中的群；全都关了 = 历史群
     public bool Live => Members.Any(m => AppModel.Shared.Session(m.Key) is not null);
@@ -109,8 +169,68 @@ public sealed class GroupInfo
             Marked = n.Truthy("marked"), Muted = n.Truthy("muted"),
             CreatedAt = n.Num("createdAt") ?? 0, UpdatedAt = n.Num("updatedAt") ?? 0, Count = n.Int("count") ?? 0,
             Members = n.Arr("members").Items().Select(GroupMember.Parse).OfType<GroupMember>().ToList(), Last = GroupMessage.Parse(n.Get("last")),
+            Lead = n.Str("lead"),
+            Starting = n.Get("starting") is JsonArray ? n.Arr("starting").Items().Select(GroupSeatPending.Parse).ToList() : [],
+            Tasks = n.Get("tasks") is JsonArray ? n.Arr("tasks").Items().Select(GroupTask.Parse).OfType<GroupTask>().ToList() : [],
+            Agreements = n.Get("agreements") is JsonArray ? n.Arr("agreements").Items().Select(a => a.Str("text") ?? "").Where(t => t.Length > 0).ToList() : [],
+            PlanState = n.Get("plan").Str("state"), PlanNote = n.Get("plan").Str("note"),
+            ConfirmPlan = n.Get("confirmPlan") is null || n.Truthy("confirmPlan"),
+            Invites = n.Get("invites") is JsonArray ? n.Arr("invites").Items().Select(GroupInvite.Parse).OfType<GroupInvite>().ToList() : [],
         };
     }
+}
+
+/// 任务板上的一项任务：State = todo 待派发 / doing 进行中 / review 待验收 / done 已完成 / blocked 受阻 / dropped 已取消；Note = 交付说明或受阻原因
+public sealed record GroupTask(string Id, string Title, string? Detail, string? Owner, List<string> After, string State, string? Note)
+{
+    public bool Finished => State is "done" or "dropped";
+
+    public static GroupTask? Parse(JsonNode? n) =>
+        n.Str("id") is string id
+            ? new GroupTask(id, n.Str("title") ?? "", n.Str("detail"), n.Str("owner"), n.Get("after") is JsonArray ? n.Strings("after") : [], n.Str("state") ?? "todo", n.Str("note"))
+            : null;
+
+    public static string Label(string state) => state switch
+    {
+        "doing" => L("进行中"),
+        "review" => L("待验收"),
+        "done" => L("已完成"),
+        "blocked" => L("受阻"),
+        "dropped" => L("已取消"),
+        _ => L("待派发"),
+    };
+}
+
+/// 负责人的拉人请求（等你允许）
+public sealed record GroupInvite(string Id, string Agent, string Machine, string Project, string? Role, string? Why)
+{
+    public static GroupInvite? Parse(JsonNode? n) =>
+        n.Str("id") is string id ? new GroupInvite(id, n.Str("agent") ?? Agents.DefaultId, n.Str("machine") ?? "", n.Str("project") ?? "", n.Str("role"), n.Str("why")) : null;
+}
+
+/// 正在后台启动的席位（拉 agent 进群后、会话起来前）
+public sealed record GroupSeatPending(string Id, string Agent, string Machine, string Project, string? Role)
+{
+    public static GroupSeatPending Parse(JsonNode? n) =>
+        new(n.Str("id") ?? "", n.Str("agent") ?? Agents.DefaultId, n.Str("machine") ?? "", n.Str("project") ?? "", n.Str("role"));
+}
+
+/// 拉人面板里一个 agent 装在的一台电脑：Ok = 能不能由 Kiteline 在这台电脑上后台开会话（不能的 Reason 写着原因）；
+/// Models / Efforts 是这台电脑上能选的模型、思考强度（空 = 跟随它自己的设置）
+public sealed record GroupAgentDevice(string SourceId, string Name, bool Live, bool Ok, string? Reason, List<string> Models, List<string> Efforts)
+{
+    public static GroupAgentDevice Parse(JsonNode? n) =>
+        new(n.Str("sourceId") ?? "", n.Str("name") ?? "", n.Truthy("live"), n.Truthy("ok"), n.Str("reason"),
+            n.Get("models") is JsonArray ? n.Strings("models") : [], n.Get("efforts") is JsonArray ? n.Strings("efforts") : []);
+}
+
+/// 拉人面板里的一个 agent（/api/groups/agents）：下面是装着它的电脑
+public sealed record GroupAgent(string Id, string Name, List<GroupAgentDevice> Devices)
+{
+    public bool Usable => Devices.Any(d => d.Ok);
+
+    public static GroupAgent? Parse(JsonNode? n) =>
+        n.Str("id") is string id ? new GroupAgent(id, n.Str("name") ?? id, n.Arr("devices").Items().Select(GroupAgentDevice.Parse).ToList()) : null;
 }
 
 /// 各群概要 + 打开过的群的消息（同 iOS 版 GroupBoard）
@@ -129,6 +249,61 @@ public sealed partial class GroupState : ObservableObject
 
     /// 连着的后台能拉群（老版本没有，不给入口）：取过一次群列表就算
     [ObservableProperty] bool supported;
+
+    /// 能拉进群的 agent 和各自装在哪几台电脑上（成员面板打开时取；先显示上次的）、角色预设
+    [ObservableProperty] IReadOnlyList<GroupAgent> agents = [];
+    public IReadOnlyList<string> Roles { get; private set; } = [];
+
+    /// 后台有群负责人、角色、拉 agent 进群（老版本没有：群聊页还是原来的成员面板）
+    public static bool RolesSupported => AppModel.Shared.Features.Contains("groupRoles");
+
+    /// 后台有任务板（计划确认、任务、约定、拉人许可）
+    public static bool BoardSupported => AppModel.Shared.Features.Contains("groupBoard");
+
+    /// 计划卡片：确认派发 / 提意见（意见作为你的话只发给负责人）
+    public Task<bool> AnswerPlan(string id, bool approve, string note = "") =>
+        Call("/api/groups/plan", new JsonObject { ["id"] = id, ["approve"] = approve, ["note"] = note });
+
+    /// 任务：done 标为完成 / reopen 重新打开 / drop 取消
+    public Task<bool> TaskAction(string id, string task, string action) =>
+        Call("/api/groups/task", new JsonObject { ["id"] = id, ["task"] = task, ["action"] = action });
+
+    /// 负责人提交的计划要不要先给你确认
+    public Task<bool> SetConfirmPlan(string id, bool on) => Call("/api/groups/board", new JsonObject { ["id"] = id, ["confirmPlan"] = on });
+
+    /// 拉人卡片：允许 / 不同意
+    public Task<bool> AnswerInvite(string id, string invite, bool allow) =>
+        Call("/api/groups/invite", new JsonObject { ["id"] = id, ["invite"] = invite, ["allow"] = allow });
+
+    public async Task LoadAgents()
+    {
+        try
+        {
+            var reply = await AppModel.Shared.Api.Get("/api/groups/agents");
+            if (reply?.Get("agents") is not JsonArray) return;
+            Roles = reply.Get("roles") is JsonArray ? reply.Strings("roles") : [];
+            Agents = reply.Arr("agents").Items().Select(GroupAgent.Parse).OfType<GroupAgent>().ToList();
+        }
+        catch (Exception) { }
+    }
+
+    /// 改成员的角色、职责、模型、思考强度、锁定，指派 / 取消负责人（changes 里写了哪项改哪项；值为 null = 清掉）
+    public Task<bool> SetMember(string id, string key, JsonObject changes)
+    {
+        changes["id"] = id;
+        changes["key"] = key;
+        return Call("/api/groups/member", changes);
+    }
+
+    /// 拉一个 agent 进群：后台在那台电脑的项目里开一个会话，起来后成为成员
+    public Task<bool> Seat(string id, string agent, string sourceId, string cwd, JsonObject settings)
+    {
+        settings["id"] = id;
+        settings["agent"] = agent;
+        settings["sourceId"] = sourceId;
+        settings["cwd"] = cwd;
+        return Call("/api/groups/seat", settings);
+    }
 
     public async Task Load()
     {

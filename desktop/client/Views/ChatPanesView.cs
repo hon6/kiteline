@@ -19,26 +19,90 @@ public sealed class ChatPanesView : Panel
     readonly ChatPanes panes = ChatPanes.Shared;
     /// 每个开着的会话（群）一份对话页（群聊页），切标签、换块时不重新加载
     readonly Dictionary<string, Control> chats = new();
+    /// 自测：对话页几份、几份停着（切走的那几套的）
+    internal string Summary => $"树 {trees.Count} 棵，对话页 {chats.Count} 份，停着 {chats.Values.OfType<ChatView>().Count(c => c.Parked)} 份";
 
     public ChatPanesView()
     {
         this.Res(BackgroundProperty, "ChatBackground");
-        panes.Changed += Schedule;
-        CodeTabs.Changed += Schedule;
-        AppModel.Shared.PropertyChanged += (_, e) => { if (e.PropertyName is nameof(AppModel.Sessions) or nameof(AppModel.PastMeta) or nameof(AppModel.Marked)) Schedule(); };
-        // 群：标签上的群名、成员数，标签栏上成员按钮的实心空心
-        GroupState.Shared.PropertyChanged += GroupsChanged;
-        GroupChatPage.DrawerChanged += Schedule;
+        // 主窗口换到别的页（今日、历史、切到一个标签都没有的项目）时这个视图只是从界面上拿下来，主窗口留着它、回来再放上去
+        // （MainWindow.panesView）：对话页、留着的那几套分屏都还在，不用重新建（12-02：切到空项目再切回来又是冷的）。
+        // 拿下来期间对话页按「关了」算；10 分钟没放回去就都扔掉（同对话数据的休眠）
+        AttachedToVisualTree += (_, _) =>
+        {
+            if (attached || disposed) return;
+            attached = true;
+            panes.Changed += Schedule;
+            CodeTabs.Changed += Schedule;
+            AppModel.Shared.PropertyChanged += ModelChanged;
+            // 群：标签上的群名、成员数，标签栏上成员按钮的实心空心
+            GroupState.Shared.PropertyChanged += GroupsChanged;
+            GroupChatPage.DrawerChanged += Schedule;
+            Rebuild();
+        };
         DetachedFromVisualTree += (_, _) =>
         {
-            panes.Changed -= Schedule;
-            CodeTabs.Changed -= Schedule;
-            GroupState.Shared.PropertyChanged -= GroupsChanged;
-            GroupChatPage.DrawerChanged -= Schedule;
-            foreach (var chat in chats.Values.OfType<ChatView>()) chat.Closed();
-            chats.Clear();
+            if (!attached) return;
+            Unsubscribe();
+            Suspend();
         };
         Rebuild();
+    }
+
+    bool attached, disposed;
+    int detachSeq;
+
+    /// 换到别的页（今日、空项目的历史会话……）时藏起来、不从界面上摘：对话页都按「关了」算，回来直接显示。
+    /// 藏够久（同留着的那几套一样久）没回来就都扔掉
+    public bool Shown
+    {
+        get => IsVisible;
+        set
+        {
+            if (IsVisible == value) return;
+            IsVisible = value;
+            if (value) { detachSeq++; Rebuild(); } else Suspend();
+        }
+    }
+
+    void Suspend()
+    {
+        foreach (var chat in chats.Values.OfType<ChatView>()) chat.Park();
+        var mark = ++detachSeq;
+        DispatcherTimer.RunOnce(() => { if (mark == detachSeq && (!attached || !IsVisible)) Drop(); }, TimeSpan.FromMilliseconds(ChatPanes.WarmMs));
+    }
+
+    void ModelChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(AppModel.Sessions) or nameof(AppModel.PastMeta) or nameof(AppModel.Marked)) Schedule();
+    }
+
+    void Unsubscribe()
+    {
+        attached = false;
+        panes.Changed -= Schedule;
+        CodeTabs.Changed -= Schedule;
+        AppModel.Shared.PropertyChanged -= ModelChanged;
+        GroupState.Shared.PropertyChanged -= GroupsChanged;
+        GroupChatPage.DrawerChanged -= Schedule;
+    }
+
+    void Drop()
+    {
+        foreach (var chat in chats.Values.OfType<ChatView>()) chat.Closed();
+        chats.Clear();
+        trees.Clear();
+        treeSigs.Clear();
+        Children.Clear();
+        shownSpace = "\u0001";
+    }
+
+    /// 主窗口关了：不再用了
+    public void Dispose()
+    {
+        disposed = true;
+        Unsubscribe();
+        Drop();
     }
 
     void GroupsChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
@@ -61,25 +125,77 @@ public sealed class ChatPanesView : Panel
         Dispatcher.UIThread.Post(() => { pending = false; Rebuild(); }, DispatcherPriority.Background);
     }
 
+    /// 每套分屏（项目、会话组各一套，"" = 不分套）一棵排好的树：正显示的那棵看得见，切走的那几棵留在界面里藏着（不排版、不画）。
+    /// 原来切走就整棵扔掉、对话页摘下来，切回来重新建树、把对话页挂回去——光「摘下再挂回」Avalonia 就要把每列对话整棵重排一遍
+    /// （12-02 实测三列长对话约 330 毫秒，加上切回后的刷新近 1 秒），所以留着的那几套连树一起留
+    readonly Dictionary<string, Panel> trees = new();
+    readonly Dictionary<string, string> treeSigs = new();
+    string shownSpace = "\u0001";
+
     void Rebuild()
     {
+        if (!IsVisible) return;   // 藏着：回来时（Shown）再排
         var keys = panes.Keys.ToHashSet();
-        foreach (var gone in chats.Keys.Where(k => !keys.Contains(k)).ToList())
+        // 切走的那几套（切项目、切会话组）里的对话页先留着不扔：按「关了」算，切回来直接显示（见 ChatPanes.Retire）
+        var warm = panes.WarmKeys;
+        var warmIds = panes.WarmIds;
+        var space = panes.SpaceId;
+        foreach (var (key, chat) in chats)
+            if (chat is ChatView view) { if (keys.Contains(key)) view.Resume(); else if (warm.Contains(key)) view.Park(); }
+        foreach (var gone in chats.Keys.Where(k => !keys.Contains(k) && !warm.Contains(k)).ToList())
         {
             (chats[gone] as ChatView)?.Closed();
             chats.Remove(gone);
             if (CodeTabs.Is(gone)) CodeTabs.Forget(gone);
         }
+        // 不留了的那几套（超过几套、过了时间、存着的那份改了）：树扔掉
+        foreach (var id in trees.Keys.Where(k => k != space && !warmIds.Contains(k)).ToList())
+        {
+            Children.Remove(trees[id]);
+            trees.Remove(id);
+            treeSigs.Remove(id);
+        }
+        var switched = space != shownSpace;
+        shownSpace = space;
+        foreach (var (id, tree) in trees) tree.IsVisible = id == space;
+        if (!trees.TryGetValue(space, out var host))
+        {
+            trees[space] = host = new Panel();
+            Children.Insert(0, host);
+        }
+        // 怎么分的、每块开着哪些标签（不算哪块是当前块：那只影响标签栏）
+        var sig = (panes.Snapshot()["root"]?.ToJsonString() ?? "") + (Model.Layout.New ? "|new" : "|classic");
+        // 这棵树还是上次排的样子（刚切回来的那套；或者只是会话标题、状态、当前块变了），对话页也都还挂在里面
+        // （同一个会话在别的套里也开着时会被那边拿走）：不重建、不动对话页，只把每块的标签栏换成新的
+        if (host.Children.Count > 0 && treeSigs.GetValueOrDefault(space) == sig
+            && keys.All(k => chats.TryGetValue(k, out var c) && host.IsVisualAncestorOf(c)))
+        {
+            var views = host.GetVisualDescendants().OfType<PaneView>().ToList();
+            var current = panes.Panes.ToDictionary(x => x.Id);
+            if (views.Count == current.Count && views.All(v => current.ContainsKey(v.PaneId)))
+            {
+                foreach (var view in views) view.Refresh(current[view.PaneId]);
+                Children.Remove(ropes);
+                if (panes.Count > 1) Children.Add(ropes);
+                return;
+            }
+        }
         // 焦点在某个对话页里（正在输入框里打字）：摘下再挂回去时 Avalonia 会清掉焦点，会话列表一更新（Claude 状态变了、
         // 排队的消息少了一条）接着打字、按回车就没反应（11-13 空输入框回车发排队消息时测出）。排好后还回去
         var focused = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() as Control;
-        if (focused is not null && !chats.Values.Any(c => c.IsVisualAncestorOf(focused))) focused = null;
-        // 对话页先从老的父级上摘下来，再挂到新排的树上
-        foreach (var chat in chats.Values) if (chat.Parent is Panel p) p.Children.Remove(chat); else if (chat.Parent is Decorator d) d.Child = null; else if (chat.Parent is ContentControl c) c.Content = null;
-        Children.Clear();
+        if (focused is not null && !keys.Any(k => chats.TryGetValue(k, out var c) && c.IsVisualAncestorOf(focused))) focused = null;
+        // 这套要用的对话页先从老的父级上摘下来（留着的那几套的不动，还挂在它们藏着的树里），再挂到新排的树上
+        foreach (var key in keys)
+            if (chats.TryGetValue(key, out var chat))
+            {
+                if (chat.Parent is Panel p) p.Children.Remove(chat); else if (chat.Parent is Decorator d) d.Child = null; else if (chat.Parent is ContentControl c) c.Content = null;
+            }
+        host.Children.Clear();
         // 新版界面上面还有一排项目（ProjectStrip 占着标题栏那一带）：标签栏不用往上长、也不用给窗口按钮让位
-        Children.Add(Node(panes.Root, atTop: !Model.Layout.New, atRight: !Model.Layout.New));
+        host.Children.Add(Node(panes.Root, atTop: !Model.Layout.New, atRight: !Model.Layout.New));
+        treeSigs[space] = sig;
         // 分屏时同一封信的两张信件用绳子连起来（盖在最上面，只有贴着绳子的地方接鼠标）
+        Children.Remove(ropes);
         if (panes.Count > 1) Children.Add(ropes);
         if (focused is not null && focused.IsAttachedToVisualTree() && focused.IsEffectivelyVisible && focused.IsEffectivelyEnabled) focused.Focus();
     }
@@ -254,7 +370,12 @@ public sealed class ChatPanesView : Panel
     /// 一块：顶上标签栏，下面是对话（还没选会话就列出能选的）；会话拖到上面时标出会落在哪
     sealed class PaneView : Panel
     {
-        readonly ChatPanes.Pane pane;
+        ChatPanes.Pane pane;
+        readonly bool atTop, atRight;
+        readonly DockPanel dock = new();
+        PaneHeader header;
+        PaneFlashRing? ring;
+        public Guid PaneId => pane.Id;
         readonly Border overlay = new() { IsHitTestVisible = false, IsVisible = false, CornerRadius = new CornerRadius(12), BorderThickness = new Thickness(1.5) };
         readonly TextBlock hint = Ui.Text("", 12, FontWeight.SemiBold, "Accent");
         readonly Control body;
@@ -262,10 +383,11 @@ public sealed class ChatPanesView : Panel
         public PaneView(ChatPanesView owner, ChatPanes.Pane pane, bool atTop, bool atRight)
         {
             this.pane = pane;
+            this.atTop = atTop;
+            this.atRight = atRight;
             ClipToBounds = true;
-            var header = new PaneHeader(pane, atTop, atRight);
+            header = new PaneHeader(pane, atTop, atRight);
             body = pane.Key is string key ? owner.Chat(key, pane.Id) : new PanePicker(pane.Id);
-            var dock = new DockPanel();
             DockPanel.SetDock(header, Dock.Top);
             dock.Children.Add(header);
             dock.Children.Add(body);
@@ -273,7 +395,7 @@ public sealed class ChatPanesView : Panel
             // 左边栏里再点一个已经开成标签的会话：标签和下面的对话区外框一起闪主题色（11-22：只闪标签不显眼）
             // 只框下面的对话区、不框标签栏那一行（标签自己闪，两段连成一体；同 Mac，11-22 截图）
             if (pane.Key is string flashKey)
-                Children.Add(new PaneFlashRing(flashKey, header) { Margin = new Thickness(0, header.Height, 0, 0) });
+                Children.Add(ring = new PaneFlashRing(flashKey, header) { Margin = new Thickness(0, header.Height, 0, 0) });
             overlay.Res(Border.BackgroundProperty, "AccentFill10").Res(Border.BorderBrushProperty, "AccentEdge40");
             overlay.Child = hint.HAlign(HorizontalAlignment.Center);
             Children.Add(overlay);
@@ -283,6 +405,22 @@ public sealed class ChatPanesView : Panel
             AddHandler(DragDrop.DropEvent, Drop);
             // 在这一块里按下去（点消息、点输入框、拖滚动条……）：它就是当前块，接着弹的窗（文件、会话信息、确认……）对着它居中
             AddHandler(PointerPressedEvent, (_, _) => { ChatPanes.Shared.Focus(pane.Id); Dialog.Anchor = body; }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
+        }
+
+        /// 这一块开着的还是那个会话，只是标签栏该换了（标题、状态、标签顺序、是不是当前块）：下面的对话页不动
+        /// （摘下再挂回去 Avalonia 要把整列对话重排一遍）。now = 这一块现在的数据（切回这套分屏后是新读出来的对象）
+        public void Refresh(ChatPanes.Pane now)
+        {
+            pane = now;
+            var fresh = new PaneHeader(now, atTop, atRight);
+            DockPanel.SetDock(fresh, Dock.Top);
+            dock.Children[dock.Children.IndexOf(header)] = fresh;
+            header = fresh;
+            if (ring is not null)
+            {
+                var at = Children.IndexOf(ring);
+                Children[at] = ring = new PaneFlashRing(now.Key!, header) { Margin = new Thickness(0, header.Height, 0, 0) };
+            }
         }
 
         protected override Size ArrangeOverride(Size final)
@@ -857,15 +995,21 @@ public sealed class PaneTab : Control
     public override void Render(DrawingContext context)
     {
         var rect = new Rect(Bounds.Size);
+        // 群的标签带一点暖色，和会话的标签分得开：选中时接着群聊页的底色，没选中时一层淡底（同 Mac）
+        var group = key?.StartsWith(MainModel.GroupPrefix) == true;
         if (active)
         {
             var shape = Shape(rect, open: false);
-            context.DrawGeometry(Palette.Get("ChatBackground"), null, shape);
-            context.DrawGeometry(null, new Pen(Palette.Get("Separator"), 0.5), Shape(rect, open: true));
+            context.DrawGeometry(Palette.Get(group ? "GroupBackground" : "ChatBackground"), null, shape);
+            if (group) using (context.PushOpacity(0.45)) context.DrawGeometry(null, new Pen(Palette.Get("GroupTint"), 0.5), Shape(rect, open: true));
+            else context.DrawGeometry(null, new Pen(Palette.Get("Separator"), 0.5), Shape(rect, open: true));
             // 当前块顶上一道强调色，跟着标签的圆角走：用几何求交（裁剪绘制在离屏截图里会吞掉后面画的字）
             if (focused && several)
                 context.DrawGeometry(Palette.Get("Accent"), null, new CombinedGeometry(GeometryCombineMode.Intersect, shape, new RectangleGeometry(new Rect(0, 0, rect.Width, 2))));
         }
+        else if (group)
+            using (context.PushOpacity(hover ? 0.2 : 0.12))
+                context.DrawRectangle(Palette.Get("GroupTint"), null, new Rect(Foot, 2, rect.Width - Foot * 2, rect.Height - 6), 7, 7);
         else if (hover)
             context.DrawRectangle(Palette.Get("Fill06"), null, new Rect(Foot, 2, rect.Width - Foot * 2, rect.Height - 6), 7, 7);
         if (divider && !hover)

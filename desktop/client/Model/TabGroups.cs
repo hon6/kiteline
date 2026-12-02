@@ -168,6 +168,9 @@ public sealed partial class TabGroupState : ObservableObject
     /// 分屏变了：正显示的那组记下新布局；组里的会话跟分屏对齐（关了标签就从组里拿掉，在组里开了会话就加进来）
     void OnPanesChanged()
     {
+        // 新版界面：分屏是按项目分的那一套，不是这组的——别把正显示的组的成员改成那个项目开着的会话
+        // （12-02 实测：选着「乙」组切到新版界面、点开别的项目，「乙」从 3 个会话变成 1 个）
+        if (Layout.New) return;
         if (Active is not string id) return;
         layouts[id] = ChatPanes.Shared.Snapshot();
         SaveLayouts();
@@ -186,7 +189,8 @@ public sealed partial class TabGroupState : ObservableObject
         var current = Active ?? LooseId;
         var target = id ?? LooseId;
         if (target == current && focus is null) return;
-        layouts[current] = panes.Snapshot();
+        panes.Adopt("g:" + current);
+        if (!Layout.New) layouts[current] = panes.Snapshot();   // 新版界面：正显示的是项目那一套，不是这组的（见 OnPanesChanged）
         JsonObject layout;
         if (id is null) layout = layouts[LooseId] as JsonObject ?? ChatPanes.Columns([]);
         else
@@ -196,7 +200,8 @@ public sealed partial class TabGroupState : ObservableObject
             layout = layouts[id] as JsonObject is { } saved && PaneKeys(saved.Get("root")).ToHashSet().SetEquals(group.Keys) ? saved : ChatPanes.Columns(group.Keys);
         }
         Active = id;
-        panes.Restore(layout);
+        // 带上「这套是谁的」：换下去的那组的对话页留着，切回来直接显示（见 ChatPanes.Retire）
+        if (target == current) panes.Restore(layout); else panes.Restore(layout, "g:" + target);
         if (focus is not null && panes.PaneHolding(focus) is { } holder) panes.Focus(holder.Id);
         SaveLayouts();
         MainModel.Shared.Selection = panes.Focused;
@@ -228,6 +233,7 @@ public sealed partial class TabGroupState : ObservableObject
             layouts[LooseId] = ChatPanes.Columns([]);
             Replace([.. Items, group], sync: false);
             Active = id;
+            panes.Adopt("g:" + id, force: true);   // 正显示的这套现在是新组的
             SaveLayouts();
         }
         else

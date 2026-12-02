@@ -1449,7 +1449,9 @@ struct PeerComputersCard: KLView {
                             HStack(spacing: 5) {
                                 Circle().fill(problems[peer.id] == nil ? Color.green : Color.red).frame(width: 6, height: 6)
                                 Text(problems[peer.id].map { ServerLang.ui($0) }
-                                     ?? L("已互联 · %@", peer.addresses.first.flatMap { URL(string: $0)?.host } ?? ""))
+                                     ?? (PeerComputers.shared.route(peer.id) == "relay"
+                                         ? L("已互联 · 经 Kiteline 中继")
+                                         : L("已互联 · %@", peer.addresses.first.flatMap { URL(string: $0)?.host } ?? "")))
                                     .lineLimit(1)
                             }
                             .font(.app(size: 11)).foregroundStyle(.secondary)
@@ -1502,7 +1504,7 @@ struct AddPeerCard: KLView {
     var klBody: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("添加 Kiteline 电脑").font(.app(size: 13, weight: .semibold))
-            Text("在那台电脑上打开 Kiteline「设置 → 手机访问」，填入它的地址和页面上显示的 6 位验证码，再到那台电脑上点「允许」。两台电脑之间直接连接（局域网、公网 IP 或你自己的组网），不经过 Kiteline 的中继。")
+            Text("在那台电脑上打开 Kiteline「设置 → 手机访问」，填入它的地址和页面上显示的 6 位验证码，再到那台电脑上点「允许」。两台电脑之间先直接连接（局域网、公网 IP 或你自己的组网，免费），都连不上（不在同一网络、对方没有公网地址）时，开通了 Kiteline Pro 的电脑会自动经 Kiteline 中继连接；不知道地址时，地址留空、只填验证码，也会经中继添加。")
                 .font(.app(size: 11.5)).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if !finder.found.isEmpty {
@@ -1518,7 +1520,7 @@ struct AddPeerCard: KLView {
                     }
                 }
             }
-            TextField("地址（IP 或域名，如 192.168.1.20；端口不是 8766 时写成 IP:端口）", text: $address)
+            TextField("地址（IP 或域名，如 192.168.1.20；端口不是 8766 时写成 IP:端口；留空则经中继）", text: $address)
                 .klOnChange(of: address) { _, _ in if picked != nil, !busy { fingerprint = nil; picked = nil } }
             TextField("6 位验证码", text: $code)
             if !message.isEmpty {
@@ -1529,7 +1531,7 @@ struct AddPeerCard: KLView {
                 Button("取消") { finder.stop(); done() }.tarsButton()
                 Button(busy ? "等待对方电脑确认…" : "添加") { add() }
                     .tarsButton(prominent: true)
-                    .disabled(busy || address.trimmingCharacters(in: .whitespaces).isEmpty || code.filter(\.isNumber).count != 6)
+                    .disabled(busy || code.filter(\.isNumber).count != 6)
             }
         }
         .textFieldStyle(.roundedBorder)
@@ -1551,7 +1553,9 @@ struct AddPeerCard: KLView {
 
     private func add() {
         busy = true
-        message = L("已发出请求，请在那台电脑上点「允许」（60 秒内）")
+        message = address.trimmingCharacters(in: .whitespaces).isEmpty
+            ? L("正在经 Kiteline 中继查找这个验证码对应的电脑…")
+            : L("已发出请求，请在那台电脑上点「允许」（60 秒内）")
         PeerComputers.shared.add(address: address, code: code, fingerprint: fingerprint) { result in
             busy = false
             switch result {

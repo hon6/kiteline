@@ -147,6 +147,7 @@ public sealed class MainWindow : Window
             Prefs.Set("windowHeight", Height);
             Prefs.Save();
         };
+        Closed += (_, _) => panesView?.Dispose();
     }
 
     /// 搭窗口里的内容（第一次、换语言、换界面时）
@@ -448,6 +449,10 @@ public sealed class MainWindow : Window
     }
 
     string? shownKind;
+    /// 分屏那一整块只建一次：换到别的页再回来还是它（对话页、留着的几套分屏都在，见 ChatPanesView）
+    ChatPanesView? panesView;
+    Panel? detailStack;
+    ContentControl? pageHost;
 
     /// 右边显示什么（同 Mac 版 DetailView）
     void UpdateDetail(bool force = false)
@@ -486,9 +491,30 @@ public sealed class MainWindow : Window
         };
         if (kind == shownKind && !force) return;
         shownKind = kind;
-        detail.Content = kind switch
+        // 右边是一摞：分屏那一整块始终留在界面里，换到别的页时只是藏起来（摘下再挂回要整块重排，约 0.3 秒，
+        // 12-02 实测切到空项目再切回来就慢在这）；别的页放在它上面那层
+        if (detail.Content is not Panel stack || stack != detailStack || force)
         {
-            "chat" => new ChatPanesView(),
+            // 新搭的窗口内容、换了外观：分屏整块重建
+            panesView?.Dispose();
+            panesView = null;
+            pageHost = new ContentControl();
+            detailStack = new Panel();
+            detailStack.Children.Add(pageHost);
+            detail.Content = detailStack;
+        }
+        if (kind == "chat")
+        {
+            if (panesView is null) detailStack!.Children.Insert(0, panesView = new ChatPanesView());
+            panesView.Shown = true;
+            pageHost!.Content = null;
+            pageHost.IsVisible = false;
+            return;
+        }
+        if (panesView is not null) panesView.Shown = false;
+        pageHost!.IsVisible = true;
+        pageHost.Content = kind switch
+        {
             "today" => Pages.Today(),
             "history" => Pages.History(),
             "usage" => Pages.Usage(),
@@ -557,19 +583,58 @@ public sealed class MainWindow : Window
     }
 }
 
-/// 新版界面项目里没有标签时右边的页：这个项目最近的历史会话，默认 6 条，「查看更多」每次加 10 条（同 Mac 版 ProjectHistoryEmpty）
+/// 新版界面项目里没有标签时右边的页：上面是这个项目正在跑、还没开成标签的会话（12-02），
+/// 下面是最近的历史会话，默认 6 条，「查看更多」每次加 10 条（同 Mac 版 ProjectHistoryEmpty）
 public sealed class ProjectHistoryView : Panel
 {
     readonly string projectId;
     int shown = 6;
+    bool pending;
 
     public ProjectHistoryView(string projectId)
     {
         this.projectId = projectId;
-        Layout.SideChanged += Build;
-        DetachedFromVisualTree += (_, _) => Layout.SideChanged -= Build;
+        Layout.SideChanged += Schedule;
+        ChatPanes.Shared.OpenKeysChanged += Schedule;
+        AppModel.Shared.PropertyChanged += SessionsChanged;
+        DetachedFromVisualTree += (_, _) =>
+        {
+            Layout.SideChanged -= Schedule;
+            ChatPanes.Shared.OpenKeysChanged -= Schedule;
+            AppModel.Shared.PropertyChanged -= SessionsChanged;
+        };
         Build();
         if (ProjectList.Get(projectId) is { } p && !SideProjects.Recent.ContainsKey(projectId)) _ = SideProjects.LoadRecent(p);
+    }
+
+    void SessionsChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(AppModel.Sessions)) Schedule();
+    }
+
+    void Schedule()
+    {
+        if (pending) return;
+        pending = true;
+        Avalonia.Threading.Dispatcher.UIThread.Post(() => { pending = false; Build(); }, Avalonia.Threading.DispatcherPriority.Background);
+    }
+
+    /// 正在跑、没开成标签的：待确认 > 正在工作 > 空闲，同级按最近活动
+    List<SessionInfo> Unopened() =>
+        ProjectList.Get(projectId) is { } p
+            ? ProjectList.Live(p).Where(s => !ChatPanes.Shared.IsOpen(s.Key))
+                .OrderBy(s => s.IsWaiting ? 0 : s.IsBusy ? 1 : 2).ThenByDescending(s => s.UpdatedAt ?? 0).ToList()
+            : [];
+
+    /// 一行（排法同下面的历史行）：标题（最多两行）；第二行设备 · 状态（待确认橙色、正在工作主题色，同左边栏），右边时间
+    static Control LiveRow(SessionInfo s)
+    {
+        var (state, color) = s.IsWaiting ? (L("待确认"), "Orange") : s.IsBusy ? (L("正在工作"), "Accent") : (L("空闲"), "Text3");
+        var title = Ui.Text(s.Title, 12, color: "Text", lines: 2).Wrap();
+        title.MaxHeight = 34;
+        var sub = Ui.H(0, Ui.Text(string.IsNullOrEmpty(s.SourceName) ? "" : s.SourceName + " · ", 10.5, color: "Text3"), Ui.Text(state, 10.5, color: color).Trim());
+        var row = Ui.H(8, Ui.VFill(2, title, sub).Grow(), Ui.Text(Format.Short(s.UpdatedAt), 10.5, color: "Text3"));
+        return new Tap(row, () => MainModel.Shared.Pick(s.Key), SideMetric.Radius) { Padding = new Thickness(SideMetric.Pad, 5) }.Keys("Transparent", "Fill05", "Fill08");
     }
 
     void Build()
@@ -577,6 +642,14 @@ public sealed class ProjectHistoryView : Panel
         Children.Clear();
         SideProjects.Recent.TryGetValue(projectId, out var past);
         var body = new StackPanel { Spacing = 14, MaxWidth = 520, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        var live = Unopened();
+        if (live.Count > 0)
+        {
+            body.Children.Add(Ui.Text(L("进行中"), 17, FontWeight.SemiBold).HAlign(HorizontalAlignment.Center));
+            var rows = new StackPanel { Spacing = 2, Margin = new Thickness(0, 0, 0, 10) };
+            foreach (var s in live) rows.Children.Add(LiveRow(s));
+            body.Children.Add(rows);
+        }
         body.Children.Add(Ui.Text(L("历史会话"), 17, FontWeight.SemiBold).HAlign(HorizontalAlignment.Center));
         if (past is null) body.Children.Add(new SkeletonView(SkeletonKind.Rows, 3));
         else if (past.Count == 0) body.Children.Add(Ui.Text(L("这个项目还没有历史会话"), 13, color: "Text2").HAlign(HorizontalAlignment.Center));

@@ -53,6 +53,7 @@ struct RemotePane: KLView {
                     Text("无法直连时经中继转发，中继仅转发加密数据，无法查看内容。默认使用 Kiteline 官方中继（上海）；如需使用自建中继，请填写其地址，例如 https://relay.example.com。修改后，手机将在下次连接时自动切换。")
                         .foregroundStyle(.secondary)
                 }
+                peerRelaySection
             }
         }
         .klFormStyleGrouped()
@@ -77,6 +78,59 @@ struct RemotePane: KLView {
         }
     }
 
+    /// 电脑之间经中继（多 agent 协作第三期）：这台电脑的 Kiteline Pro 状态和开通引导。电脑端不卖，在 iPhone / 小程序上买过就算
+    private var peerRelaySection: some View {
+        Section {
+            KLLabeledContent("Kiteline Pro") {
+                HStack(spacing: 6) {
+                    Circle().fill(model.pro ? Color.green : Color.secondary.opacity(0.5)).frame(width: 8, height: 8)
+                    Text(model.pro ? L("已开通，有效期至 %@", model.untilText) : L("未开通"))
+                }
+            }
+            if !model.pro {
+                HStack(alignment: .top, spacing: 14) {
+                    if let url = ProPass.shared.bindCodeURL {
+                        AsyncImage(url: url) { phase in
+                            if let image = phase.image {
+                                image.resizable().interpolation(.high).scaledToFit()
+                            } else {
+                                // 取不到小程序码（没联网、服务器暂时不可用）：写明，别留一块空白
+                                RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.08))
+                                    .overlay(Text(phase.error == nil ? L("正在加载小程序码…") : L("小程序码加载失败，请点「刷新状态」重试"))
+                                        .font(.app(size: 10.5)).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(8))
+                            }
+                        }
+                        .id(model.checking ? "loading" : url.absoluteString)
+                        .frame(width: 112, height: 112)
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("开通方式").font(.app(size: 12, weight: .semibold))
+                        Text("1. 已在 iPhone 或 iPad 上订阅：打开 Kiteline 连接这台电脑一次，即自动开通。")
+                        Text("2. 已在微信小程序中订阅：在小程序中连接这台电脑一次，即自动开通。")
+                        Text("3. 尚未订阅：用微信扫描左侧小程序码，订阅后即为这台电脑开通。")
+                    }
+                    .font(.app(size: 12))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.vertical, 4)
+            }
+            HStack {
+                if let error = model.proError, !error.isEmpty, !model.pro {
+                    Text(error).font(.app(size: 11)).foregroundStyle(.secondary).lineLimit(2)
+                }
+                Spacer()
+                Button(model.checking ? L("正在查询…") : L("刷新状态")) { model.refreshPro() }
+                    .disabled(model.checking)
+            }
+        } header: {
+            Text("电脑之间经中继")
+        } footer: {
+            Text("互联的电脑在同一网络中，或可通过公网地址、自建组网直接连接时，免费使用。都无法直接连接时，经 Kiteline 中继连接（端到端加密），需要 Kiteline Pro。电脑端不单独购买，在 iPhone、iPad 或微信小程序上订阅即可。")
+                .foregroundStyle(.secondary)
+        }
+    }
+
     private var label: String {
         switch model.status.state {
         case "online": return L("已连接，手机可通过外部网络连接")
@@ -92,15 +146,32 @@ final class RemoteModel: ObservableObject {
     @Published var status = P2P.shared.status
     @Published var enabled = AppState.shared.config.mobile.remoteEnabled
     @Published var phones: [String] = []
+    @Published var pro = ProPass.shared.isPro
+    @Published var untilText = ""
+    @Published var proError: String?
+    @Published var checking = false
 
     init() {
         P2P.shared.onChange = { [weak self] status in self?.status = status }
+        ProPass.shared.onChange = { [weak self] in self?.reload() }
         reload()
+        ProPass.shared.refresh(force: false) { [weak self] _ in self?.reload() }
     }
 
     func reload() {
         status = P2P.shared.status
         phones = DeviceStore.shared.all.filter { $0.p2pId != nil }.map(\.name)
+        pro = ProPass.shared.isPro
+        untilText = ProPass.shared.until.map { DateFormatter.localizedString(from: $0, dateStyle: .medium, timeStyle: .none) } ?? ""
+        proError = ProPass.shared.lastError
+    }
+
+    func refreshPro() {
+        checking = true
+        ProPass.shared.refresh(force: true) { [weak self] _ in
+            self?.checking = false
+            self?.reload()
+        }
     }
 
     func setEnabled(_ on: Bool) {

@@ -262,7 +262,7 @@ struct StatusBar: KLView {
                 }
                 TarsLimitsStrip(json: stats.limits).padding(.leading, 6)
             }
-            .limitsHover(above: !top)
+            .limitsHover(above: !top) { model.selection = KitelineModel.usageID }
             .layoutPriority(-1)
             .tourAnchor("status.usage")
             StatusItem(help: L("刷新额度")) { stats.refresh() } label: {
