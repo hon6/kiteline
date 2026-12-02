@@ -54,32 +54,28 @@ public sealed partial class ChatStore : ObservableObject
     string liveBlock = "", liveText = "";
     double liveTs;
     int liveN;
-    /// 电脑说这一块说完了：记录里那条（几乎同时到）到了再撤，免得中间空一下；3 秒还没到也撤
-    bool liveEnding;
+    /// 说完了、还在等记录的几块（id = live~块）：Claude Code 攒一批才把记录写下去，11-29 实测比「说完了」晚 8 秒多，
+    /// 以前 3 秒就撤，这句话显示出来又消失、过一会儿才跟着后面的工具一起出来。记录里同样的文字到了再撤，最多留 60 秒（同 iOS 版）
+    List<ChatItem> held = [];
+    /// 记录里已经有了的块：电脑隔一会儿补发的整段别再把它画出来
+    readonly HashSet<string> doneBlocks = [];
 
     /// 电脑推来的 live 事件：text 是整段（新的一块、或隔一会儿补一次），append 是接在后面的（n 接不上就等下一次整段）
     public void ApplyLive(JsonNode json)
     {
         if (json.Bool("clear") == true)
         {
-            if (live is null || liveEnding) return;
-            liveEnding = true;
-            var block = liveBlock;
-            Avalonia.Threading.DispatcherTimer.RunOnce(() =>
-            {
-                if (!liveEnding || liveBlock != block) return;
-                live = null;
-                liveEnding = false;
-                Revision++;
-            }, TimeSpan.FromSeconds(3));
+            if (live is not null) { Hold(live); Revision++; }
             return;
         }
-        if (json.Str("id") is not string id || json.Str("kind") is not string kind || json.Int("n") is not int n) return;
+        if (json.Str("id") is not string id || json.Str("kind") is not string kind || json.Int("n") is not int n || doneBlocks.Contains(id)) return;
         if (json.Str("text") is string text)
         {
+            // 换了一块（中间没收到 clear）：上一块也留着等记录
+            if (live is not null && liveBlock != id) Hold(live);
             // 排在已有内容后面：用电脑上这一块开始的时刻（和记录同一个钟），不早于已有的最后一条
             if (live is null || liveBlock != id)
-                liveTs = Math.Max(json.Num("at") ?? 0, (items.Values.Select(i => i.Ts ?? 0).DefaultIfEmpty(0).Max()) + 1);
+                liveTs = Math.Max(json.Num("at") ?? 0, items.Values.Concat(held).Select(i => i.Ts ?? 0).DefaultIfEmpty(0).Max() + 1);
             liveText = text;
         }
         else if (json.Str("append") is string append && live is not null && liveBlock == id && n == liveN + 1)
@@ -88,7 +84,6 @@ public sealed partial class ChatStore : ObservableObject
             return;
         liveBlock = id;
         liveN = n;
-        liveEnding = false;
         live = ChatItem.Parse(new JsonObject { ["t"] = kind, ["id"] = "live", ["ts"] = liveTs, ["text"] = liveText, ["detail"] = id });
         Revision++;
     }
@@ -107,21 +102,82 @@ public sealed partial class ChatStore : ObservableObject
             items[item.Id] = item;
         }
         if (!any) return;
+        PlaceQueued(incoming);
         if (users.Count > 0 && pending.Count > 0) Settle(users);
-        if (liveEnding && items.Values.Count > 0 && incoming.Any(i => i.T is "text" or "thinking" or "tool"))
+        if (held.Count > 0) held = SettleHeld(held, incoming.ToList());
+        // 记录先到、clear 还没来（Claude Code 说完最后一块时两者几乎同时）：正在长的那块也撤，不然同一段话出现两遍（11-30 反馈，同 iOS 版）
+        if (live is not null && Recorded(live, incoming))
         {
+            if (live.Detail is string block) doneBlocks.Add(block);
             live = null;
-            liveEnding = false;
         }
         // 发的 /goal：对话里出了「已设定目标」这类提示就算到了（Codex 的目标不当成一句话回显）
         if (goalNoted) pending = pending.Where(p => p.IsFailed || !p.Text.StartsWith("/goal")).ToList();
         Revision++;
     }
 
+    /// Claude 忙时插进来的话（记录里是 queued_command，watcher 标 queued）：时间是你发出的时刻，记录里却写在 Claude 读到它的位置。
+    /// 按时间排会跳到它读到之前做的那些步骤上面；挪到记录里它前面那一行之后，和 Claude 读到它的先后一致（12-01 反馈，同 iOS placeQueued）
+    void PlaceQueued(IEnumerable<ChatItem> incoming)
+    {
+        foreach (var item in incoming)
+        {
+            if (item.T != "user" || item.Queued != true || item.Id.StartsWith('o') || item.Ts is not double ts) continue;
+            var before = items.Values.Where(i => !i.Id.StartsWith('o') && i.Offset < item.Offset && i.Ts is not null).Select(i => i.Ts!.Value)
+                .DefaultIfEmpty(double.MinValue).Max();
+            if (before > ts) item.Ts = before;
+        }
+    }
+
+    void Hold(ChatItem item)
+    {
+        live = null;
+        if (string.IsNullOrWhiteSpace(item.Text)) return;
+        // 记录里已经有这段了（记录比 clear 先到）：不用再留，留着就是重复的一条、要等 60 秒才消失
+        if (Recorded(item, items.Values)) return;
+        var id = "live~" + (item.Detail ?? "");
+        held.Add(ChatItem.Parse(new JsonObject { ["t"] = item.T, ["id"] = id, ["ts"] = item.Ts, ["text"] = item.Text, ["detail"] = item.Detail }));
+        Avalonia.Threading.DispatcherTimer.RunOnce(() =>
+        {
+            if (held.RemoveAll(h => h.Id == id) > 0) Revision++;
+        }, TimeSpan.FromSeconds(60));
+    }
+
+    /// 记录里出现同样开头的文字就算到了；记录按顺序写，后面那块到了，它前面留着的（思考等）也一起撤。
+    /// 最前面留着的思考：记录里的思考常常没有文字（对不上），来了思考 / 文字 / 工具就撤
+    /// 这块文字记录里已经有了：同样开头、时间不早于这块开始前两分钟（防止撞上以前说过的同一句话）
+    internal static bool Recorded(ChatItem item, IEnumerable<ChatItem> list)
+    {
+        if (item.T != "text") return false;
+        var trimmed = (item.Text ?? "").Trim();
+        if (trimmed.Length == 0) return false;
+        var head = trimmed.Length > 40 ? trimmed[..40] : trimmed;
+        var since = (item.Ts ?? 0) - 120_000;
+        return list.Any(i => i.T == "text" && (i.Ts ?? double.MaxValue) >= since && (i.Text ?? "").Trim().StartsWith(head, StringComparison.Ordinal));
+    }
+
+    internal static List<ChatItem> SettleHeld(List<ChatItem> held, List<ChatItem> incoming)
+    {
+        var texts = incoming.Where(i => i.T == "text").Select(i => (i.Text ?? "").Trim()).ToList();
+        var cut = -1;
+        for (var index = 0; index < held.Count; index++)
+        {
+            if (held[index].T != "text") continue;
+            var trimmed = (held[index].Text ?? "").Trim();
+            var head = trimmed.Length > 40 ? trimmed[..40] : trimmed;
+            if (texts.Any(t => t.StartsWith(head, StringComparison.Ordinal))) cut = index;
+        }
+        var rest = held.Skip(cut + 1).ToList();
+        if (incoming.Any(i => i.T is "text" or "thinking" or "tool"))
+            while (rest.Count > 0 && rest[0].T == "thinking") rest.RemoveAt(0);
+        return rest;
+    }
+
     public void Reset()
     {
         live = null;
-        liveEnding = false;
+        held = [];
+        doneBlocks.Clear();
         items.Clear();
         results.Clear();
         HasMore = true;
@@ -135,18 +191,30 @@ public sealed partial class ChatStore : ObservableObject
     /// 发出去的消息在对话记录里回显了，撤掉本地的「发送中」。
     /// 只认这条发出之后才有的用户消息（两边的钟可能差一点，放宽两分钟）：以前只比文字，重连、重新加载历史时早先发过的同样的话
     /// （「继续」「好的」）被当成回显，还没送到的这条就被悄悄撤掉、也不再重发（11-20 反馈，同 iOS）
+    /// 一条回显只撤一条（最早发的那条），用过的记下来、再对一遍时不再拿它撤别的。以前一条回显能撤掉所有对得上的：
+    /// 纯图片的文字是空的、只看回显带不带图，第一张图一回显，还在上传、还在排队的别的图片也跟着没了（12-01 反馈，同 iOS）
+    readonly HashSet<string> echoed = new();
+
     void Settle(List<ChatItem> users)
     {
-        var before = pending.Count;
-        pending = pending.Where(p =>
+        var settled = new HashSet<string>();
+        foreach (var u in users.OrderBy(u => u.Ts ?? 0).Where(u => !echoed.Contains(u.Id)))
         {
-            if (p.IsFailed) return true;
-            if (p.Voice is not null && p.Text.Length == 0) return true;   // 语音还没转写完，认不出是哪条
-            var head = p.Text.Length > 24 ? p.Text[..24] : p.Text;
-            return !users.Any(u => (u.Ts ?? double.MaxValue) >= p.At - 120_000
-                && (head.Length == 0 ? (u.Images?.Count ?? 0) > 0 : (u.Text ?? "").Contains(head)));
-        }).ToList();
-        if (pending.Count != before) Revision++;
+            var match = pending.Where(p =>
+            {
+                if (p.IsFailed || settled.Contains(p.Id)) return false;
+                if (p.Voice is not null && p.Text.Length == 0) return false;   // 语音还没转写完，认不出是哪条
+                if ((u.Ts ?? double.MaxValue) < p.At - 120_000) return false;
+                var head = p.Text.Length > 24 ? p.Text[..24] : p.Text;
+                return head.Length == 0 ? (u.Images?.Count ?? 0) > 0 : (u.Text ?? "").Contains(head);
+            }).OrderBy(p => p.At).FirstOrDefault();
+            if (match is null) continue;
+            settled.Add(match.Id);
+            echoed.Add(u.Id);
+        }
+        if (settled.Count == 0) return;
+        pending = pending.Where(p => !settled.Contains(p.Id)).ToList();
+        Revision++;
     }
 
     /// 语音的转写刚回来：回显可能已经先到了，再对一遍
@@ -187,6 +255,16 @@ public sealed partial class ChatStore : ObservableObject
     /// 排队列表收起了
     public bool QueueCollapsed { get; set; }
 
+    /// 电脑说已经不在它队列里的（/api/queue 回 gone）：这台设备手里的队列还没跟上时先不显示，2 分钟后作废（同 iOS queueGone）
+    readonly Dictionary<string, DateTime> queueGone = new();
+
+    public void MarkQueueGone(string qid)
+    {
+        var now = DateTime.Now;
+        foreach (var k in queueGone.Where(g => now - g.Value >= TimeSpan.FromMinutes(2)).Select(g => g.Key).ToList()) queueGone.Remove(k);
+        queueGone[qid] = now;
+    }
+
     /// 输入框上方排队列表的一行：电脑队列里的（Editable，能上移、下移、编辑、删除）或这台设备刚发、还没在队列里出现的（只能强插）
     /// Sending：还在发往电脑的路上（发的时候 Claude 正忙，先列在这里），还不能强插
     public sealed record QueueRow(string Id, string Text, bool Editable, bool Sending = false);
@@ -194,12 +272,17 @@ public sealed partial class ChatStore : ObservableObject
     /// 排队列表：电脑给了队列就按它（加上刚发、还没出现在里面的）；老版本（没有队列）列这台设备记下的排队消息（同 iOS）
     public List<QueueRow> QueueRows(SessionInfo? session)
     {
-        var mine = pending.Where(p => p.InQueueStrip).ToList();
-        if (session?.Queue is not { } queue) return mine.Select(p => new QueueRow(p.Qid ?? p.Id, p.Text, false, p.State == SendState.Sending)).ToList();
-        if (QueueDraft is { } draft && DateTime.Now - draft.At < TimeSpan.FromSeconds(4)) queue = draft.Items;
+        var now = DateTime.Now;
+        var gone = queueGone.Where(g => now - g.Value < TimeSpan.FromMinutes(2)).Select(g => g.Key).ToHashSet();
+        var mine = pending.Where(p => p.InQueueStrip && !gone.Contains(p.Qid ?? p.Id)).ToList();
+        // 纯图片还在上传时文字是空的，这一行只剩个转圈：写上「[图片]」
+        static string Label(PendingSend p) => p.Text.Length == 0 && p.Previews.Count > 0 ? Lang.L("[图片]") : p.Text;
+        if (session?.Queue is not { } queue) return mine.Select(p => new QueueRow(p.Qid ?? p.Id, Label(p), false, p.State == SendState.Sending)).ToList();
+        if (QueueDraft is { } draft && now - draft.At < TimeSpan.FromSeconds(4)) queue = draft.Items;
+        queue = queue.Where(q => !gone.Contains(q.Id)).ToList();
         var known = queue.Select(q => q.Id).ToHashSet();
         return queue.Select(q => new QueueRow(q.Id, q.Text, true))
-            .Concat(mine.Where(p => !p.Seen && !known.Contains(p.Qid ?? "")).Select(p => new QueueRow(p.Qid ?? p.Id, p.Text, false, p.State == SendState.Sending))).ToList();
+            .Concat(mine.Where(p => !p.Seen && !known.Contains(p.Qid ?? "")).Select(p => new QueueRow(p.Qid ?? p.Id, Label(p), false, p.State == SendState.Sending))).ToList();
     }
 
     /// 往前翻页的位置
@@ -226,8 +309,10 @@ public sealed partial class ChatStore : ObservableObject
     /// 行只跟会话在忙 / 等确认 / 空闲有关
     public List<ChatRow> Rows(string? activity)
     {
-        if (live is null) return ChatLayout.Build(items, results, pending, activity, Expanded, NewSince);
-        var all = new Dictionary<string, ChatItem>(items) { [live.Id] = live };
+        if (live is null && held.Count == 0) return ChatLayout.Build(items, results, pending, activity, Expanded, NewSince);
+        var all = new Dictionary<string, ChatItem>(items);
+        foreach (var item in held) all[item.Id] = item;
+        if (live is not null) all[live.Id] = live;
         return ChatLayout.Build(all, results, pending, activity, Expanded, NewSince);
     }
 }

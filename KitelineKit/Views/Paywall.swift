@@ -144,7 +144,7 @@ struct PaywallView: KLView {
                 if store.purchasing == plan.id {
                     ProgressView().tint(.white)
                 } else {
-                    Text(trial.map { "免费试用 \($0) 天" } ?? "订阅").font(.ui(.headline))
+                    Text(trial.map { L("免费试用 %lld 天", count: $0) } ?? L("立即订阅")).font(.ui(.headline))
                 }
             }
             .foregroundStyle(.white)

@@ -1551,7 +1551,7 @@ try:
     check("mod v3：不再往一轮中间插（session.append 的行 2.1.327 起被标成「不是用户说的」）",
           "$.session.append(" not in mod_ts and "classic.PostToolBatch" not in mod_ts)
     check("mod v4：Claude Code 不收的提交（你在电脑上按了停止，回 drop）放回队列；直发、强插被丢回 dropped，alive 标 v4；会话重开接着排",
-          "v: 7" in mod_ts and ".drop !== undefined" in mod_ts and "requeue($, q)" in mod_ts and mod_ts.count("result = 'dropped'") == 2
+          "v: 9" in mod_ts and ".drop !== undefined" in mod_ts and "requeue($, q)" in mod_ts and mod_ts.count("result = 'dropped'") == 2
           and "startedAt - q.at < 1800 * 1000" in mod_ts and hasattr(W.Watcher, "bridge_dropped"))
     note = {"type": "attachment", "timestamp": ts(1), "attachment": {"type": "plugin_note", "plugin": "kiteline",
             "content": ["\u200b现在部署"], "sentAs": "system"}}
@@ -1565,7 +1565,7 @@ try:
           and not any(W.bridge_typeable(x) for x in ("/compact", "!ls", "# 记住", "@file", "看看 @src/ma", "", "  ")))
     check("mod：排队的话写进 <会话>.queue.json，认 queue 指令（move / edit / delete / now），alive 标 v2",
           "queue.json" in mod_ts and "item.op === 'queue'" in mod_ts and all("item.action === '%s'" % a in mod_ts for a in ("move", "edit", "delete", "now"))
-          and "v: 7" in mod_ts and set(W.BRIDGE_QUEUE_ACTIONS) == {"move", "edit", "delete", "now", "hold"} and "queue" in W.BRIDGE_OPS)
+          and "v: 9" in mod_ts and set(W.BRIDGE_QUEUE_ACTIONS) == {"move", "edit", "delete", "now", "hold"} and "queue" in W.BRIDGE_OPS)
     # 忙时切模型 / 思考等级不排队（11-20）：记进 over，turn.step 里这一轮接下来的请求按新的发；这一轮做完先执行命令本身再交排着的话
     check("mod：忙时的 /model、/effort 不进排队列表，下一次模型请求起生效，这一轮做完再执行命令本身",
           "if (turn && slash && instant(slash))" in mod_ts and "on('turn.step', async function* ($, e, next)" in mod_ts
@@ -1582,8 +1582,10 @@ try:
           and "const stop = later.findIndex(q => held(q, now))" in mod_ts and "if (release) await flushIdle($)" in mod_ts
           and "const { held: _held, cmd: _cmd, ...rest } = later[at]" in mod_ts and "const HOLD_MS = 10 * 60 * 1000" in mod_ts
           and "later.push({ ...q, held: undefined, n: ++seq })" in mod_ts)
-    check("简版项目列表不和统计排一队（HEAVY_CMDS 里没有 projects，仍在 SLOW_CMDS）",
-          "projects" not in W.HEAVY_CMDS and "projects" in W.SLOW_CMDS and "project_overview" in W.HEAVY_CMDS)
+    # 项目总览 11-29 起也不和统计排一队，自己一个闸（_OVERVIEW_GATE）
+    check("简版项目列表、项目总览不和统计排一队（不在 HEAVY_CMDS，仍在 SLOW_CMDS）",
+          "projects" not in W.HEAVY_CMDS and "projects" in W.SLOW_CMDS
+          and "project_overview" not in W.HEAVY_CMDS and "project_overview" in W.SLOW_CMDS)
     q_dir = W.bridge_dir()
     os.makedirs(q_dir, exist_ok=True)
     q_started = int(time.time() * 1000) - 5000
@@ -1654,7 +1656,28 @@ try:
                         continue
                     seen.add(item["id"])
                     got.append(item)
-                    with open(os.path.join(inbox, "%s.ack-%s.json" % (BR_SID, item["id"])), "w") as handle:
+                    ack_path = os.path.join(inbox, "%s.ack-%s.json" % (BR_SID, item["id"]))
+                    text = item.get("text") or ""
+                    if text.startswith("慢："):
+                        # 新插件（v9）：先回「拿到了」，过了 watcher 原来等的时间才给结果
+                        with open(ack_path, "w") as handle:
+                            json.dump({"result": "taken"}, handle)
+
+                        def finish(ack_path=ack_path):
+                            time.sleep(5.5)
+                            with open(ack_path, "w") as handle:
+                                json.dump({"result": "later"}, handle)
+                        threading.Thread(target=finish, daemon=True).start()
+                        continue
+                    if text.startswith("半截："):
+                        # 回执写到一半被读到，随后才写完
+                        with open(ack_path, "w") as handle:
+                            handle.write('{"resu')
+                        time.sleep(0.4)
+                        with open(ack_path, "w") as handle:
+                            json.dump({"result": "later"}, handle)
+                        continue
+                    with open(ack_path, "w") as handle:
                         json.dump({"result": "none" if item["op"] == "perm" else "ok"}, handle)
                 time.sleep(0.1)
 
@@ -1688,6 +1711,74 @@ try:
         other = ask({"cmd": "bridge", "sessionId": BR_SID, "op": "send", "text": "另一条", "bid": "bid-once-2"})
         check("换了编号就是新指令，照常送", other and other.get("bridged") is True and len(got) == before + 2 and got[-1]["text"] == "另一条")
         check("握手里声明 bridge_bid（电脑端据此才敢拿同一个编号重问）", "bridge_bid" in W.FEATURES)
+
+        # 12-02 审查：回执晚到、读到半截、结果不明时都不能让电脑端「改走前台再发一遍」
+        before = len(got)
+        t0 = time.time()
+        slow = ask({"cmd": "bridge", "sessionId": BR_SID, "op": "send", "text": "慢：机器忙，回执 5 秒多才写完"}, timeout=20)
+        check("插件先回了「拿到了」：watcher 接着等到结果（排队 + 编号），不回没接上",
+              slow and slow.get("bridged") is True and slow.get("result") == "later" and slow.get("qid") == got[-1]["id"]
+              and len(got) == before + 1 and time.time() - t0 > 5, "%s %.1f" % (slow, time.time() - t0))
+        half = ask({"cmd": "bridge", "sessionId": BR_SID, "op": "send", "text": "半截：回执读到一半"})
+        check("回执读到半截不当成功：等它写完，照实回排队 + 编号（以前半截算 ok，编号丢了）",
+              half and half.get("result") == "later" and half.get("qid") == got[-1]["id"], str(half))
+        check("握手里声明 bridge_wait、landed", "bridge_wait" in W.FEATURES and "landed" in W.FEATURES)
+        # 同一个编号再问、上一次还没做完：新电脑端（带 wait）拿到 pending 接着问；老的照旧
+        probe = object.__new__(W.Watcher)
+        probe.sessions, probe.live = {BR_SID: {"startedAt": started}}, {BR_SID}
+        sent, real_emit0, real_again = [], W.emit, W.BRIDGE_AGAIN_WAIT
+        W.emit = lambda obj: sent.append(obj)
+        W.BRIDGE_AGAIN_WAIT = 0.3
+        try:
+            W._BRIDGE_CALLS["bid-busy"] = {"done": threading.Event(), "result": None, "at": time.time()}
+            probe.bridge({"cmd": "bridge", "sessionId": BR_SID, "op": "send", "text": "x", "bid": "bid-busy", "wait": True, "id": "w1"})
+            deadline = time.time() + 3
+            while time.time() < deadline and not sent:
+                time.sleep(0.05)
+            check("上一次还在做：回 pending（不带 bridged），电脑端接着问、不改走前台",
+                  sent and sent[0].get("pending") is True and "bridged" not in sent[0] and sent[0].get("id") == "w1", str(sent))
+            del sent[:]
+            W._BRIDGE_CALLS["bid-busy"]["result"] = {"bridged": True, "result": "later", "qid": "q9"}
+            W._BRIDGE_CALLS["bid-busy"]["done"].set()
+            probe.bridge({"cmd": "bridge", "sessionId": BR_SID, "op": "send", "text": "x", "bid": "bid-busy", "wait": True, "id": "w2"})
+            deadline = time.time() + 3
+            while time.time() < deadline and not sent:
+                time.sleep(0.05)
+            check("做完了再问：拿到那一次的结果", sent and sent[0].get("result") == "later" and sent[0].get("qid") == "q9" and sent[0].get("repeat") is True, str(sent))
+        finally:
+            W.emit, W.BRIDGE_AGAIN_WAIT = real_emit0, real_again
+            W._BRIDGE_CALLS.pop("bid-busy", None)
+        # 这句话到了没有：看对话记录里发出时刻之后的 user / queue-operation 行，和插件的排队列表
+        def line(kind, text, ts):
+            body = {"type": kind, "timestamp": ts}
+            body.update({"content": text} if kind == "queue-operation" else {"message": {"role": "user", "content": [{"type": "text", "text": text}]}})
+            return (json.dumps(body, ensure_ascii=False) + "\n").encode()
+        blob = line("user", "把登录页的按钮改成蓝色，其余不动", "2026-12-02T02:00:00.000Z") + line("queue-operation", "整理内存", "2026-12-02T02:10:00.500Z") \
+            + (json.dumps({"type": "assistant", "timestamp": "2026-12-02T02:11:00Z", "message": {"content": [{"type": "text", "text": "再跑一遍测试"}]}}, ensure_ascii=False) + "\n").encode()
+        at = W._iso_ms("2026-12-02T02:10:00Z")
+        check("对话记录里有这句（排队提交的 queue-operation、直接提交的 user 都认）",
+              W.transcript_has(blob, "整理内存", at) and W.transcript_has(blob, "把登录页的按钮改成蓝色，其余不动\n\n[附图] /tmp/a.png"))
+        check("发出时刻之前说过的同一句不算；Claude 自己说的不算；空话不算",
+              not W.transcript_has(blob, "把登录页的按钮改成蓝色，其余不动", at) and not W.transcript_has(blob, "再跑一遍测试") and not W.transcript_has(blob, "  "))
+        with open(os.path.join(inbox, BR_SID + ".queue.json"), "w") as handle:
+            json.dump({"items": [{"id": "q1", "text": "还排着的一句", "at": started + 1000}]}, handle)
+        os.utime(os.path.join(inbox, BR_SID + ".queue.json"), (time.time() + 2, time.time() + 2))
+        W._BRIDGE_ALIVE.clear()
+        with open(alive, "w") as handle:
+            json.dump({"at": started + 300, "v": 9}, handle)
+        check("还排在插件队里的：回 queue；哪儿都没有：回 None",
+              W.message_landed(BR_SID, started, "还排着的一句", None) == "queue" and W.message_landed(BR_SID, started, "从没发过的话", None) is None,
+              str(W.message_landed(BR_SID, started, "还排着的一句", None)))
+        with open(os.path.join(inbox, BR_SID + ".queue.json"), "w") as handle:
+            handle.write('{"items": [{"id": "q1", "te')
+        check("排队列表读到半截：沿用上一次读到的，不当成空（以前各端列表闪没、占位被撤）",
+              [q["id"] for q in W.bridge_queue(BR_SID, started) or []] == ["q1"], str(W.bridge_queue(BR_SID, started)))
+        os.remove(os.path.join(inbox, BR_SID + ".queue.json"))
+        check("排队文件没了：空队列", W.bridge_queue(BR_SID, started) == [])
+        with open(alive, "w") as handle:
+            json.dump({"at": started + 300}, handle)
+        os.utime(alive, (time.time() + 3, time.time() + 3))
+        W._BRIDGE_ALIVE.clear()
 
         # 发消息不排在慢查询后面：慢查询（历史列表、用量报表……）在后台线程算，送进会话的请求由读线程直接分出去
         shell = object.__new__(W.Watcher)

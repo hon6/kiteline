@@ -59,6 +59,7 @@ public sealed class FolderPicker
             Content = crumbs, HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
             VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
         };
+        FilterBar.WheelScroll(crumbScroll);
         var top = Ui.H(8, up, crumbScroll.Shrink(), new Spacer(), filter, more);
 
         scroller = new ScrollViewer { Content = rows.Pad(4), HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };

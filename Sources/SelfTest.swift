@@ -1322,6 +1322,122 @@ extension SelfTest {
                     Log.write("[capture] 队列滑动 \(Int(distance))：可见区域 y=\(Int(view.contentView.bounds.origin.y))")
                 }
             }
+        case "hscrollui":
+            // 横向一排的鼠标交互（11-30）：240 宽小面板里放一排设备胶囊，依次截图：初始（右箭头）、按住拖动后（两边箭头、没触发点击）、
+            // 点一个胶囊后（滚到正中间）、悬停（滚动条常显）。hscrollui:<截图目录>
+            let dir = arg.isEmpty ? NSTemporaryDirectory() : arg
+            let panel = NSPanel(contentRect: NSRect(x: -20000, y: -20000, width: 300, height: 70), styleMask: [.nonactivatingPanel, .titled], backing: .buffered, defer: false)
+            panel.isReleasedWhenClosed = false
+            struct Demo: View {
+                @State var selection = ""
+                var body: some View {
+                    ScopeBar(symbol: "desktopcomputer", allTitle: "全部设备",
+                             options: (1...10).map { .init(id: "d\($0)", title: "设备 \($0)", count: $0) }, selection: $selection, bleed: 12)
+                        .frame(width: 260).padding(.vertical, 12).padding(.horizontal, 20)
+                        .klOnChange(of: selection) { _, new in Log.write("[capture] hscrollui 选中变成 \(new)") }
+                }
+            }
+            panel.contentView = NSHostingView(rootView: Demo())
+            panel.orderFrontRegardless()
+            panel.makeKey()
+            func strip() -> NSScrollView? {
+                var found: NSScrollView?
+                func walk(_ view: NSView) { if found == nil, let s = view as? NSScrollView { found = s }; view.subviews.forEach(walk) }
+                if let root = panel.contentView { walk(root) }
+                return found
+            }
+            func mouse(_ type: NSEvent.EventType, _ point: NSPoint, _ t: TimeInterval) -> NSEvent? {
+                NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: t, windowNumber: panel.windowNumber,
+                                   context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)
+            }
+            func state(_ tag: String) {
+                guard let s = strip(), let a = HScrollAssist.of(s) else { Log.write("[capture] hscrollui \(tag)：没挂上"); return }
+                Log.write("[capture] hscrollui \(tag)：\(a.debugState)，可视宽 \(Int(s.contentView.bounds.width))")
+            }
+            func at(_ d: Double, _ work: @escaping @MainActor () -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + d) { MainActor.assumeIsolated(work) } }
+            at(1.0) { state("初始"); composited(panel, to: dir + "/hs-1-initial.png") }
+            at(1.3) {
+                guard let s = strip() else { return }
+                let start = s.convert(NSPoint(x: s.bounds.midX, y: s.bounds.midY), to: nil)
+                let now = ProcessInfo.processInfo.systemUptime
+                if let down = mouse(.leftMouseDown, start, now) { if !HScrollAssist.handle(down) { panel.sendEvent(down) } }
+                for i in 1...12 {
+                    let p = NSPoint(x: start.x - CGFloat(i) * 10, y: start.y)
+                    if let e = mouse(.leftMouseDragged, p, now + 0.016 * Double(i)) { if !HScrollAssist.handle(e) { panel.sendEvent(e) } }
+                }
+                if let up = mouse(.leftMouseUp, NSPoint(x: start.x - 120, y: start.y), now + 0.5) { if !HScrollAssist.handle(up) { panel.sendEvent(up) } }
+            }
+            at(2.0) { state("拖动 120 后"); composited(panel, to: dir + "/hs-2-dragged.png") }
+            at(2.3) {
+                guard let s = strip() else { return }
+                let p = s.convert(NSPoint(x: s.bounds.maxX - 40, y: s.bounds.midY), to: nil)
+                let now = ProcessInfo.processInfo.systemUptime
+                for (type, t) in [(NSEvent.EventType.leftMouseDown, now), (.leftMouseUp, now + 0.05)] {
+                    if let e = mouse(type, p, t) { if !HScrollAssist.handle(e) { panel.sendEvent(e) } }
+                }
+            }
+            at(3.2) { state("点右边一个之后"); composited(panel, to: dir + "/hs-3-centered.png") }
+            at(3.4) { if let s = strip(), let a = HScrollAssist.of(s), let e = mouse(.mouseMoved, .zero, 0) { a.mouseEntered(with: e) } }
+            at(3.9) { state("悬停"); composited(panel, to: dir + "/hs-4-hover.png"); NSCursor.arrow.set() }
+            at(4.2) { panel.close() }
+            delay = 4.5
+        case "hscrolltest":
+            // KiteHScroll（SwiftUI 横向条）的鼠标滚轮横滚：另开一个 240 宽的小窗放一排放不下的按钮，滚 3 格看位置（11-30）
+            let test = NSWindow(contentRect: NSRect(x: 60, y: 60, width: 240, height: 60), styleMask: [.borderless], backing: .buffered, defer: false)
+            test.alphaValue = 0
+            test.isReleasedWhenClosed = false
+            test.contentView = NSHostingView(rootView: KiteHScroll { HStack { ForEach(0..<12) { Text("按钮 \($0)").padding(6) } } }.frame(width: 240, height: 40))
+            test.orderFrontRegardless()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { MainActor.assumeIsolated {
+                var found: NSScrollView?
+                func walk(_ view: NSView) { if found == nil, let s = view as? NSScrollView { found = s }; view.subviews.forEach(walk) }
+                if let root = test.contentView { walk(root) }
+                guard let scroll = found, let doc = scroll.documentView else { Log.write("[capture] KiteHScroll 没找到滚动视图"); return }
+                let point = scroll.convert(NSPoint(x: scroll.bounds.midX, y: scroll.bounds.midY), to: nil)
+                for lines in [3, 3, -2] {
+                    guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: Int32(-lines), wheel2: 0, wheel3: 0),
+                          let ns = NSEvent(cgEvent: event) else { continue }
+                    let before = scroll.contentView.bounds.origin.x
+                    let took = WheelToHorizontal.route(ns, in: test, at: point)
+                    Log.write("[capture] KiteHScroll 鼠标滚轮 \(lines) 格：接了 \(took)，横向位置 \(Int(before)) → \(Int(scroll.contentView.bounds.origin.x))（内容宽 \(Int(doc.frame.width))，可视 \(Int(scroll.contentView.bounds.width))）")
+                }
+                test.close()
+            } }
+            delay = 1.5
+        case "mousewheel":
+            // 普通鼠标的竖向滚轮（按行、没有手势阶段）在第几个横向条上滚几格：mousewheel:<第几个，从 0 起>,<格数，正 = 往下>
+            // 离屏窗口收不到系统按屏幕坐标派发的事件：横向条是 AppKit 的（筛选条）就交给窗口派发（走真的命中测试），
+            // SwiftUI 的（KiteHScroll）走和本地事件监听同一个分派函数。日志写滚动前后的位置（11-30 鼠标滚轮横滚）
+            let parts = arg.split(separator: ",").map { Int($0) ?? 0 }
+            let index = parts.first ?? 0, lines = parts.count > 1 ? parts[1] : 3
+            var strips: [NSScrollView] = []
+            func walk(_ view: NSView) {
+                if let scroll = view as? NSScrollView, let doc = scroll.documentView, !scroll.isHiddenOrHasHiddenAncestor,
+                   doc.frame.width > scroll.contentView.bounds.width + 1, doc.frame.height <= scroll.contentView.bounds.height + 1 { strips.append(scroll) }
+                view.subviews.forEach(walk)
+            }
+            if let root = window.contentView { walk(root) }
+            Log.write("[capture] 横向条 \(strips.count) 个：" + strips.map { "\(type(of: $0)) 宽 \(Int($0.bounds.width))/\(Int($0.documentView?.frame.width ?? 0))" }.joined(separator: "；"))
+            if index < strips.count {
+                let strip = strips[index]
+                let before = strip.contentView.bounds.origin.x
+                let point = strip.convert(NSPoint(x: strip.bounds.midX, y: strip.bounds.midY), to: nil)
+                // 屏幕坐标就写成窗口里的点：没有窗口的事件，locationInWindow 就是这个点
+                if let event = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: Int32(-lines), wheel2: 0, wheel3: 0),
+                   let ns = NSEvent(cgEvent: { event.location = CGPoint(x: point.x, y: (NSScreen.screens.first?.frame.maxY ?? 0) - point.y); return event }()) {
+                    let hit = window.contentView?.hitTest(ns.locationInWindow)
+                    let swiftUI = String(describing: type(of: strip)).contains("Hosting")
+                    Log.write("[capture] 滚轮事件：位置 \(ns.locationInWindow)（条中心 \(point)），精确 \(ns.hasPreciseScrollingDeltas)，dy \(ns.scrollingDeltaY)，指针下在条内 \(hit.map { $0 === strip || $0.isDescendant(of: strip) } ?? false)")
+                    if swiftUI {
+                        Log.write("[capture] 分派函数接了：\(WheelToHorizontal.route(ns, in: window, at: point))")
+                    } else {
+                        window.sendEvent(ns)
+                    }
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    Log.write("[capture] 鼠标滚轮 \(lines) 格：\(type(of: strip)) 横向位置 \(Int(before)) → \(Int(strip.contentView.bounds.origin.x))")
+                }
+            }
         case "scroll":
             // 在对话区模拟一次触控板滑动：正数往上翻（看更早的），负数往下
             if let view = chatScrollView(in: window.contentView) { swipe(view, by: Double(arg) ?? 600) }

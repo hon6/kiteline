@@ -1438,6 +1438,73 @@ try:
     out = _delivery.send("老 watcher", [], _br_rec(), flaky, True, 0)
     check("老 watcher（不认编号）：不重问，直接改走前台", len(flaky.calls) == 1 and _br_front.calls and _br_front.calls[-1] == ("send", "老 watcher"), (out, flaky.calls))
     del _br_front.calls[:]
+
+    # 12-02 审查：新 watcher（bridge_wait、landed）。没等到回音不等于没送到：同一个编号一直问；实在问不到先核对对话记录，不盲目从前台再发一遍
+    class _BrClock:
+        def __init__(self):
+            self.now = 1000.0
+
+        def time(self):
+            return self.now
+
+        def sleep(self, seconds):
+            self.now += seconds
+
+    class _BrPatient:
+        """script：依次给 bridge 请求的回应（timeout = 超时）；landed：True / False / timeout（问不到）"""
+        def __init__(self, clock, script, landed=None):
+            self.features, self.clock, self.script, self.landed, self.calls = {"bridge_bid", "bridge_wait", "landed"}, clock, list(script), landed, []
+
+        def request(self, payload, timeout=30):
+            self.calls.append(dict(payload))
+            if payload.get("cmd") == "landed":
+                if self.landed == "timeout":
+                    self.clock.sleep(timeout)
+                    raise RuntimeError("请求超时")
+                return {"landed": self.landed, "where": "transcript" if self.landed else None}
+            step = self.script.pop(0) if self.script else "timeout"
+            if step == "timeout":
+                self.clock.sleep(timeout)
+                raise RuntimeError("请求超时")
+            self.clock.sleep(0.2)
+            return step
+
+    _br_time = _delivery.time
+    try:
+        clock = _delivery.time = _BrClock()
+        slow = _BrPatient(clock, ["timeout", {"pending": True}, {"bridged": True, "result": "later", "qid": "q7"}])
+        out = _delivery.send("机器忙", [], _br_rec(), slow, True, 0)
+        bids = {c.get("bid") for c in slow.calls}
+        check("回音慢：同一个编号问到有结果（超时、pending 都接着问），排队编号照实带回，不走前台",
+              out.ok and out.get("later") and out.get("qid") == "q7" and len(slow.calls) == 3 and len(bids) == 1
+              and all(c.get("wait") is True for c in slow.calls) and not _br_front.calls, (out, slow.calls, _br_front.calls))
+        clock = _delivery.time = _BrClock()
+        dead = _BrPatient(clock, [], landed=True)
+        out = _delivery.send("其实送到了", [], _br_rec(), dead, True, 0)
+        asked = [c for c in dead.calls if c.get("cmd") == "landed"]
+        check("一直没回音、对话记录里已经有这条：算送达，不从前台再发一遍",
+              out.ok and out["submitted"] and not out.get("unsure") and len(asked) == 1 and asked[0]["text"] == "其实送到了"
+              and asked[0]["sessionId"] == "br-1" and not _br_front.calls and clock.now - 1000 >= 30, (out, dead.calls[-1], _br_front.calls))
+        clock = _delivery.time = _BrClock()
+        lost = _BrPatient(clock, [], landed=False)
+        out = _delivery.send("确实没到", [], _br_rec(), lost, True, 0)
+        check("一直没回音、对话记录里确实没有：才改走前台", _br_front.calls == [("send", "确实没到")], (out, _br_front.calls))
+        del _br_front.calls[:]
+        clock = _delivery.time = _BrClock()
+        blind = _BrPatient(clock, [], landed="timeout")
+        out = _delivery.send("问都问不到", [], _br_rec(), blind, True, 0)
+        check("连核对都问不到：照实回不确定（unsure），不走前台、不当成功",
+              not out.ok and out.get("unsure") is True and not _br_front.calls, (out, _br_front.calls))
+        refused = _BrPatient(clock, [{"bridged": False}])
+        out = _delivery.send("插件没加载", [], _br_rec(), refused, True, 0)
+        check("watcher 明说没接上：照旧马上走前台（不核对、不多等）", len(refused.calls) == 1 and _br_front.calls == [("send", "插件没加载")], (refused.calls, _br_front.calls))
+        del _br_front.calls[:]
+        check("核对只问 Claude Code 的会话、新 watcher、有文字的消息",
+              _delivery.landed("  ", 1000, _br_rec(), dead) is None and _delivery.landed("x", 1000, _br_rec(), _BrFlaky({"bridge_bid"})) is None
+              and _delivery.landed("x", 1000, _br_rec(), None) is None and _delivery.landed("x", 1000, _br_rec(), dead) is True)
+    finally:
+        _delivery.time = _br_time
+
     out = _delivery.send("等确认时也能发", [], _br_rec("waiting"), src, True, 0)
     check("等确认时发：不按回车，排在确认之后（不再拒绝）", out.ok and src.calls[-1]["text"] == "等确认时也能发", out)
     out = _delivery.send("只填不提交", [], _br_rec(), src, False, 0)
@@ -1978,6 +2045,144 @@ try:
     check("恢复会话不带启动设置", "launch" not in _nl_s.sent[-1], _nl_s.sent[-1])
 finally:
     _nl_delivery.DRY_RUN, _nl_rs.claude_environment, _nl_ew.settle, _nl_app.HOSTED_SETTING[0] = _nl_saved
+
+print("== 项目总览：重启后先用存盘的、后台问新的；没答上来的电脑不算在 answered 里")
+import json as _pc_json  # noqa: E402
+import threading as _pc_threading  # noqa: E402
+import time as _pc_time  # noqa: E402
+from kiteline import aggregate as _pc_ag, config as _pc_config  # noqa: E402
+
+
+class _PcSource:
+    live, kind = True, "ssh"
+
+    def __init__(self, source_id, reply=None, delay=0.0):
+        self.id, self.name, self.reply, self.delay, self.asked = source_id, source_id, reply, delay, 0
+
+    def request(self, payload, timeout=30):
+        self.asked += 1
+        _pc_time.sleep(self.delay)
+        if self.reply is None:
+            raise RuntimeError("超时")
+        return {"projects": self.reply}
+
+
+class _PcStore:
+    lock = _pc_threading.Lock()
+    records = []
+
+    def __init__(self, *sources):
+        self.sources = {s.id: s for s in sources}
+
+
+_pc_config.write_private(_pc_ag._projects_file(), _pc_json.dumps({"vm": [{"cwd": "/old", "lastActive": 1, "exists": True}]}))
+_pc_ag._PROJECTS_CACHE.clear()
+_pc_ag._PROJECTS_SEEDED[0] = False
+_pc_vm = _PcSource("vm", [{"cwd": "/new", "lastActive": 2, "exists": True}], delay=0.4)
+_pc_bad = _PcSource("bad", None)
+_pc_store = _PcStore(_pc_vm, _pc_bad)
+_pc_t = _pc_time.time()
+_pc_r = _pc_ag.projects(_pc_store, detail=True)
+check("重启后第一次不等那台电脑，直接给存盘的", _pc_time.time() - _pc_t < 0.3 and [p["cwd"] for p in _pc_r["projects"]] == ["/old"],
+      (_pc_time.time() - _pc_t, _pc_r))
+check("用缓存的算答上来了、超时的不算，后台在问新的", _pc_r["answered"] == ["vm"] and _pc_r["refreshing"] is True and len(_pc_r["errors"]) == 1, _pc_r)
+_pc_time.sleep(0.8)
+_pc_r = _pc_ag.projects(_pc_store, detail=True)
+check("后台问到了就换成新的，不再重复问", [p["cwd"] for p in _pc_r["projects"]] == ["/new"] and _pc_r["refreshing"] is False and _pc_vm.asked == 1,
+      (_pc_r, _pc_vm.asked))
+check("新的存了盘（下次重启垫底）", _pc_config.read_json(_pc_ag._projects_file(), {}).get("vm", [{}])[0].get("cwd") == "/new")
+
+print("== 语音发送按消息编号去重（12-01 换网络时同一段录音进了会话 5 遍）")
+import base64 as _vd_b64  # noqa: E402
+import threading as _vd_th  # noqa: E402
+import time as _vd_time  # noqa: E402
+from types import SimpleNamespace as _VdNS  # noqa: E402
+from kiteline import server as _vd_server  # noqa: E402
+
+_vd_sent, _vd_heard = [], []
+
+
+class _VdOutcome(dict):
+    ok = property(lambda self: self["ok"])
+
+
+def _vd_send(text, attachments, record, source, submit, siblings):
+    _vd_sent.append(text)
+    _vd_time.sleep(0.3)
+    return _VdOutcome(ok=True, submitted=True, message="已提交")
+
+
+def _vd_transcribe(path):
+    _vd_heard.append(path)
+    return "都可以。"
+
+
+_vd_app = _VdNS(idle_close=_VdNS(touch=lambda keys: None), cfg=_VdNS(mobile={"submitOnSend": True}), transcribe=_vd_transcribe,
+                voices=_VdNS(save_audio=lambda audio, mime: "/nonexistent/vd.wav",
+                             record=lambda key, text, duration, path, mime: {"id": "v%d" % len(_vd_sent)}))
+_vd_s = _VdNS(app=_vd_app, cap_check=lambda request: None, resolve=lambda request: (_VdNS(key="k1"), None), siblings=lambda record: 0,
+              _pending_lock=_vd_th.Lock(), _recent_sends={}, _pending_sends={})
+
+
+def _vd_req(cid):
+    body = {"data": _vd_b64.b64encode(b"x" * 100).decode(), "mode": "send", "duration": 2.4}
+    if cid:
+        body["cid"] = cid
+    return _VdNS(query={"key": "k1"}, json=body)
+
+
+_vd_saved = _vd_server.delivery.send
+_vd_server.delivery.send = _vd_send
+_rs_landed, _rs_asked = _vd_server.delivery.landed, []
+try:
+    # 重新发送前先核对（12-02）：客户端在「对话中未出现这条消息」上点重新发送（带 recheck = 第一次发出的毫秒时刻）、
+    # 或同一条上一次结果不明：对话里已经有了就不再投递
+    def _rs_req(cid, text, **more):
+        return _VdNS(query={"key": "k1"}, json=dict({"text": text, "cid": cid}, **more))
+
+    _rs_s = _VdNS(app=_vd_app, cap_check=lambda request: None, resolve=lambda request: (_VdNS(key="k1", snap={"name": "核对"}), None),
+                  siblings=lambda record: 0, _pending_lock=_vd_th.Lock(), _recent_sends={}, _pending_sends={}, _unsure_sends={})
+    _rs_found = [True]
+    _vd_server.delivery.landed = lambda text, since, record, source: (_rs_asked.append((text, since)), _rs_found[0])[1]
+    del _vd_sent[:]
+    _rs_r = _json.loads(_vd_server.r_send(_rs_s, _rs_req("m1-r1", "整理内存", recheck=1700000000000)).body)
+    check("重新发送、对话里已经有这条：不再投递，回已经送达", _rs_r.get("ok") and _rs_r.get("submitted") and "已经送达" in _rs_r.get("message", "")
+          and not _vd_sent and _rs_asked == [("整理内存", 1700000000.0)], (_rs_r, _vd_sent, _rs_asked))
+    _rs_found[0] = False
+    _rs_r = _json.loads(_vd_server.r_send(_rs_s, _rs_req("m2-r1", "真没到的", recheck=1700000000000)).body)
+    check("重新发送、对话里确实没有：照常投递", _rs_r.get("ok") and _vd_sent == ["真没到的"], (_rs_r, _vd_sent))
+    del _vd_sent[:], _rs_asked[:]
+    _vd_server.r_send(_rs_s, _rs_req("m3", "普通的新消息"))
+    check("普通的新消息不核对，直接发", _vd_sent == ["普通的新消息"] and not _rs_asked, (_vd_sent, _rs_asked))
+    # 上一次结果不明（unsure）的同一条再来：先核对
+    _vd_server.delivery.send = lambda *a, **k: _VdOutcome(ok=False, submitted=False, message="不确定", unsure=True)
+    _rs_r = _vd_server.r_send(_rs_s, _rs_req("m4", "结果不明的"))
+    _vd_server.delivery.send = _vd_send
+    del _vd_sent[:], _rs_asked[:]
+    _rs_found[0] = True
+    _rs_r2 = _json.loads(_vd_server.r_send(_rs_s, _rs_req("m4", "结果不明的")).body)
+    check("上一次结果不明、同一条再来：先核对，已经到了就不再发", _rs_r.status == 409 and _rs_r2.get("ok") and not _vd_sent and len(_rs_asked) == 1, (_rs_r2, _vd_sent))
+finally:
+    _vd_server.delivery.landed = _rs_landed
+    _vd_server.delivery.send = _vd_send
+try:
+    _vd_out = []
+    _vd_ts = [_vd_th.Thread(target=lambda: _vd_out.append(_vd_server.r_voice(_vd_s, _vd_req("a1")))) for _ in range(5)]
+    for _t in _vd_ts:
+        _t.start()
+        _vd_time.sleep(0.03)
+    for _t in _vd_ts:
+        _t.join()
+    _vd_bodies = [_json.loads(r.body) for r in _vd_out]
+    check("同一段录音连发 5 次：只转写、送达一次，5 个请求都拿到同一句话",
+          len(_vd_sent) == 1 and len(_vd_heard) == 1 and all(b.get("ok") and b.get("text") == "都可以。" for b in _vd_bodies), (_vd_sent, _vd_bodies))
+    _vd_again = _json.loads(_vd_server.r_voice(_vd_s, _vd_req("a1")).body)
+    check("送过之后同一个编号再来：直接回上次的结果（带 voiceId）", len(_vd_sent) == 1 and _vd_again.get("duplicate") and _vd_again.get("voiceId"), _vd_again)
+    _vd_server.r_voice(_vd_s, _vd_req(None))
+    _vd_server.r_voice(_vd_s, _vd_req(None))
+    check("没带编号的（老客户端）照旧每次都发", len(_vd_sent) == 3 and not _vd_s._pending_sends, _vd_sent)
+finally:
+    _vd_server.delivery.send = _vd_saved
 
 print("\n电脑端单元测试：%s" % ("全部通过" if not FAILED else "%d 项失败" % FAILED))
 sys.exit(1 if FAILED else 0)

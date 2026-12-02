@@ -366,8 +366,9 @@ def create(kl):
                     "ready": ["? for shortcuts"],
                     # 第一次在这个文件夹里跑会问信不信任它（默认选中「Yes, I trust this folder」）：用户在 Kiteline 里选了这个项目开任务，回车
                     "answers": [{"when": "do you trust the contents of this project?", "keys": ["Enter"]}],
-                    # 没登录时停在选登录方式上：要用户本人在终端里登录
-                    "needsUser": ["select login method", "not signed in"],
+                    # 没登录时停在选登录方式上：要用户本人在终端里登录。1.5.20 起第一次运行先选主题、再同意服务条款和数据使用（默认勾着
+                    # 允许谷歌收集交互数据）——这是用户本人的决定，不替他点，停下来提示在终端里运行一次 agy（12-01 Mac 实测）
+                    "needsUser": ["select login method", "not signed in", "terms of service & data use", "tokyo night"],
                     "settle": 1.0}
 
         def detect(self):
@@ -455,9 +456,10 @@ def create(kl):
         def pending_options(self, snap):
             if snap.get("readOnly") or snap.get("pendingTool") == "AskUserQuestion":
                 return None
-            return ({"key": "deny", "label": "拒绝", "labelEn": "Deny", "style": "destructive"},
-                    {"key": "allow", "label": "允许", "labelEn": "Allow", "style": "primary"},
-                    {"key": "always", "label": "本会话总是允许", "labelEn": "Always allow in this conversation", "style": "normal"})
+            # 按钮的键名只用电脑端老版本也放行的几个（enter / esc / 1~4 / shift+tab）：Mac 3.49.63、电脑端 1.0.66 及以前，手机点的键不在这张表里会被直接拦下（12-01 查出），插件里再换成自己的说法：4 = 拒绝、1 = 允许、2 = 本会话总是允许
+            return ({"key": "4", "label": "拒绝", "labelEn": "Deny", "style": "destructive"},
+                    {"key": "1", "label": "允许", "labelEn": "Allow", "style": "primary"},
+                    {"key": "2", "label": "本会话总是允许", "labelEn": "Always allow in this conversation", "style": "normal"})
 
         def _pane(self, sid):
             pid = self.pids.get(sid)
@@ -484,6 +486,7 @@ def create(kl):
                 return "已中断"
             if APPROVAL_MARK not in text:
                 raise RuntimeError("Antigravity 现在没有等你确认的操作")
+            key = {"1": "allow", "2": "always", "4": "deny"}.get(key, key)   # 手机按钮的键名（见 pending_options）
             words = {"deny": ("No",), "allow": ("Yes, run", "Yes", "Allow"), "always": ("Yes, and always allow in this conversation",)}
             if key not in words:
                 raise RuntimeError("不支持的选项：%s" % key)

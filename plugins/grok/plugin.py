@@ -27,7 +27,7 @@ TOOLS = {"run_terminal_command": "Bash", "read_file": "Read", "search_replace": 
          "exit_plan_mode": "ExitPlanMode", "monitor": "Bash"}
 TAIL_BYTES = 512 * 1024
 BUSY_MARKS = ("[stop]", "Ctrl+c:cancel")
-READ_ONLY = (("Windows 上从手机操作 Grok Build 还没实测，暂未开放，只能查看；请在电脑上回复和确认", "Controlling Grok Build on Windows from your phone isn't tested yet, so it isn't available and this session is view-only. Reply and confirm on your computer.")
+READ_ONLY = (("连不上这个 Grok Build 会话所在的终端窗口，只能查看", "Couldn't reach the terminal window this Grok Build session runs in, so it's view-only.")
              if os.name == "nt" else
              ("Grok Build 不在 tmux 中运行，只能查看；在 tmux 中启动 grok，或在 Kiteline 新建任务时选择 Grok Build（由 Kiteline 在后台运行）后即可从手机回复和确认",
               "Grok Build isn't running in tmux, so this session is view-only. Start grok in tmux, or choose Grok Build when creating a task in Kiteline (it runs in the background), to reply and confirm from your phone."))
@@ -50,7 +50,7 @@ def create(kl):
     # 终端：中台的通用终端层（tmux、Windows 控制台同一套，HOST_CAPS term.any）；老中台没有时只认 tmux
     _term_pane = getattr(kl, "term_pane", None) or kl.find_tmux_pane
     # Windows 控制台上的回复、确认、中断：在 Win11 真机实测过才开放（11-05：没测过的不放出来）
-    WINDOWS_TESTED = False
+    WINDOWS_TESTED = True   # 12-01 Win11 实测：查看、发消息、允许、中断（Ctrl+C）、关闭都通过；会话靠 active_sessions.json 认
 
     def term_pane(pid):
         pane = _term_pane(pid)
@@ -249,6 +249,7 @@ def create(kl):
         except (OSError, subprocess.SubprocessError):
             return {}
         found = {}
+        active = active_sessions()
         for line in out.splitlines():
             parts = line.strip().split(None, 1)
             if len(parts) != 2 or not parts[0].isdigit():
@@ -257,12 +258,33 @@ def create(kl):
             if exe not in ("grok", "xai-grok-pager", "grok.exe"):
                 continue
             pid = int(parts[0])
-            folder = session_of(pid)
+            folder = session_of(pid, active)
             if folder:
                 found[pid] = folder
         return found
 
-    def session_of(pid):
+    def active_sessions():
+        """GROK_HOME/active_sessions.json：开着的会话 [{session_id, pid, cwd, opened_at}]（1.0.96 实测，三端都有）→ {pid: 会话目录}。
+        Windows 没有 /proc、lsof，只能靠它；Linux / Mac 也先用它，读不到再看进程开着的文件"""
+        try:
+            with open(os.path.join(GROK_HOME, "active_sessions.json"), encoding="utf-8") as handle:
+                rows = json.load(handle)
+        except (OSError, ValueError):
+            return {}
+        out = {}
+        for row in rows if isinstance(rows, list) else []:
+            sid, pid = (row or {}).get("session_id"), (row or {}).get("pid")
+            if not isinstance(sid, str) or not isinstance(pid, int) or "/" in sid or "\\" in sid or sid.startswith("."):
+                continue
+            folders = glob.glob(os.path.join(SESSIONS, "*", sid))
+            if folders:
+                out[pid] = folders[0]
+        return out
+
+    def session_of(pid, active=None):
+        folder = (active if active is not None else active_sessions()).get(pid)
+        if folder:
+            return folder
         paths = []
         try:
             for fd in os.listdir("/proc/%d/fd" % pid):
@@ -276,9 +298,15 @@ def create(kl):
                 paths = [l[1:] for l in out.splitlines() if l.startswith("n")]
             except (OSError, subprocess.SubprocessError):
                 paths = []
+        # 比较前都换成真实路径：Mac 上 lsof 报的是 /private/tmp/…（/tmp 是软链接），GROK_HOME、家目录在软链接下也一样（12-01 Mac 实测认不出会话）
+        roots = {SESSIONS, os.path.realpath(SESSIONS)}
         for path in paths:
-            if path.endswith(os.sep + "events.jsonl") and path.startswith(SESSIONS):
-                return os.path.dirname(path)
+            if not path.endswith(os.sep + "events.jsonl"):
+                continue
+            for candidate in (path, os.path.realpath(path)):
+                for root in roots:
+                    if candidate.startswith(root + os.sep):
+                        return os.path.join(SESSIONS, os.path.relpath(os.path.dirname(candidate), root))
         return None
 
     def screen(pane):

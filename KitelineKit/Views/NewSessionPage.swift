@@ -54,6 +54,8 @@ struct NewSessionPage: KLView {
     // 输入栏（同对话页的 Composer）
     @State private var attachments: [ComposeAttachment] = []
     @State private var picks: [KLPhotoItem] = []
+    /// 「+」面板自然高度
+    @State private var panelHeight: CGFloat = 0
     @State private var panelOpen = false
     @State private var showCamera = false
     @State private var clipboardImage = false
@@ -457,6 +459,8 @@ struct NewSessionPage: KLView {
                 } else {
                     field
                 }
+                // 右边「发送 / +」外面包一层：截屏缩略图浮在这上方（打着字也能弹）
+                ZStack {
                 if !empty, !talking {
                     Button { send() } label: {
                         Text(scheduled ? "创建" : "发送").font(.app(size: 15, weight: .semibold)).foregroundStyle(.white)
@@ -477,25 +481,38 @@ struct NewSessionPage: KLView {
                             }
                         }
                     }
-                    .overlay(alignment: .bottomTrailing) {
-                        if let recentShot {
-                            RecentShotBubble(shot: recentShot, current: $recentShot) { prepared in
-                                guard attachments.count < 6 else { return }
-                                attachments.append(ComposeAttachment(name: "screenshot-\(attachments.count + 1).jpg", data: prepared.jpeg, preview: prepared.preview))
-                                withAnimation(.klSnappy(duration: 0.25)) { panelOpen = false }
-                            }
-                            .fixedSize()
-                            .offset(y: -(Bar.rowHeight + 6))
-                            .transition(.scale(scale: 0.85, anchor: .bottomTrailing).combined(with: .opacity))
+                }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if let recentShot {
+                        RecentShotBubble(shot: recentShot, current: $recentShot) { prepared in
+                            guard attachments.count < 6 else { return }
+                            attachments.append(ComposeAttachment(name: "screenshot-\(attachments.count + 1).jpg", data: prepared.jpeg, preview: prepared.preview))
+                            withAnimation(.klSnappy(duration: 0.25)) { panelOpen = false }
                         }
+                        .fixedSize()
+                        .offset(y: -(Bar.rowHeight + 6))
+                        .transition(.scale(scale: 0.85, anchor: .bottomTrailing).combined(with: .opacity))
                     }
                 }
+                .watchScreenshots($recentShot, enabled: !scheduled && attachments.count < 6)
             }
             .padding(.horizontal, Bar.edge - Bar.iconInset)
             .padding(.vertical, Bar.spacing)
             .animation(.klSnappy(duration: 0.2), value: empty)
             if claudeTune, !locked { tuneRow }
-            if panelOpen { panel.transition(.move(edge: .bottom).combined(with: .opacity)) }
+            // 「+」面板同对话页（11-29）：高度弹性长起来、按钮从右边滑进来
+            panel
+                .opacity(panelOpen ? 1 : 0)
+                .offset(x: panelOpen ? 0 : 70)
+                .animation(panelOpen ? .spring(response: 0.5, dampingFraction: 0.8).delay(0.05) : .easeOut(duration: 0.18), value: panelOpen)
+                .fixedSize(horizontal: false, vertical: true)
+                .klOnGeometryChange(for: CGFloat.self) { $0.size.height } action: { panelHeight = $0 }
+                .frame(height: panelOpen ? panelHeight : 0, alignment: .top)
+                .clipped()
+                .animation(.spring(response: 0.42, dampingFraction: 0.86), value: panelOpen)
+                .allowsHitTesting(panelOpen)
+                .accessibilityHidden(!panelOpen)
         }
         .background(Theme.inputBar)
         .overlay(alignment: .top) { Divider() }
@@ -559,8 +576,8 @@ struct NewSessionPage: KLView {
             .frame(minHeight: 40)
             .background(Theme.field, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             .klOnChange(of: draft) { old, new in
-                // 换行键 = 发送（同对话页）：只认「在末尾多打了一个换行」，粘贴进来的多行文字不算
-                if new == old + "\n" {
+                // 换行键 = 发送（同对话页）：只认「在末尾多打了一个换行」，粘贴进来的多行文字、长按菜单「换行」插进来的不算
+                if new == old + "\n", !EditMenuNewline.justInserted {
                     model.setDraft(draftKey, old)
                     send()
                 }

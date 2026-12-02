@@ -127,8 +127,8 @@ from urllib.parse import quote as url_quote
 from urllib.request import pathname2url
 
 PROTOCOL = 2
-WATCHER_VERSION = "2.38.18"
-FEATURES = ["rpc", "entries", "history", "media", "put_file", "tmux", "outbox", "git", "tests", "usage", "digest", "projects", "history_any", "search", "usage_report", "files", "worktree", "project_overview", "agents", "sys", "peers", "plugins", "skills", "machine_info", "todos", "get_file", "fs", "repo", "limits", "term", "stage", "groups", "goal", "dirs", "brag", "bridge_bid", "term_run", "live"]
+WATCHER_VERSION = "2.38.19"
+FEATURES = ["rpc", "entries", "history", "media", "put_file", "tmux", "outbox", "git", "tests", "usage", "digest", "projects", "history_any", "search", "usage_report", "files", "worktree", "project_overview", "agents", "sys", "peers", "plugins", "skills", "machine_info", "todos", "get_file", "fs", "repo", "limits", "term", "stage", "groups", "goal", "dirs", "brag", "bridge_bid", "term_run", "live", "bridge_wait", "landed"]
 TICK_SECONDS = 1.0
 HEARTBEAT_SECONDS = 10.0
 MESSAGE_MAX_CHARS = 600
@@ -318,6 +318,53 @@ if IS_WINDOWS:
                 if sep and key:
                     env[key] = value
             return env
+        except Exception:
+            return None
+        finally:
+            _k32.CloseHandle(handle)
+
+    def _win_cwd(pid):
+        """别的进程当前的工作目录（PEB → ProcessParameters → CurrentDirectory.DosPath；64 位进程）。读不了返回 None。
+        插件按进程认会话要用（trae-agent 在工作目录下找轨迹文件，12-01）"""
+        if ctypes.sizeof(ctypes.c_void_p) != 8:
+            return None
+        handle = _k32.OpenProcess(0x0410, False, pid)   # PROCESS_QUERY_INFORMATION | PROCESS_VM_READ
+        if not handle:
+            return None
+        try:
+            class _PBI(ctypes.Structure):
+                _fields_ = [("Reserved1", ctypes.c_void_p), ("PebBaseAddress", ctypes.c_void_p), ("Reserved2", ctypes.c_void_p * 2),
+                            ("UniqueProcessId", ctypes.c_void_p), ("Reserved3", ctypes.c_void_p)]
+            info = _PBI()
+            _k32.ReadProcessMemory.argtypes = [wintypes.HANDLE, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t,
+                                               ctypes.POINTER(ctypes.c_size_t)]
+            ntdll = ctypes.WinDLL("ntdll")
+            ntdll.NtQueryInformationProcess.argtypes = [wintypes.HANDLE, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p]
+            if ntdll.NtQueryInformationProcess(handle, 0, ctypes.byref(info), ctypes.sizeof(info), None) != 0:
+                return None
+
+            def read(address, size):
+                buf = ctypes.create_string_buffer(size)
+                got = ctypes.c_size_t(0)
+                if not _k32.ReadProcessMemory(handle, ctypes.c_void_p(address), buf, size, ctypes.byref(got)):
+                    return None
+                return buf.raw[:got.value]
+
+            raw = read(info.PebBaseAddress + 0x20, 8)          # PEB.ProcessParameters
+            if not raw:
+                return None
+            params = struct.unpack("<Q", raw)[0]
+            head = read(params + 0x38, 16)                       # CurrentDirectory.DosPath：UNICODE_STRING（Length、MaximumLength、对齐、Buffer）
+            if not head or len(head) < 16:
+                return None
+            length, buffer = struct.unpack("<H", head[:2])[0], struct.unpack("<Q", head[8:16])[0]
+            if not 0 < length < 65536 or not buffer:
+                return None
+            data = read(buffer, length)
+            if not data:
+                return None
+            path = data.decode("utf-16-le", "replace")
+            return path.rstrip("\\") if len(path) > 3 else path
         except Exception:
             return None
         finally:
@@ -5120,12 +5167,20 @@ const submit = async ($: any, q: Queued, wait = 0): Promise<boolean> => {
   void sent.then(taken => { if (!taken) requeue($, q) })
   return true
 }
-// 空闲时把排着的交出去：到第一条正在编辑的为止（保持先后）
+// 空闲时把排着的交出去：到第一条正在编辑的为止（保持先后）。一次只交一句话（连同它前面排着的斜杠命令）：
+// 它开了新一轮，其余留在 later 里、手机电脑上照样看得到能改，这一轮做完（turn.complete）再交下一句。
+// 以前一次全交：第一句开了新一轮，其余进了 Claude Code 自己的队列，queue.json 清空，排队列表上就「没了」（11-29）
 const flushIdle = async ($: any) => {
   if (turn || !later.length) return
   const now = await $.clock.now()
   const stop = later.findIndex(q => held(q, now))
-  const ready = later.splice(0, stop < 0 ? later.length : stop)
+  const end = stop < 0 ? later.length : stop
+  let take = 0
+  while (take < end) {
+    const q = later[take++]
+    if (!q.cmd || !(await slashOf($, q.text))) break
+  }
+  const ready = later.splice(0, take)
   if (!ready.length) return
   publishQueue($)
   for (const q of ready) await deliver($, q)
@@ -5312,7 +5367,9 @@ export const register: Register = on => {
     // v5：认 queue 的 hold（正在编辑的先不交）
     // v6：忙时切模型 / 思考等级不排队，下一次模型请求起生效（turn.step）
     // v7：正在生成的文字写进 <会话>.live.json（见 live）
-    await $.fs.write(`${dir}/${sid}.alive`, JSON.stringify({ at: startedAt, v: 7 }))
+    // v8：这一轮做完一次只交一句，其余留在排队列表里（flushIdle）
+    // v9：指令一拿到先写 taken 回执
+    await $.fs.write(`${dir}/${sid}.alive`, JSON.stringify({ at: startedAt, v: 9 }))
     // 上一个进程没清掉的不算
     live.dirty = true
     publishQueue($)
@@ -5337,6 +5394,9 @@ export const register: Register = on => {
           if (!item || typeof item.id !== 'string' || done.has(item.id)) continue
           if (typeof item.expires === 'number' && item.expires < now) continue
           done.add(item.id)
+          // v9：先回一句「拿到了」再做。空闲直发要等最多 1.5 秒看是不是被丢掉，机器忙时回执会晚于 Kiteline 等的时间，
+          // 它以为没接上、从前台再发一遍，Claude 就收到两遍（12-02 审查）。看到 taken 它就接着等结果，不另发
+          await Promise.resolve($.fs.write(`${dir}/${sid}.ack-${item.id}.json`, JSON.stringify({ result: 'taken', at: now }))).catch(() => undefined)
           let result = 'ok'
           if (item.op === 'send' && typeof item.text === 'string') {
             // 斜杠命令（手机上的压缩上下文、切换模型、思考强度……）照在输入框里打的那样执行；别的作为你说的话提交，Claude 正忙就排着、这一轮做完再交。
@@ -5430,11 +5490,14 @@ export const register: Register = on => {
 BRIDGE_OPS = ("send", "abort", "perm", "answer", "queue")
 BRIDGE_QUEUE_ACTIONS = ("move", "edit", "delete", "now", "hold")
 BRIDGE_WAIT = 2.5     # 等 mod 回执的秒数（它 0.4 秒看一次收件箱）；过了就撤下，电脑端改走前台
-BRIDGE_GRACE = 0.8    # 撤下后再等一会儿：正好在撤之前被 mod 拿走的也认回执，免得电脑端再从前台发一遍
+BRIDGE_GRACE = 2.0    # 撤下后再等一会儿：正好在撤之前被 mod 拿走的也认回执，免得电脑端再从前台发一遍（老 mod 空闲直发要 1.5 秒才回）
+BRIDGE_TAKEN_WAIT = 8.0   # mod 回了「拿到了」（v9）之后最多再等这么久要结果；还没有就按已送达回（它一定在做了），不让电脑端另发一遍
+BRIDGE_AGAIN_WAIT = 8.0   # 同一个编号再问时等上一次结果的秒数；还没完回 pending，电脑端接着问
 BRIDGE_TIDY_SECONDS = 3600
 _BRIDGE_LOCK = threading.Lock()
 _BRIDGE_ALIVE = {}    # 会话 → (alive 文件 mtime, mod 写入的时刻)
 _BRIDGE_TIDIED = [0.0]
+_BRIDGE_QUEUES = {}   # 会话 → 上一次读到的排队列表（文件读到半截时用）
 _BRIDGE_CALLS = {}    # 指令编号（电脑端给的 bid）→ {done, result, at}：同一条指令再问一遍时不重复送（见 Watcher.bridge）
 
 
@@ -5510,10 +5573,15 @@ def bridge_queue(session_id, started_at):
             return []
         with open(path, encoding="utf-8") as handle:
             items = json.load(handle).get("items")
-    except (OSError, ValueError, AttributeError):
+    except OSError:
+        _BRIDGE_QUEUES.pop(session_id, None)
         return []
-    return [dict({"id": x["id"], "text": x["text"]}, **({"cmd": True} if x.get("cmd") else {})) for x in items or []
+    except (ValueError, AttributeError):
+        # mod 正在写、读到半截：用上一次读到的。以前当成空队列，各端的排队列表闪一下没了，占位也跟着被撤
+        return _BRIDGE_QUEUES.get(session_id, [])
+    _BRIDGE_QUEUES[session_id] = [dict({"id": x["id"], "text": x["text"]}, **({"cmd": True} if x.get("cmd") else {})) for x in items or []
             if isinstance(x, dict) and isinstance(x.get("id"), str) and isinstance(x.get("text"), str)]
+    return _BRIDGE_QUEUES[session_id]
 
 
 LIVE_TICK = 0.25      # 多久看一次正在生成的文字
@@ -5675,17 +5743,28 @@ def bridge_send(session_id, op, wait=BRIDGE_WAIT, **fields):
     deadline = time.time() + wait
     result = None
     withdrawn = False
+    taken = None      # mod 说「拿到了」的时刻（v9）
     while True:
         if os.path.exists(ack):
+            # 读到半截（mod 正在写）不当结果，下一圈再读。以前半截也算 ok：排队的丢了编号，被丢回的（dropped）当成送到了
             try:
                 with open(ack, encoding="utf-8") as handle:
-                    result = json.load(handle).get("result") or "ok"
+                    got = json.load(handle).get("result") or "ok"
             except (OSError, ValueError, AttributeError):
+                got = None
+            if got == "taken":
+                taken = taken or time.time()
+            elif got:
+                result = got
+                break
+        if taken:
+            if time.time() >= taken + BRIDGE_TAKEN_WAIT:
+                log("会话 %s 的插件拿走了指令（%s）却一直没回结果，按已送达回" % (session_id[:8], op))
                 result = "ok"
+                break
+        elif time.time() >= deadline + BRIDGE_GRACE:
             break
-        if time.time() >= deadline + BRIDGE_GRACE:
-            break
-        if time.time() >= deadline and not withdrawn:
+        elif time.time() >= deadline and not withdrawn:
             # 过期了：撤下（mod 也不接过期的），再等一小会儿看是不是正好被拿走了
             withdrawn = True
             with _BRIDGE_LOCK:
@@ -5709,6 +5788,55 @@ def bridge_send(session_id, op, wait=BRIDGE_WAIT, **fields):
 # （见 BRIDGE_MOD_FILES 里的说明），只能等这一轮做完再提交。11-19 实测 Claude Code 2.1.327。
 # 不键入的：开头是输入框里有特殊含义的字符（/ 命令、! 直接跑命令行、# @ ? 等）、结尾停在 @提及 上（回车会选中补全项而不是发出去）
 BRIDGE_TYPE_SKIP = "/!#&@?$>\\"
+
+
+def transcript_has(blob, text, since=None):
+    """对话记录的这一段（bytes）里有没有你说的这句话：Claude Code 在提交的一刻写 queue-operation / user 行，看首行前 16 个字。
+    since（毫秒）：只认这个时刻之后的行（没有时间的行不认）"""
+    lines = [line.strip() for line in (text or "").strip().splitlines() if line.strip()]
+    head = lines[0][:16] if lines else ""
+    if not head:
+        return False
+    for raw in blob.splitlines():
+        if b'"user"' not in raw and b'"queue-operation"' not in raw:
+            continue
+        try:
+            entry = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        content = entry.get("content") if entry.get("type") == "queue-operation" else (entry.get("message") or {}).get("content") \
+            if entry.get("type") == "user" and isinstance(entry.get("message"), dict) else None
+        if isinstance(content, list):
+            content = "\n".join(str(item.get("text") or "") for item in content if isinstance(item, dict))
+        if not isinstance(content, str) or head not in content:
+            continue
+        if since is None or (_iso_ms(entry.get("timestamp")) or 0) >= since:
+            return True
+    return False
+
+
+LANDED_SLACK = 120 * 1000   # 两台机器的钟可能差一点：发出时刻往前放宽两分钟（各端认回显也是这么放的）
+
+
+def message_landed(session_id, started_at, text, since):
+    """这句话到了会话没有（电脑端重发前、送达结果不明时先问一句，免得 Claude 收到两遍；12-02）。
+    回 "transcript"（已经进了对话记录）/ "queue"（还排在插件的队里）/ None（都没有）"""
+    if any((q.get("text") or "").strip() == (text or "").strip() for q in bridge_queue(session_id, started_at) or []):
+        return "queue"
+    path = find_transcript(session_id)
+    if not path:
+        return None
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as handle:
+            handle.seek(max(0, size - (8 << 20)))
+            blob = handle.read()
+    except OSError:
+        return None
+    since = since - LANDED_SLACK if isinstance(since, (int, float)) and not isinstance(since, bool) and since > 0 else None
+    return "transcript" if transcript_has(blob, text, since) else None
 
 
 def bridge_typeable(text):
@@ -9499,6 +9627,25 @@ def brag_session(path):
 _QUICK_GIT = {}   # cwd -> (过期时间, 概况)
 _QUICK_GIT_SLOW = set()   # 前台超时后正在后台慢慢读的目录
 QUICK_GIT_TIMEOUT = 3
+QUICK_GIT_STALE = 600     # 过期的概况最多再用这么久（先回旧的、后台读新的）
+_QUICK_GIT_LATER = threading.BoundedSemaphore(4)   # 后台读 git 概况最多同时几个
+
+
+def _quick_git_later(cwd):
+    """后台放宽到 30 秒把这个目录的 git 概况读出来填进缓存；同一个目录不重复读"""
+    if cwd in _QUICK_GIT_SLOW:
+        return
+    _QUICK_GIT_SLOW.add(cwd)
+
+    def finish():
+        try:
+            with _QUICK_GIT_LATER:
+                quick_git(cwd, timeout=30, background=False)
+        except Exception:
+            pass
+        finally:
+            _QUICK_GIT_SLOW.discard(cwd)
+    threading.Thread(target=finish, name="quick-git", daemon=True).start()
 
 
 def quick_git(cwd, timeout=None, background=True):
@@ -9507,6 +9654,11 @@ def quick_git(cwd, timeout=None, background=True):
     if timeout is None:
         hit = _QUICK_GIT.get(cwd)
         if hit and time.time() < hit[0]:
+            return hit[1]
+        # 过期了、但上次读出来过：先回上次的，后台读新的换掉。网络盘上的仓库每次都要三五秒，
+        # 等它的话项目列表每刷新一次都卡 3 秒、还总显示「git 超时」（11-29 反馈：每次打开加载好久）。旧到 10 分钟以上的不用，当场读
+        if background and hit and hit[1] and not hit[1].get("timeout") and time.time() - hit[0] < QUICK_GIT_STALE:
+            _quick_git_later(cwd)
             return hit[1]
     info, ttl = None, 20
     if shutil.which("git") and isinstance(cwd, str) and os.path.isdir(cwd):
@@ -9545,15 +9697,8 @@ def quick_git(cwd, timeout=None, background=True):
             info, ttl = {"timeout": True}, 600
             # 冷缓存的网络盘第一次常要 5 秒多（再读不到 1 秒）：后台放宽到 30 秒读完填进缓存，下次刷新就有了；
             # 真卡住（等授权）的仍记 10 分钟超时，不反复等
-            if background and cwd not in _QUICK_GIT_SLOW:
-                _QUICK_GIT_SLOW.add(cwd)
-
-                def finish(path=cwd):
-                    try:
-                        quick_git(path, timeout=30, background=False)
-                    finally:
-                        _QUICK_GIT_SLOW.discard(path)
-                threading.Thread(target=finish, daemon=True).start()
+            if background:
+                _quick_git_later(cwd)
         except Exception:
             info = None   # 不是 git 仓库
     if timeout and info and info.get("timeout"):
@@ -17007,6 +17152,8 @@ HOST_CAPS = {
     "term.any": 1,
     # 跨平台进程列举 process_list()：Windows 上没有 ps，插件找进程用它（11-05）
     "proc.list": 1,
+    # 跨平台取进程工作目录 process_cwd(pid)：Windows 读 PEB（12-01，trae-agent 按工作目录找轨迹文件）
+    "proc.cwd": 1,
     # 界面动作单（规范 3.3 的第一步）：插件的 send 可以回 {"message", "ui": [动作…]}，电脑端按顺序做、做完把前台还给用户：
     #   {"do": "focus", "app", "folder"}  把 app 里打开了这个项目的窗口切到前台，核对确实在前台
     #   {"do": "plugin", "step"}          回头请插件做一步（cmd agent_ui → 插件的 ui_step），比如窗口在前台后再往里填字
@@ -21900,6 +22047,12 @@ HOSTED_DIR = os.path.join(DATA_DIR, "hosted")
 HOSTED_BUFFER = 256 * 1024
 # claude 起来（出现在会话登记里）最多等这么久：慢机器、刚装好要初始化时十几秒（CCPULSE_HOSTED_READY 给测试缩短）
 HOSTED_READY_SECONDS = float(os.environ.get("CCPULSE_HOSTED_READY") or 45)
+# 第一句碰上启动公告框时等它自己关掉的时间（公告框倒计时 20 秒）；再久就先报给客户端，框关掉后由守护进程补发
+HOSTED_PROMPT_WAIT = float(os.environ.get("CCPULSE_HOSTED_PROMPT_WAIT") or 25)
+# 第一句发出后等它出现在对话记录里的时间；没出现就重发一次（见 HostedHolder._verify_first）。0 = 不核对
+HOSTED_VERIFY_WAIT = float(os.environ.get("CCPULSE_HOSTED_VERIFY_WAIT") or 15)
+# 还没发出去的第一句在排队列表里的编号（快照 queue 里多这一条，各端输入框上方看得到，能改、能删、能点立即发送；见 HostedSessions.annotate）
+HOSTED_FIRST_QID = "kl-first-prompt"
 # 启动时停在这些画面上 = 要用户本人处理（登录、要不要用环境变量里的 API Key），不替用户答，一认出来就报卡住，
 # 不干等到超时（终端没走完首次设置的电脑上，后台起的 claude 会停在选登录方式；手机那边的消息等不起）
 HOSTED_NEEDS_USER = ("selectloginmethod", "claudeaccountwithsubscription", "detectedacustomapikey",
@@ -22295,6 +22448,21 @@ for url in sys.argv[1:]:
 '''
 
 
+def process_cwd(pid):
+    """进程当前的工作目录（插件用，HOST_CAPS proc.cwd），读不到返回 None。Linux 读 /proc；macOS 用 lsof；Windows 读进程的 PEB（_win_cwd）"""
+    if IS_WINDOWS:
+        return _win_cwd(pid)
+    try:
+        return os.readlink("/proc/%d/cwd" % pid)
+    except OSError:
+        pass
+    try:
+        out = subprocess.run(["lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"], capture_output=True, text=True, timeout=5).stdout
+        return next((line[1:] for line in out.splitlines() if line.startswith("n")), None)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def process_environ(pid):
     """同一用户的进程启动时的环境变量，读不到返回 None。Linux 读 /proc；macOS 用 sysctl KERN_PROCARGS2（ps -E 用的也是它）；
     Windows 读进程的 PEB（_win_environ）"""
@@ -22595,6 +22763,8 @@ class HostedHolder:
         # 屏幕模拟（读屏用）：有人问才把攒下的输出喂进去，screen_at = 已经喂到输出的哪儿
         self.screen, self.screen_at, self.screen_lock = VTScreen(self.cols, self.rows), 0, threading.Lock()
         self.nag_lock, self.nag_tried = threading.Lock(), -1
+        self.prompt_mark = 0         # 发第一句之前对话记录有多大：核对「进了对话没有」只看这之后新写的行
+        self.pending_prompt = None   # 第一句碰上选择框没发出去：留着，框关掉后 _guard 补发（见 _first_prompt）
         self.subscribers = []
         self.proc, self.fd, self.server = None, None, None
         self.recipe = spec.get("recipe") if isinstance(spec.get("recipe"), dict) else None   # 别家 agent 的启动配方（AgentPlugin.launch）
@@ -22609,7 +22779,7 @@ class HostedHolder:
                 "child": self.proc.pid if self.proc else None, "sessionId": self.session_id, "cwd": self.cwd,
                 "sock": self.sock_path, "startedAt": int(self.started * 1000), "cols": self.cols, "rows": self.rows,
                 "ready": self.state["ready"], "prompted": self.state["prompted"], "stuck": self.state["stuck"], "slow": self.state["slow"], "end": self.end,
-                "quietFor": round(time.time() - self.last_output, 2), "agent": (self.recipe or {}).get("agent")}
+                "pending": bool(self.pending_prompt), "pendingText": self.pending_prompt or None, "lost": bool(self.state.get("lost")), "quietFor": round(time.time() - self.last_output, 2), "agent": (self.recipe or {}).get("agent")}
 
     def register(self):
         _hosted_write(self.base + ".json", self.info())
@@ -22784,21 +22954,144 @@ class HostedHolder:
                 break
         self.state.update(ready=True, claudePid=pid)
         self.register()
-        sent = False
-        if self.prompt:
-            try:
-                self.send(self.prompt, [], self.submit)
-                sent = self.submit
-            except Exception as exc:  # noqa
-                log("托管会话 %s：发第一句失败：%r" % (self.id, exc))
+        self.prompt_mark = self._transcript_size()
+        sent = self._first_prompt() if self.prompt else False
         self.state["prompted"] = True
         self.register()
         if sent:
             # 先报已发出（别让手机多等），再回头看一眼回车生效没有
             try:
                 self._confirm_submit(self.prompt)
+                self._verify_first(self.prompt)
             except Exception as exc:  # noqa
                 log("托管会话 %s：核对第一句出错：%r" % (self.id, exc))
+
+    def _transcript_size(self):
+        path = find_transcript(self.session_id)
+        try:
+            return os.path.getsize(path) if path else 0
+        except OSError:
+            return 0
+
+    def _landed(self, text):
+        """第一句进了对话没有。不看屏幕（画面每个版本都在变），看 Claude Code 自己落的盘：提交的一刻它就往对话记录里写
+        queue-operation / user 行（12-02 核对过真实记录，同一毫秒）；或者会话登记的 status 成了 busy（已经在答了）"""
+        try:
+            with open(os.path.join(self.sessions_dir, "%s.json" % self.state["claudePid"]), "r", encoding="utf-8") as handle:
+                if json.load(handle).get("status") == "busy":
+                    return True
+        except (OSError, ValueError, AttributeError):
+            pass
+        path = find_transcript(self.session_id)
+        if not path:
+            return False
+        try:
+            with open(path, "rb") as handle:
+                handle.seek(self.prompt_mark if self.prompt_mark <= os.path.getsize(path) else 0)
+                blob = handle.read(8 << 20)
+        except OSError:
+            return False
+        return transcript_has(blob, text)
+
+    def _verify_first(self, text):
+        """第一句按了回车之后核对它真的进了对话（_landed）。HOSTED_VERIFY_WAIT 秒内没进：停在框上就留给 _guard 等框关了补发；
+        字还在输入框里补按回车；否则重发一次。两次都没进就记下 lost（登记里带着，日志里写明），不再重发，免得重复。
+        斜杠命令不核对（记录里不是原话）。这一层不认任何画面上的字样：Claude Code 以后再加新的框、改框底提示，粘进去被吞掉的也能补上"""
+        if self.recipe or HOSTED_VERIFY_WAIT <= 0 or not self.submit or not text.strip() or text.lstrip().startswith("/"):
+            return
+        for attempt in (1, 2):
+            limit = time.time() + HOSTED_VERIFY_WAIT
+            while time.time() < limit:
+                if self.proc.poll() is not None or self._landed(text):
+                    if attempt == 2:
+                        log("托管会话 %s：重发后第一句进了对话" % self.id)
+                    return
+                time.sleep(1.0)
+            if attempt == 2:
+                break
+            if self._dialog():
+                self.pending_prompt = text
+                self.register()
+                log("托管会话 %s：第一句没有进入对话，Claude Code 停在选择框上，框关掉后补发" % self.id)
+                return
+            current, head = self._input_text(), " ".join(text.split())[:12]
+            if current and " ".join(current.split()).startswith(head):
+                log("托管会话 %s：第一句没有进入对话，还在输入框里，补按回车" % self.id)
+                self.write(b"\r")
+                continue
+            log("托管会话 %s：第一句没有进入对话（%d 秒内记录里没有），重发一次" % (self.id, HOSTED_VERIFY_WAIT))
+            try:
+                self.send(text, [], True)
+            except RuntimeError:
+                self.pending_prompt = text
+                self.register()
+                return
+        # 不再自动重发（免得重复），但也不丢：留在排队列表里（held = 不自动发），用户看得到，点立即发送或删掉
+        self.state["lost"] = self.state["held"] = True
+        self.pending_prompt = text
+        self.register()
+        log("托管会话 %s：第一句两次都没有进入对话，不再自动重发，留在排队列表里等用户处理" % self.id)
+
+    def _first_prompt(self):
+        """发第一句，发出去了回 True。Claude Code 新版本启动时常弹公告框（12-02「Autocompact now defaults to 400k tokens…
+        Apply / Keep 1M」，20 秒后自己关），停在框上粘字会被吞、回车会替用户选。以前这时第一句只写进日志就丢了，用户看到会话
+        只有后来补发的话、连标题都没有。现在先等框关掉（最多 HOSTED_PROMPT_WAIT 秒）再发；还关不掉就留着，_guard 看到框没了再补发"""
+        limit = time.time() + HOSTED_PROMPT_WAIT
+        while True:
+            try:
+                self.send(self.prompt, [], self.submit)
+                return self.submit
+            except RuntimeError as exc:
+                if str(exc) != DIALOG_REFUSED:
+                    log("托管会话 %s：发第一句失败：%r" % (self.id, exc))
+                    return False
+            except Exception as exc:  # noqa
+                log("托管会话 %s：发第一句失败：%r" % (self.id, exc))
+                return False
+            if time.time() >= limit or self.proc.poll() is not None:
+                break
+            time.sleep(1.0)
+        self.pending_prompt = self.prompt
+        log("托管会话 %s：Claude Code 停在选择框上，第一句先留着，框关掉后自动发" % self.id)
+        return False
+
+    def pending_op(self, action, text=None):
+        """排队列表里那条「还没发出去的第一句」的操作（各端和排着队的消息同一套按钮）：now 立即发送（还停在框上就报原因）、
+        edit 改字、delete 不发了。回 ok；这条已经发出去了回 none"""
+        if not self.pending_prompt:
+            return "none"
+        if action == "delete":
+            self.pending_prompt = None
+            self.state["held"] = False
+        elif action == "edit" and isinstance(text, str) and text.strip():
+            self.pending_prompt = text
+        elif action == "now":
+            self.state["held"] = False
+            self.submit = True
+            self._send_pending()
+            if self.pending_prompt:
+                self.state["held"] = bool(self.state.get("lost"))
+                self.register()
+                raise RuntimeError(DIALOG_REFUSED)
+        self.register()
+        return "ok"
+
+    def _send_pending(self):
+        """_guard 里：框已经关了，把留着的第一句发出去"""
+        text, self.pending_prompt = self.pending_prompt, None
+        try:
+            self.send(text, [], self.submit)
+        except RuntimeError as exc:
+            if str(exc) == DIALOG_REFUSED:
+                self.pending_prompt = text   # 又弹了一个框：接着等
+                return
+            raise
+        log("托管会话 %s：选择框关了，补发第一句" % self.id)
+        self.register()
+        if self.submit:
+            self._confirm_submit(text)
+            # 核对放到另一条线上：这里是 _guard，别让它停十几秒不看推广框
+            threading.Thread(target=self._verify_first, args=(text,), name="hosted-verify", daemon=True).start()
 
     def _input_text(self):
         """Claude Code 输入框里现在的字（两条横线之间、「❯」开头的那块；排着队的话画在上面那条横线之外，不算）；认不出回 None"""
@@ -22930,9 +23223,10 @@ class HostedHolder:
             time.sleep(2.0)
             if self.state["ready"] and time.time() - self.last_output > 1.5:
                 try:
-                    self._clear_nags()
+                    if self._clear_nags() is None and self.pending_prompt and not self.state.get("held"):
+                        self._send_pending()
                 except Exception as exc:  # noqa
-                    log("托管会话 %s：关推广框失败：%r" % (self.id, exc))
+                    log("托管会话 %s：关推广框 / 补发第一句失败：%r" % (self.id, exc))
 
     def send(self, text, keys, submit):
         if text and not self.recipe:
@@ -23084,6 +23378,8 @@ class HostedHolder:
         if op == "keys":
             self.keys(request.get("names") or [])
             return {}
+        if op == "pending":
+            return {"result": self.pending_op(request.get("action"), request.get("text"))}
         if op == "stop":
             self.stop()
             return {}
@@ -23262,6 +23558,9 @@ class HostedSessions:
             entry = entries.get(snap.get("pid"))
             if entry and entry.get("sessionId") == snap.get("sessionId"):
                 snap["hosted"] = entry["id"]
+                if entry.get("pendingText"):
+                    # 第一句还没发出去（Claude Code 停在提示框上，或两次都没进对话）：放进排队列表最前面，各端看得到、能处理
+                    snap["queue"] = [{"id": HOSTED_FIRST_QID, "text": entry["pendingText"]}] + (snap.get("queue") or [])
                 if ("h-" + entry["id"]) not in TERMS.terms:
                     snap["terminals"] = (snap.get("terminals") or 0) + 1
             elif others and snap.get("agent") not in (None, "claude-code") and isinstance(snap.get("pid"), int):
@@ -23467,7 +23766,7 @@ class HostedSessions:
                     hosted_call(entry, {"op": "stop"})
                     raise RuntimeError("HOSTED_NETWORK：后台运行的 Claude Code 网络设置与 VS Code 中的不一致（%s）" % "、".join(differ))
                 return {"sessionId": session_id, "hosted": hid, "pid": entry.get("pid"), "resumed": bool(resume),
-                        "submitted": bool(spec["prompt"]) and spec["submit"], "claude": claude, "network": source,
+                        "submitted": bool(spec["prompt"]) and spec["submit"], "pending": bool(entry.get("pending")), "claude": claude, "network": source,
                         "agent": (recipe or {}).get("agent") or "claude-code"}
             if entry and entry.get("stuck"):
                 break
@@ -24188,6 +24487,10 @@ class Watcher:
             return {"sessions": digest_all(since, live, until)}
         if cmd == "tests":
             return {"runs": find_test_runs(self.path_for(request.get("sessionId")), int(request.get("limit") or 40))}
+        if cmd == "landed":
+            sid = str(request.get("sessionId") or "")
+            where = message_landed(sid, (self.sessions.get(sid) or {}).get("startedAt"), request.get("text"), request.get("since"))
+            return {"landed": bool(where), "where": where}
         if cmd == "bridge":
             return self.bridge(request)
         if cmd == "hosted_start":
@@ -24275,6 +24578,17 @@ class Watcher:
         sid = str(request.get("sessionId") or "")
         op = request.get("op")
         snap = self.sessions.get(sid) or {}
+        if op == "queue" and request.get("qid") == HOSTED_FIRST_QID:
+            # 还没发出去的第一句（见 HostedSessions.annotate）：不在 mod 的队里，交给后台会话的守护进程
+            entry = HOSTED.by_pid(snap.get("pid"))
+            if not entry or request.get("action") not in ("now", "edit", "delete"):
+                return {"bridged": True, "result": "none"}
+            try:
+                return {"bridged": True, "result": hosted_call(entry, {"op": "pending", "action": request["action"], "text": request.get("text")}).get("result") or "none"}
+            except RuntimeError as exc:
+                log("后台会话 %s：处理还没发出去的第一句没成：%s" % (sid[:8], exc))
+                # 还停在框上：照实说（电脑端提示「提示框关闭后将自动发送」），这句话还留在排队列表里
+                return {"bridged": True, "result": "blocked"} if str(exc) == DIALOG_REFUSED else {"bridged": False}
         if op not in BRIDGE_OPS or sid not in self.live or not bridge_alive(sid, snap.get("startedAt")):
             return {"bridged": False}
         if op == "queue" and (request.get("action") not in BRIDGE_QUEUE_ACTIONS or (bridge_alive(sid, snap.get("startedAt")) or 0) < 2):
@@ -24296,9 +24610,11 @@ class Watcher:
                     call = _BRIDGE_CALLS[bid] = {"done": threading.Event(), "result": None, "at": now}
             if repeat:
                 def again():
-                    call["done"].wait(BRIDGE_WAIT + BRIDGE_GRACE + 3)
+                    # 新电脑端（带 wait）：上一次还没做完就回 pending，它接着问，不改走前台；老的照旧等一会儿、没结果算没接上
+                    patient = bool(request.get("wait"))
+                    finished = call["done"].wait(BRIDGE_AGAIN_WAIT if patient else BRIDGE_WAIT + BRIDGE_GRACE + 3)
                     response = {"event": "response", "id": rid, "ok": True, "repeat": True}
-                    response.update(call["result"] or {"bridged": False})
+                    response.update(call["result"] or {"bridged": False}) if finished or not patient else response.update({"pending": True})
                     try:
                         emit(response)
                     except Exception:
@@ -24468,7 +24784,8 @@ class Watcher:
             except Exception:
                 pass
             return
-        with (_HEAVY_GATE if heavy else _SLOW_GATE):
+        gate = _OVERVIEW_GATE if request.get("cmd") == "project_overview" else _HEAVY_GATE if heavy else _SLOW_GATE
+        with gate:
             try:
                 self._answer(request)
             except Exception:   # 管道断了之类：主循环自己会发现并退出
@@ -24939,9 +25256,11 @@ def fast_lane(line):
 # 文件、Git 这些（看文件、列目录、传附件）另一档，最多同时两个，不排在统计后面
 # 简版项目列表（projects）只列目录、看修改时间、读几份记录的开头（实测 0.03～0.15 秒），不和统计排一队：
 # 原来排在用量报表后面，新任务面板要等十几秒（11-20）
-HEAVY_CMDS = frozenset(("usage_report", "brag", "digest", "sessions_list", "search", "project_overview"))
+# 项目总览（project_overview）同理：列目录 + 读 git 概况（实测 1 秒上下），原来排在统计队里，电脑端刚启动时
+# 要等用量报表、战绩、简报都算完才轮到，项目栏转几十秒（11-29）。它自己一个闸，一次算一个
+HEAVY_CMDS = frozenset(("usage_report", "brag", "digest", "sessions_list", "search"))
 SLOW_CMDS = HEAVY_CMDS | frozenset((
-    "projects", "session_info", "tests", "ls", "dirs", "read_file", "find_files", "get_file", "repo_info", "worktree_add",
+    "projects", "project_overview", "session_info", "tests", "ls", "dirs", "read_file", "find_files", "get_file", "repo_info", "worktree_add",
     "git_status", "git_diff", "machine_info", "put_file",
     # 执行过程、子 agent 列表、后台任务输出：大会话头一次要一两秒（11-13 实测 570 MB 的记录：trace 1.5 秒、agents 1.4 秒），只读文件
     "trace", "agents", "task_output",
@@ -24951,6 +25270,7 @@ SLOW_CMDS = HEAVY_CMDS | frozenset((
     "agent_ui", "agent_new"))
 _HEAVY_GATE = threading.BoundedSemaphore(1)
 _SLOW_GATE = threading.BoundedSemaphore(2)
+_OVERVIEW_GATE = threading.BoundedSemaphore(1)
 
 
 def trim_memory():

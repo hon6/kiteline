@@ -76,14 +76,29 @@ final class ProjectsModel: ObservableObject {
     private var emptyRetries = 0
 
     private init() {
-        if let data = try? Data(contentsOf: Self.cacheFile),
-           let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+        if let root = Self.cachedRoot() {
             rawProjects = root["projects"] as? [[String: Any]] ?? []
             rawPast = root["past"] as? [String: [[String: Any]]] ?? [:]
             projects = rawProjects.compactMap(ProjectItem.init)
             past = rawPast.mapValues { $0.compactMap(PastItem.init) }
         }
+        // 后台问来的新项目到了：换上（这时各台电脑的缓存是新的，马上读得回来）
+        NotificationCenter.default.addObserver(forName: Projects.refreshed, object: nil, queue: .main) { [weak self] _ in
+            self?.loadProjects()
+        }
     }
+
+    private static func cachedRoot() -> [String: Any]? {
+        guard let data = try? Data(contentsOf: cacheFile) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
+    /// 上次存盘的项目（Projects.collect 重启后拿它垫着）
+    static func cachedRaw() -> [[String: Any]] { cachedRoot()?["projects"] as? [[String: Any]] ?? [] }
+
+    /// 启动后这么久之内，还没连上的电脑的项目照上次的显示（它们正在连）；过了还没连上的算离线，不显示（存盘的留着）
+    private static let startedAt = ProcessInfo.processInfo.systemUptime
+    private static let connectGrace: TimeInterval = 90
 
     private func saveCache() {
         let root: [String: Any] = ["projects": rawProjects, "past": rawPast]
@@ -93,14 +108,36 @@ final class ProjectsModel: ObservableObject {
     }
 
     func load() {
+        loadProjects()
+        loadUsage()
+    }
+
+    private func loadProjects() {
         seq += 1
         let current = seq
         loading = true
         Projects.collect(detail: true) { [weak self] payload in
             guard let self = self, current == self.seq else { return }
-            let rawFound = (payload["projects"] as? [[String: Any]]) ?? []
+            var rawFound = (payload["projects"] as? [[String: Any]]) ?? []
+            // 这次没答上来的电脑（刚启动还没连上、超时）：它的项目留着上次读到的，别因为别的电脑先回了就把它的冲掉
+            // （11-29 截图：重启后本机先连上，虚拟机上的项目从列表里消失，等它算完才回来）
+            let answered = Set(payload["answered"] as? [String] ?? [])
+            let configured = Set(AppState.shared.config.sources.map(\.id))
+            let foundIds = Set(rawFound.map { "\($0["sourceId"] as? String ?? "")\n\($0["cwd"] as? String ?? "")" })
+            let kept = self.rawProjects.filter { item in
+                guard let id = item["sourceId"] as? String else { return false }
+                return configured.contains(id) && !answered.contains(id)
+                    && !foundIds.contains("\(id)\n\(item["cwd"] as? String ?? "")")
+            }
+            let stale = Set(kept.compactMap { $0["sourceId"] as? String })
+            rawFound += kept
             // 一台电脑都还没连上时读回来是空的：别拿空的盖掉缓存
             if !rawFound.isEmpty { self.rawProjects = rawFound; self.saveCache() }
+            // 过了刚启动那一阵还没连上的电脑：项目不显示（点了也打不开）；连着、只是这次超时的照显示
+            if ProcessInfo.processInfo.systemUptime - Self.startedAt > Self.connectGrace {
+                let live = Set(AppState.shared.liveSources.map(\.id))
+                rawFound.removeAll { stale.contains($0["sourceId"] as? String ?? "") && !live.contains($0["sourceId"] as? String ?? "") }
+            }
             // 电脑还没连上时读回来是空的：留着缓存里的，等连上再刷新
             // 刚启动时各台电脑还没连好，读回来是空的：留着缓存里的，过几秒再读（11-21 自测：重启后列表被空结果冲掉）
             if rawFound.isEmpty, !self.projects.isEmpty, self.emptyRetries < 15 {
@@ -115,9 +152,13 @@ final class ProjectsModel: ObservableObject {
             self.adopted.removeAll { item in found.contains { $0.id == item.id } }
             self.projects = self.adopted + found
             self.errors = payload["errors"] as? [String] ?? []
-            self.loading = false
+            // 用的是缓存、后台还在问新的：接着显示「更新中」，问到了（Projects.refreshed）再读一次
+            self.loading = payload["refreshing"] as? Bool ?? false
             self.loaded = true
         }
+    }
+
+    private func loadUsage() {
         UsageReport.collect(days: 7) { [weak self] payload in
             var map: [String: Double] = [:]
             for item in payload["projects"] as? [[String: Any]] ?? [] {

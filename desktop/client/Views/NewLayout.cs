@@ -340,6 +340,7 @@ public sealed class ProjectStrip : Border
             Content = row, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Hidden,
             VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled, VerticalAlignment = VerticalAlignment.Center,
         };
+        FilterBar.WheelScroll(scroll);
         var drag = new Border { Background = Brushes.Transparent };
         drag.PointerPressed += WindowChrome.DragWindow;
         buttons.VerticalAlignment = VerticalAlignment.Center;

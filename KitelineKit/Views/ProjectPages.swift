@@ -12,6 +12,8 @@ struct ProjectDetailView: KLView {
     @State private var past: [PastSession]?
     @State private var pastError: String?
     @State private var showNew = false
+    /// 头卡片以下的内容出来了没有（进页面时稍晚一点从下面滑上来）
+    @State private var shown = false
 
     /// 这个项目正在跑的会话，最近有动静的在上（行上显示的就是这个时间；同 Mac 项目栏 recentFirst）
     private var lives: [SessionInfo] {
@@ -20,81 +22,140 @@ struct ProjectDetailView: KLView {
     }
     private var key: String? { lives.first?.key ?? project.sessionKey }
 
+    // 11-29 反馈：项目详情同项目页的液态玻璃风格——浅灰底、玻璃卡片、无头像；功能格同项目卡片，
+    // 改动 / 文件 / 分支 / 历史进同一个代码页的不同页签
     var klBody: some View {
         let p = project
-        List {
-            Section {
-                HStack(spacing: 12) {
-                    Avatar(text: Format.initials(p.name), size: 48)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(p.name).font(.ui(.title3).weight(.semibold))
-                        Text("\(p.sourceName) · \(Bytes.shortPath(p.cwd))").font(.ui(.caption)).foregroundStyle(.secondary).lineLimit(2)
+        let git = p.hasGit && !p.gitTimeout
+        let agents = Array(Set(lives.map(\.agent))).sorted()
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                // 头：名称、状态、设备与 Agent、路径
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(p.name).font(.ui(.title2).weight(.bold)).lineLimit(1)
+                        Spacer(minLength: 6)
+                        if let state = liveState { Text(state.0).font(.ui(.caption).weight(.semibold)).foregroundStyle(state.1)
+                            .padding(.horizontal, 9).padding(.vertical, 3).background(state.1.opacity(0.12), in: Capsule()) }
                     }
-                }
-                .padding(.vertical, 4)
-                HStack(spacing: 10) {
-                    if p.exists { ActionTile(title: L("新建任务"), symbol: "square.and.pencil") { showNew = true } }
-                    if let key, p.hasGit, !p.gitTimeout { ActionTile(title: L("查看改动"), symbol: "arrow.triangle.branch") { open(.changes(key)) } }
-                    if let key, p.exists { ActionTile(title: L("浏览文件"), symbol: "folder") { open(.files(key: key, path: "")) } }
-                    if let key, p.hasGit, !p.gitTimeout { ActionTile(title: L("分支"), symbol: "point.3.connected.trianglepath.dotted") { open(.code(key: key, start: .branches)) } }
-                }
-                .buttonStyle(PressableStyle())
-            }
-            if p.gitTimeout {
-                Section {
-                    Text(HostPlatform.isMac ? "读取 Git 状态超时：位于「文稿」「桌面」或网络磁盘中的项目，需先在电脑上允许 Kiteline 访问该文件夹（系统设置 → 隐私与安全性 → 文件与文件夹）。" : "读取 Git 状态超时：项目可能位于网络磁盘中，或电脑响应缓慢，请稍后重试。")
-                        .font(.ui(.footnote)).foregroundStyle(.orange)
-                }
-            } else if p.hasGit {
-                Section {
-                    KLLabeledContent("分支", value: (p.branch ?? L("(无分支)")) + (p.upstream.map { " → \($0)" } ?? L("（无远端）")))
-                    KLLabeledContent("未提交", value: p.changed + p.untracked > 0
-                                   ? [p.changed > 0 ? L("%lld 个改动", count: p.changed) : nil, p.untracked > 0 ? L("%lld 个新文件", count: p.untracked) : nil].compactMap { $0 }.joined(separator: " · ")
-                                   : L("无，已全部提交"))
-                    if p.upstream != nil {
-                        KLLabeledContent("与远端对比", value: p.ahead + p.behind > 0
-                                       ? [p.ahead > 0 ? L("领先 %@ 个提交（未推送）", "\(p.ahead)") : nil, p.behind > 0 ? L("落后 %@ 个", "\(p.behind)") : nil].compactMap { $0 }.joined(separator: "，")
-                                       : L("一致"))
-                    }
-                    if let commit = p.lastCommit {
-                        KLLabeledContent("最近提交") {
-                            Text(commit + (p.lastCommitAt.map { " · \(Bytes.relative($0))" } ?? "")).multilineTextAlignment(.trailing)
+                    HStack(spacing: 6) {
+                        Image(systemName: ProjectCard.deviceSymbol(model.sources.first { $0.id == p.sourceId }?.kind)).foregroundStyle(.secondary)
+                        Text(p.sourceName).foregroundStyle(.secondary)
+                        ForEach(agents, id: \.self) { agent in
+                            Text("·").foregroundStyle(.tertiary)
+                            AgentGlyph(agent, size: 13)
+                            Text(Agents.info(agent).name).foregroundStyle(.secondary)
                         }
                     }
-                } header: {
-                    Text("Git").font(.sectionHeader)
-                }
-            } else {
-                Section { Text("此目录不是 Git 仓库（或该机器未安装 Git）。").font(.ui(.footnote)).foregroundStyle(.secondary) }
-            }
-            if !lives.isEmpty {
-                Section {
-                    ForEach(lives) { s in
-                        // 各在哪个分支上干活（同一项目里几个会话并行时一眼看清）
-                        Button { open(.chat(s.key)) } label: {
-                            SessionMini(title: s.title, sub: (s.branch.map { "⎇ \($0) · " } ?? "") + (s.liveStage.map { "\($0.short) · " } ?? "")
-                                        + (s.activityText ?? s.preview ?? ""), time: s.updatedAt, activity: s.activity)
-                        }
-                            .buttonStyle(RowButtonStyle())
+                    .font(.ui(.subheadline)).lineLimit(1)
+                    Text(Bytes.shortPath(p.cwd)).font(.ui(.caption, design: .monospaced)).klFontDesign(nil).foregroundStyle(.tertiary)
+                        .lineLimit(1).truncationMode(.head)
+                    HStack(spacing: 6) {
+                        if p.exists { FeatureTile(symbol: "square.and.pencil", title: L("新建任务")) { showNew = true } }
+                        if let key, git { FeatureTile(symbol: "doc.text.magnifyingglass", title: L("改动"), badge: p.changed + p.untracked) { open(.code(key: key, start: .scm)) } }
+                        if let key, p.exists { FeatureTile(symbol: "folder", title: L("文件")) { open(.code(key: key, start: .explorer(""))) } }
+                        if let key, git { FeatureTile(symbol: "clock.arrow.circlepath", title: L("历史")) { open(.code(key: key, start: .history)) } }
+                        if let key, git { FeatureTile(symbol: "arrow.triangle.branch", title: L("分支")) { open(.code(key: key, start: .branches)) } }
                     }
-                } header: {
-                    Text("未关闭的会话").font(.sectionHeader)
+                    .padding(.top, 6)
                 }
-            }
-            Section {
-                if let past {
-                    let ended = past.filter { !$0.live }
-                    if ended.isEmpty { Text(lives.isEmpty ? "暂无会话记录" : "暂无已结束的会话").foregroundStyle(.secondary) }
-                    ForEach(ended) { s in
-                        Button { open(.chat(s.key)) } label: { SessionMini(title: s.title, sub: s.firstPrompt ?? "", time: s.lastActive, activity: nil) }
-                            .buttonStyle(RowButtonStyle())
+                .padding(16)
+                .cardGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+
+                // 下面的内容：卡片展开到顶上以后，从下面追上来
+                VStack(alignment: .leading, spacing: 14) {
+                // Git
+                if p.gitTimeout {
+                    PageNote(text: HostPlatform.isMac ? L("读取 Git 状态超时：位于「文稿」「桌面」或网络磁盘中的项目，需先在电脑上允许 Kiteline 访问该文件夹（系统设置 → 隐私与安全性 → 文件与文件夹）。") : L("读取 Git 状态超时：项目可能位于网络磁盘中，或电脑响应缓慢，请稍后重试。"), color: .orange)
+                } else if p.hasGit {
+                    group(L("Git")) {
+                        infoRow("arrow.triangle.branch", L("分支"), (p.branch ?? L("(无分支)")) + (p.upstream.map { " → \($0)" } ?? L("（无远端）")))
+                        divider
+                        infoRow("pencil.line", L("未提交"), p.changed + p.untracked > 0
+                                ? [p.changed > 0 ? L("%lld 个改动", count: p.changed) : nil, p.untracked > 0 ? L("%lld 个新文件", count: p.untracked) : nil].compactMap { $0 }.joined(separator: " · ")
+                                : L("无，已全部提交"), tint: p.changed + p.untracked > 0 ? Theme.claude : nil)
+                        if p.upstream != nil {
+                            divider
+                            infoRow("arrow.up.arrow.down", L("与远端对比"), p.ahead + p.behind > 0
+                                    ? [p.ahead > 0 ? L("领先 %@ 个提交（未推送）", "\(p.ahead)") : nil, p.behind > 0 ? L("落后 %@ 个", "\(p.behind)") : nil].compactMap { $0 }.joined(separator: "，")
+                                    : L("一致"))
+                        }
+                        if let commit = p.lastCommit {
+                            divider
+                            infoRow("smallcircle.filled.circle", L("最近提交"), commit + (p.lastCommitAt.map { " · \(Bytes.relative($0))" } ?? ""))
+                        }
                     }
                 } else {
-                    Text(pastError ?? L("读取中…")).foregroundStyle(.secondary)
+                    PageNote(text: L("此目录不是 Git 仓库（或该机器未安装 Git）。"))
                 }
-            } header: {
-                Text(p.sessions > 0 ? "会话（共 \(p.sessions) 个\(p.today > 0 ? "，今天 \(p.today) 个" : "")）" : "会话").font(.sectionHeader)
+
+                // 11-29 反馈：会话的分段和顺序同会话列表——需要你处理 / 进行中 / 刚完成 / 空闲，卡片样子也一样；最下面是历史
+                let attention = lives.filter { $0.isWaiting || $0.error != nil }
+                let busy = lives.filter { $0.isBusy && !$0.isWaiting && $0.error == nil }
+                let others = lives.filter { !$0.isWaiting && $0.error == nil && !$0.isBusy }
+                let done = others.filter { model.isUnread($0) }
+                let idle = others.filter { !model.isUnread($0) }
+                ForEach([(L("需要你处理"), attention), (L("进行中"), busy), (L("刚完成"), done), (L("空闲"), idle)], id: \.0) { title, list in
+                    if !list.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text(title)
+                                Spacer()
+                                Text("\(list.count)").monospacedDigit()
+                            }
+                            .font(.ui(.footnote)).foregroundStyle(.secondary).padding(.horizontal, 4)
+                            ForEach(list) { s in sessionCard(s) }
+                        }
+                    }
+                }
+
+                group(L("历史")) {
+                    if let past {
+                        let ended = past.filter { !$0.live }
+                        if ended.isEmpty { Text(lives.isEmpty ? L("暂无会话记录") : L("暂无已结束的会话")).font(.ui(.subheadline)).foregroundStyle(.secondary).padding(.vertical, 12) }
+                        ForEach(Array(ended.prefix(5).enumerated()), id: \.element.id) { i, s in
+                            if i > 0 { divider }
+                            Button { open(.chat(s.key)) } label: {
+                                SessionMini(title: s.title, sub: s.firstPrompt ?? "", time: s.lastActive, activity: nil, glyph: nil)
+                                    .padding(.vertical, 10).contentShape(Rectangle())
+                            }
+                            .buttonStyle(PressableStyle())
+                        }
+                        if !ended.isEmpty || p.sessions > 0 {
+                            divider
+                            // 历史会话页按这个项目、这台设备筛好
+                            Button {
+                                UserDefaults.standard.set(p.name, forKey: "historyProject")
+                                UserDefaults.standard.set(p.sourceName, forKey: "historySource")
+                                open(.history)
+                            } label: {
+                                HStack {
+                                    Image(systemName: "clock.arrow.circlepath").foregroundStyle(Theme.claude)
+                                    Text(p.sessions > 0 ? L("查看全部历史会话（共 %@ 个）", "\(p.sessions)") : L("查看全部历史会话"))
+                                        .foregroundStyle(Theme.claude)
+                                    Spacer()
+                                    Image(systemName: "chevron.right").font(.ui(.caption).weight(.semibold)).foregroundStyle(.tertiary)
+                                }
+                                .font(.ui(.subheadline))
+                                .padding(.vertical, 12).contentShape(Rectangle())
+                            }
+                            .buttonStyle(PressableStyle())
+                        }
+                    } else {
+                        Text(pastError ?? L("读取中…")).font(.ui(.subheadline)).foregroundStyle(.secondary).padding(.vertical, 12)
+                    }
+                }
+                }
+                .offset(y: shown ? 0 : 60)
+                .opacity(shown ? 1 : 0)
             }
+            .padding(16)
+        }
+        .background(Theme.pageBackground)
+        .modifier(HeroDestination(id: p.id))
+        .onAppear {
+            guard !shown else { return }
+            withAnimation(.spring(response: 0.5, dampingFraction: 0.86).delay(0.18)) { shown = true }
         }
         .navigationTitle(p.name)
         #if os(iOS)
@@ -114,6 +175,55 @@ struct ProjectDetailView: KLView {
         #endif
     }
 
+    /// 一个开着的会话：手机上和会话列表同一张卡片（Agent 标志、状态点、预览、小标签，待确认的直接带「拒绝 / 查看 / 允许」）；Mac 用简单一行
+    @ViewBuilder private func sessionCard(_ s: SessionInfo) -> some View {
+        #if KITELINE_MAC
+        Button { open(.chat(s.key)) } label: {
+            SessionMini(title: s.title, sub: s.activityText ?? s.preview ?? "", time: s.updatedAt, activity: s.activity, glyph: s.agent)
+                .padding(.vertical, 10).padding(.horizontal, 14).contentShape(Rectangle())
+        }
+        .buttonStyle(PressableStyle())
+        .cardGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        #else
+        // 不包成按钮：卡片里有「拒绝 / 查看 / 允许」，按钮套按钮点不准，标志也会被按钮染灰
+        SessionRow(session: s).environment(\.sessionCard, true)
+            .padding(.horizontal, 14)
+            .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .cardGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .onTapGesture { open(.chat(s.key)) }
+            .accessibilityAddTraits(.isButton)
+        #endif
+    }
+
+    /// 有待确认的 > 进行中 > 开着；都没有不标
+    private var liveState: (String, Color)? {
+        if lives.contains(where: \.isWaiting) { return (L("待确认"), Theme.claude) }
+        if lives.contains(where: \.isBusy) { return (L("进行中"), Theme.added) }
+        return nil
+    }
+
+    private var divider: some View { Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 0.5) }
+
+    /// 一组：小标题 + 一张玻璃卡片
+    private func group<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.ui(.footnote)).foregroundStyle(.secondary).padding(.horizontal, 4)
+            VStack(alignment: .leading, spacing: 0) { content() }
+                .padding(.horizontal, 14)
+                .cardGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        }
+    }
+
+    private func infoRow(_ symbol: String, _ title: String, _ value: String, tint: Color? = nil) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: symbol).font(.ui(.subheadline)).foregroundStyle(.secondary).frame(width: 20)
+            Text(title).font(.ui(.subheadline))
+            Spacer(minLength: 8)
+            Text(value).font(.ui(.subheadline)).foregroundStyle(tint ?? .secondary).multilineTextAlignment(.trailing).lineLimit(2)
+        }
+        .padding(.vertical, 11)
+    }
+
     private func loadPast() async {
         do {
             past = try await model.api.get(PastSessionsReply.self, "/api/sessions", ["source": project.sourceId, "cwd": project.cwd]).sessions
@@ -129,10 +239,26 @@ struct SessionMini: KLView {
     let time: Double?
     /// 开着的会话的状态（进行中 / 待确认 / 空闲）；nil = 已关闭，不标
     let activity: String?
+    /// 给了就在左边画这家 Agent 的标志（项目详情的玻璃卡片里，不用首字头像）；nil 且 activity 为 nil 时也不画头像
+    var glyph: String? = nil
+    var plain = false
+
+    init(title: String, sub: String, time: Double?, activity: String?) {
+        self.title = title; self.sub = sub; self.time = time; self.activity = activity
+    }
+
+    init(title: String, sub: String, time: Double?, activity: String?, glyph: String?) {
+        self.title = title; self.sub = sub; self.time = time; self.activity = activity; self.glyph = glyph; self.plain = true
+    }
 
     var klBody: some View {
         HStack(spacing: 10) {
-            Avatar(text: Format.initials(title), size: 36)
+            if !plain { Avatar(text: Format.initials(title), size: 36) }
+            else if let glyph {
+                AgentGlyph(glyph, size: 16).foregroundStyle(.primary)
+                    .frame(width: 32, height: 32)
+                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            }
             VStack(alignment: .leading, spacing: 2) {
                 HStack {
                     Text(title).foregroundStyle(.primary).lineLimit(1)

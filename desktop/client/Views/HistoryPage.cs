@@ -272,7 +272,7 @@ public sealed class HistoryPage : Panel
             menu.Margin = new Thickness(8, 0, 0, 0);
             row.Children.Add(menu);
         }
-        row.Children.Add(new FilterBar(chips));
+        row.Children.Add(new FilterBar(chips, "status:history"));
         var stack = Ui.VFill(8, row);
         var projects = ProjectOptions(all);
         var bySource = SourceNames.Count > 1 || ActiveSource is not null;

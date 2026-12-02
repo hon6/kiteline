@@ -59,6 +59,8 @@ final class MobileServer {
     /// 手机 10 秒等不到回应会换一条路拿同一个 id 重发，而这边可能还在送（后台通道卡住、恢复会话要十几秒）：
     /// 只记「送完的」认不出来，同一条会被投两遍（11-13 查用户日志：每次后台通道超时都跟着一次重复投递）
     private var pendingSends: [String: [(HTTPResponse) -> Void]] = [:]
+    /// 送达结果不明的消息（cid → 第一次发出的时刻）：同一条再来时先核对到了没有（见 send）
+    private var unsureSends: [String: Date] = [:]
     /// 最近做成的恢复（按「会话 + 消息 id」），10 分钟内重发的直接回上次的结果，不再恢复一遍
     private var recentResumes: [String: (at: Date, response: HTTPResponse)] = [:]
     /// 正在恢复的历史会话（key → 排在后面的恢复请求，只在主线程读写）：手机上连发几条时后面的等前一条做完，见 resume
@@ -1805,18 +1807,41 @@ final class MobileServer {
             pendingSends[cid]?.append(respond); return
         }
         if let cid = cid { pendingSends[cid] = [] }
-        Log.write("手机发往「\(record.snapshot.name)」：\(text.prefix(60))（图 \(attachments.count) 张）")
-        Delivery.send(text: text, attachments: attachments, to: record, source: source, submit: submit) { outcome in
+        func finish(_ outcome: Delivery.Outcome) {
             var payload: [String: Any] = ["ok": outcome.ok, "submitted": outcome.submitted, "message": outcome.message]
             if outcome.later { payload["later"] = true }
             if let qid = outcome.qid { payload["qid"] = qid }
-            if outcome.ok, let cid = cid { self.recentSends[cid] = (Date(), payload) }
+            if outcome.unsure { payload["unsure"] = true }
+            if outcome.landed { payload["landed"] = true }
+            if let cid = cid {
+                if outcome.ok { self.recentSends[cid] = (Date(), payload); self.unsureSends[cid] = nil }
+                else if outcome.unsure, self.unsureSends[cid] == nil { self.unsureSends[cid] = now }
+            }
             let waiters = cid.flatMap { self.pendingSends.removeValue(forKey: $0) } ?? []
             respond(.json(payload, status: outcome.ok ? 200 : 409))
             if !waiters.isEmpty {
                 payload["duplicate"] = true
                 let again = HTTPResponse.json(payload, status: outcome.ok ? 200 : 409)
                 waiters.forEach { $0(again) }
+            }
+        }
+        func go() {
+            Log.write("手机发往「\(record.snapshot.name)」：\(text.prefix(60))（图 \(attachments.count) 张）")
+            Delivery.send(text: text, attachments: attachments, to: record, source: source, submit: submit, completion: finish)
+        }
+        // 这条以前发过、结果不明（上一次没等到回音，或客户端在「对话中未出现这条消息」上点了重新发送）：先看对话记录和排队列表，
+        // 已经到了就不再发，Claude 不会收到两遍（12-02：连接抖动时消息被误标成未出现，重发后排队列表里成了两份）
+        unsureSends = unsureSends.filter { now.timeIntervalSince($0.value) < 1800 }
+        let before = cid.flatMap { unsureSends[$0] } ?? (body["recheck"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) }
+        guard let before else { go(); return }
+        Delivery.landed(text, since: before, record: record, source: source) { found in
+            if found == true {
+                Log.write("手机重发的消息对话里已经有了（\(text.prefix(40))），不再投递")
+                var outcome = Delivery.Outcome(ok: true, submitted: true, message: "这条消息已经送达，没有重复发送")
+                outcome.landed = true
+                finish(outcome)
+            } else {
+                go()
             }
         }
     }
@@ -2482,6 +2507,37 @@ final class MobileServer {
         let attachments = MobileServer.attachments(in: body)
         let target = resolve(request)
         if mode == "send", target == nil { respond(.error("会话不存在或已结束", status: 404)); return }
+        // 同发消息（send）：手机换网络时同一段录音会换路重发（12-01 回到家从流量切 Wi-Fi，一句「都可以」进了会话 5 遍），按消息 id 去重
+        let cid = mode == "send" ? (body["cid"] as? String).flatMap { cid in target.map { "\($0.0.key)|\(cid)" } } : nil
+        let now = Date()
+        recentSends = recentSends.filter { now.timeIntervalSince($0.value.at) < 600 }
+        if let cid = cid, let previous = recentSends[cid] {
+            Log.write("手机重发的语音已经送过（\(cid.suffix(12))），不再投递")
+            var payload = previous.payload
+            payload["duplicate"] = true
+            respond(.json(payload)); return
+        }
+        if let cid = cid, pendingSends[cid] != nil {
+            Log.write("手机重发的语音还在转写或送达途中（\(cid.suffix(12))），等那一次的结果，不再投递")
+            pendingSends[cid]?.append(respond); return
+        }
+        // 这一次的结果同时回给等着的重发请求；成功的记下，10 分钟内再来同一个 id 直接回它
+        var respond = respond
+        if let cid = cid {
+            pendingSends[cid] = []
+            let first = respond
+            respond = { [weak self] response in
+                first(response)
+                guard let self = self else { return }
+                let waiters = self.pendingSends.removeValue(forKey: cid) ?? []
+                var payload = ((try? JSONSerialization.jsonObject(with: response.body)) as? [String: Any]) ?? [:]
+                if payload["ok"] as? Bool == true { self.recentSends[cid] = (Date(), payload) }
+                guard !waiters.isEmpty else { return }
+                payload["duplicate"] = true
+                let again = HTTPResponse.json(payload, status: response.status)
+                waiters.forEach { $0(again) }
+            }
+        }
         let file: URL
         do { file = try voices.saveAudio(audio, mime: mime) } catch {
             respond(.error("录音保存失败：\(error.localizedDescription)", status: 500)); return
@@ -2549,7 +2605,10 @@ final class MobileServer {
         Log.write("手机调整「\(record.snapshot.name)」的排队消息：\(action)")
         Delivery.queue(action: action, qid: qid, text: text, dir: body["dir"] as? Int, on: body["on"] as? Bool,
                        record: record, source: source) { outcome in
-            respond(.json(["ok": outcome.ok, "message": outcome.message], status: outcome.ok ? 200 : 409))
+            // gone：这条已经不在电脑的队列里，客户端撤掉这一行（见 Delivery.Outcome.gone）
+            var reply: [String: Any] = ["ok": outcome.ok, "message": outcome.message]
+            if outcome.gone { reply["gone"] = true }
+            respond(.json(reply, status: outcome.ok ? 200 : 409))
         }
     }
 

@@ -27,17 +27,20 @@
      "approve",
      "interrupt"
     ],
-    "verified": false,
+    "verified": true,
     "note": "回复和确认需要 Qwen Code 在 tmux 中运行，或在 Kiteline 新建任务时选它（后台运行）"
    }
   },
   "windows": {
    "cli": {
     "abilities": [
-     "view"
+     "view",
+     "reply",
+     "approve",
+     "interrupt"
     ],
-    "verified": false,
-    "note": "Windows 上没有 tmux，只能查看"
+    "verified": true,
+    "note": "在 Windows 终端里运行时可回复和确认（不用 tmux）"
    }
   },
   "linux": {
@@ -55,6 +58,7 @@
  },
  "limitsNote": "Qwen Code 的免费额度已于 2026 年 4 月停止；阿里云百炼 Coding Plan 的用量只能在阿里云控制台查看，没有查询接口，「今日用量」中不显示",
  "limitsNoteEn": "Qwen Code's free quota ended in April 2026, and Alibaba Cloud Model Studio Coding Plan usage can only be viewed in the Alibaba Cloud console (no usage API), so it isn't shown under Today's usage",
- "notes": "新建任务时可以选 Qwen Code，由 Kiteline 在后台运行（Mac、Linux 电脑上的项目），不用先在 tmux 里启动也能从手机回复和中断；它已结束的会话也可以直接发消息接着进行。需要电脑上的 Kiteline 为 Mac 3.49.36、Windows / Linux 1.0.41 及以上。",
- "notesEn": "Choose Qwen Code when starting a new task and Kiteline runs it in the background (projects on Mac and Linux computers), so you can reply and interrupt from your phone without starting it in tmux first; you can also message its finished sessions to continue them. Requires Kiteline 3.49.36 on Mac or 1.0.41 on Windows / Linux, or later."
+ "notes": "新建任务时可以选 Qwen Code，由 Kiteline 在后台运行（Mac、Linux 电脑上的项目），不用先在 tmux 里启动也能从手机回复和中断；它已结束的会话也可以直接发消息接着进行。需要电脑上的 Kiteline 为 Mac 3.49.36、Windows / Linux 1.0.41 及以上。 已在 Mac 上实测：后台新建、回复、确认、关闭和恢复都已通过。 Windows 上在终端里运行的 Qwen Code 也能从手机回复、确认和中断了；修复中断后再关闭会把半句话和 /quit 一起发出的问题。",
+ "notesEn": "Choose Qwen Code when starting a new task and Kiteline runs it in the background (projects on Mac and Linux computers), so you can reply and interrupt from your phone without starting it in tmux first; you can also message its finished sessions to continue them. Requires Kiteline 3.49.36 on Mac or 1.0.41 on Windows / Linux, or later. Now tested on Mac: starting in the background, replying, confirming, closing and resuming all work. Qwen Code running in a Windows terminal can now be replied to, confirmed and interrupted from your phone; fixes closing right after an interrupt sending the leftover text together with /quit.",
+ "gaps": []
 }

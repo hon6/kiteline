@@ -23,7 +23,7 @@ public sealed class SideProjects : Grid
     readonly ContentControl fileBody = new();
     /// 文件侧栏按项目各留一份（切回来不重读）
     static readonly Dictionary<string, CodeWindow> Sides = [];
-    static readonly Dictionary<string, List<PastItem>?> Recent = [];
+    internal static readonly Dictionary<string, List<PastItem>?> Recent = [];
 
     public SideProjects()
     {
@@ -239,7 +239,7 @@ public sealed class SideProjects : Grid
     }
 
     /// 最近的一个会话：标题（最多两行，不加粗）、时间
-    static Control PastRow(PastItem item)
+    internal static Control PastRow(PastItem item)
     {
         var row = Ui.VFill(2, Ui.Text(item.DisplayTitle, 12, color: "Text", lines: 2).Wrap(), Ui.Text($"{Format.Short(item.LastActive)} · {item.SourceName}", 10.5, color: "Text3").Trim());
         row.Children[0].MaxHeight = 34;
@@ -247,7 +247,7 @@ public sealed class SideProjects : Grid
         return tap.Tip(item.FirstPrompt);
     }
 
-    static async Task LoadRecent(ProjectItem p)
+    internal static async Task LoadRecent(ProjectItem p)
     {
         try
         {

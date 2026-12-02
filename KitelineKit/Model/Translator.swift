@@ -140,10 +140,10 @@ final class Translator: KLObservable {
     @Tracked private var cache: [String: String] = [:]
     @Tracked private var tasks: [String: Task<Void, Never>] = [:]
 
-    /// 逐字显示的那条（ChatStore.live）：id 永远是 live、内容一直在长，不参与翻译。
+    /// 逐字显示的那条（ChatStore.live，id 是 live；说完了等记录的 held 是 live~块）：内容一直在长，不参与翻译。
     /// 以前按 id 记下的译文会套到之后每一次逐字显示上：开着自动翻译时，某次英文半句「This is an important new rule (」
     /// 翻好记在 live 名下，之后任何会话逐字显示时都先冒出「这是一个重要的新规则（」，一两秒后正式消息到了才消失（11-24 截图）
-    static func skips(_ id: String) -> Bool { id == "live" }
+    static func skips(_ id: String) -> Bool { id == "live" || id.hasPrefix("live~") }
 
     /// 气泡里该显示的文字：翻译好且没切回原文时是译文，否则 nil（照常显示原文）
     func shown(_ id: String) -> String? {

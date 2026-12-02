@@ -27,10 +27,9 @@ struct TerminalChip: KLView {
                 .frame(width: 14)
                 .kiteLook(prominent: open)   // 开着 = 主题色亮起，同统一按钮样式
                 #else
-                .foregroundStyle(open ? AnyShapeStyle(Theme.claude) : AnyShapeStyle(.primary.opacity(0.75)))
+                .foregroundStyle(open ? AnyShapeStyle(Color.primary) : AnyShapeStyle(.primary.opacity(0.75)))
                 .frame(width: height + 12, height: height)
-                .background(open ? Theme.claude.opacity(0.12) : Theme.field, in: Capsule(style: .circular))
-                .overlay { if open { Capsule(style: .circular).hairlineBorder(Theme.claude.opacity(0.45)) } }
+                .chipFace(height: height, hPad: 0, selected: open)   // 同那排别的按钮：玻璃，开着时玻璃选中
                 #endif
                 .overlay(alignment: .topTrailing) {
                     if count > 0 {

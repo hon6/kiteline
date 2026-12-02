@@ -425,7 +425,7 @@ public sealed class PaneHeader : Panel
         Control tabArea = tabs;
         if (entries.Count * MinTab > room)
         {
-            var scroller = new ScrollViewer { Content = tabs, HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled };
+            var scroller = FilterBar.WheelScroll(new ScrollViewer { Content = tabs, HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled });
             tabArea = scroller;
             // 放不下要横着滚时，正显示的那个标签滚进来（不然块窄、左边又有会话组色块时，刚打开的群聊标签被挤到看不见的地方）
             var index = entries.ToList().IndexOf(pane.Key);

@@ -1001,21 +1001,20 @@ struct PanelStack<Content: View>: KLView {
         } else {
             let w = current()
             WeightedColumn(weights: w, fixed: []) { content() }
-                .coordinateSpace(name: "panelstack")
                 .overlay {
                     GeometryReader { geo in
                         ForEach(0..<(count - 1), id: \.self) { i in
                             let boundary = w[0...i].reduce(0, +) * geo.size.height
                             Color.clear.frame(width: geo.size.width, height: 7).contentShape(Rectangle())
                                 .onHover { inside in if inside { NSCursor.resizeUpDown.push() } else { NSCursor.pop() } }
-                                .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("panelstack"))
+                                .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
                                     .onChanged { value in
                                         guard geo.size.height > 0 else { return }
                                         var next = current()
                                         let before = i == 0 ? 0 : next[0..<i].reduce(0, +)
                                         let pair = next[i] + next[i + 1]
                                         let minShare = min(110 / geo.size.height, pair / 2)
-                                        let wanted = value.location.y / geo.size.height - before
+                                        let wanted = (value.location.y - geo.frame(in: .global).minY) / geo.size.height - before
                                         next[i] = min(max(wanted, minShare), pair - minShare)
                                         next[i + 1] = pair - next[i]
                                         weights = next
@@ -1025,6 +1024,7 @@ struct PanelStack<Content: View>: KLView {
                         }
                     }
                 }
+                // 位置按全局坐标减去整栏的顶边算：分隔条自己会随拖动移动，按它自己的坐标算会来回抖
         }
     }
 }

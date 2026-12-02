@@ -618,7 +618,8 @@ final class PeerComputers {
                 let ok = answer["ok"] as? Bool ?? (reply.status == 200)
                 finish(Delivery.Outcome(ok: ok, submitted: answer["submitted"] as? Bool ?? false,
                                         message: answer["message"] as? String ?? answer["error"] as? String ?? "",
-                                        later: answer["later"] as? Bool ?? false, qid: answer["qid"] as? String))
+                                        later: answer["later"] as? Bool ?? false, qid: answer["qid"] as? String,
+                                        gone: answer["gone"] as? Bool ?? false))
             }
         }
     }

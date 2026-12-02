@@ -233,6 +233,8 @@ struct LimitsBoard: KLView {
     var compact = false
     /// 宽页面（Mac、iPad 的用量页）：一块一栏并排放，横条不至于拉得太长；窄了自动退成一列
     var wide = false
+    /// 分隔线往两边伸多少（卡片的左右内边距）：给了就画通栏细线，每个 Agent 一格、上下分开（11-29 反馈：同抽屉里电脑那样）
+    var bleed: CGFloat = 0
 
     private var blocks: [(device: LimitDevice, agent: LimitAgent)] {
         devices.flatMap { device in device.agents.map { (device, $0) } }
@@ -244,9 +246,13 @@ struct LimitsBoard: KLView {
                 ForEach(Array(blocks.enumerated()), id: \.offset) { _, item in block(item.device, item.agent) }
             }
         } else {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: bleed > 0 ? 12 : 10) {
                 ForEach(Array(blocks.enumerated()), id: \.offset) { index, item in
-                    if index > 0 { Divider().opacity(0.6) }
+                    if bleed > 0 {
+                        Rectangle().fill(Color.primary.opacity(0.1)).frame(height: 0.5).padding(.horizontal, -bleed)
+                    } else if index > 0 {
+                        Divider().opacity(0.6)
+                    }
                     block(item.device, item.agent)
                 }
             }
@@ -300,6 +306,8 @@ struct LimitsTile: KLView {
     var refreshable = false
     /// 白色列表上用浅灰块；灰底页面（「概览」页签）上用白卡片，浅灰块和页面底色只差两个色阶、看不出边界
     var onTile = true
+    /// 液态玻璃卡片（「概览」页签，11-29 反馈：整个 App 风格统一）
+    var glass = false
 
     var klBody: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -322,12 +330,12 @@ struct LimitsTile: KLView {
                      ?? L("Claude Code 回复后显示 5 小时与本周额度"))
                     .font(.ui(.caption)).foregroundStyle(.secondary).lineLimit(1)
             } else {
-                LimitsBoard(devices: devices)
+                LimitsBoard(devices: devices, bleed: glass ? 14 : 0)
             }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(onTile ? Theme.tile : Theme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .cardSurface(glass: glass, onTile ? Theme.tile : Theme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 }

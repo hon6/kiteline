@@ -595,7 +595,8 @@ struct ChatView: KLView {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             if let session { PromptCard(session: session, chat: chat) }
-            if chat.terminalOpen, let session, session.can("term") {
+            // 竖屏 iPhone：终端放在输入框下面那排按钮共用的浮层里（Composer.chipPanelView），输入栏留着
+            if chat.terminalOpen, !chat.chipHostActive, let session, session.can("term") {
                 TerminalPanel(key: key, session: session, chat: chat, available: chatHeight)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             } else {
@@ -691,7 +692,7 @@ struct ChatView: KLView {
     /// 目标面板（输入框下面的「目标」、目标条、会话菜单都改 ChatStore 的 goalSheet）
     private var goalSheet: Binding<Bool> {
         let chat = model.chat(key)
-        return Binding(get: { chat.goalSheet }, set: { chat.goalSheet = $0 })
+        return Binding(get: { chat.goalSheet && !chat.chipHostActive }, set: { chat.goalSheet = $0 })
     }
 
     /// 会话菜单里点的：菜单收起后再做

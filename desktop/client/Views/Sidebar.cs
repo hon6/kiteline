@@ -339,7 +339,7 @@ public sealed class SidebarView : Panel
                                              id == "marked" ? "star.fill" : null));
                 }
             }
-            stack.Children.Add(new FilterBar(chips));
+            stack.Children.Add(new FilterBar(chips, "status:sidebar"));
         }
         var project = ActiveProject;
         var sourceId = ActiveSource?.Id;

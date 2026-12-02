@@ -31,6 +31,8 @@ public sealed record PendingSend
     public bool Seen { get; init; }
     /// 「未出现」后用户点了重新发送的次数：请求编号（cid）要换新的，不然电脑按编号去重、当成已经送过不再投递（同 iOS）
     public int Attempt { get; init; }
+    /// 重新发送时带给电脑：这条第一次发出的时刻（毫秒）。电脑先看对话记录里这之后有没有这句话，到了就不再发（同 iOS）
+    public long? Recheck { get; init; }
     public string Cid => Attempt == 0 ? Id : $"{Id}-r{Attempt}";
     /// 发的时候 Claude 正忙：多半要排队。还在发送中就先放进排队列表，不在对话里画（先出现在对话里、回了「排队」又跳回队列，像消息退回来了，同 iOS）
     public bool BusyAtSend { get; init; }

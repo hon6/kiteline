@@ -68,6 +68,10 @@ struct SessionInfo: Decodable, Identifiable, Hashable {
     var queue: [QueuedItem]? = nil
     /// 远端电脑上、在 VS Code 里跑的 Claude Code，能转到后台运行（会话页提示「支持后台托管」，见 HostedViews.swift）
     var hostable: Bool
+    /// Claude Code 是从哪儿起的：claude-vscode（VS Code 插件里）/ cli（终端、后台运行）……；老版本电脑端没有（当 VS Code 算，同 Mac 的 isVSCode）
+    var entrypoint: String? = nil
+    /// 在 VS Code 插件里跑（要电脑上开着 VS Code 窗口）
+    var inVSCode: Bool { entrypoint == nil || entrypoint == "" || entrypoint == "claude-vscode" }
     /// 所在电脑开着后台运行、最近一次却没起来（改在 VS Code 中打开了）：原因和办法（会话页顶上说，见 HostedViews.swift）；老版本电脑端没有
     var hostedIssue: HostedIssue? = nil
     /// 最后一次在任何一端（这台手机、Mac、别的手机）看过这个会话的时间（毫秒）：「新消息」按它和本机记的取较晚的算；老版本电脑端没有
@@ -95,7 +99,7 @@ struct SessionInfo: Decodable, Identifiable, Hashable {
         case key, title, name, sourceId, sourceName, sourceKind, activity, activityText, blocking, reason, preview
         case pendingTool, canReply, cwd, updatedAt, startedAt, usage, error, effort, ultracode, permissionMode, cwdShort, subagents, terminals
         case agent, readOnly, readOnlyReason, caps, pendingOptions, sessionId, branch, worktree, stage, goal, hostable, hostedIssue, viewedAt, fromPeer, queue
-        case browser
+        case browser, entrypoint
     }
 
     init(from decoder: Decoder) throws {
@@ -136,6 +140,7 @@ struct SessionInfo: Decodable, Identifiable, Hashable {
         stage = ((try? c.decodeIfPresent(StageInfo.self, forKey: .stage)) ?? nil).flatMap { $0.valid ? $0 : nil }
         goal = ((try? c.decodeIfPresent(GoalInfo.self, forKey: .goal)) ?? nil).flatMap { $0.valid ? $0 : nil }
         hostable = ((try? c.decodeIfPresent(Bool.self, forKey: .hostable)) ?? nil) ?? false
+        entrypoint = (try? c.decodeIfPresent(String.self, forKey: .entrypoint)) ?? nil
         hostedIssue = (try? c.decodeIfPresent(HostedIssue.self, forKey: .hostedIssue)) ?? nil
         viewedAt = try? c.decodeIfPresent(Double.self, forKey: .viewedAt)
         fromPeer = ((try? c.decodeIfPresent(Bool.self, forKey: .fromPeer)) ?? nil) ?? false

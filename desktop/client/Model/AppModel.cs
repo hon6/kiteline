@@ -643,7 +643,16 @@ public sealed partial class AppModel : ObservableObject
     /// 「对话中未出现这条消息」时重新发送：换个请求编号（电脑那头按编号去重），发的时刻也重记（同 iOS）
     public void Resend(string key, string id)
     {
-        Chat(key).Update(id, p => p with { Attempt = p.Attempt + 1, At = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() });
+        // 这条其实还排在电脑的队列里（连接抖了一下被误标成「未出现」）：不再发一遍，免得队列里出现两份，改回排队中（同 iOS）
+        var chat = Chat(key);
+        if (chat.Pending.FirstOrDefault(x => x.Id == id) is { Qid: { } qid } && Session(key)?.Queue is { } queue && queue.Any(q => q.Id == qid))
+        {
+            chat.Update(id, p => p with { State = SendState.Later, Seen = true });
+            TrackQueued(key, chat, id);
+            Flash(L("这条消息仍在排队，Claude 完成当前这一步后会读到"));
+            return;
+        }
+        Chat(key).Update(id, p => p with { Attempt = p.Attempt + 1, Recheck = p.Recheck ?? (long)p.At, At = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() });
         Retry(key, id);
     }
 
@@ -654,6 +663,7 @@ public sealed partial class AppModel : ObservableObject
     {
         var waited = 0.0;
         var idle = 0;
+        var missing = 0;
         while (true)
         {
             await Task.Delay(TimeSpan.FromSeconds(2));
@@ -661,13 +671,24 @@ public sealed partial class AppModel : ObservableObject
             var p = chat.Pending.FirstOrDefault(x => x.Id == id);
             if (p is null || p.State != SendState.Later) return;
             var session = Session(key);
-            if (session?.Queue is { } queue)
+            // 会话暂时不在列表里（连接断了、正在重连）：判断不了，等它回来；以前这时也算「空闲没回显」且计数不清零，
+            // 连接抖几下就把还在排队的消息标成「未出现」（同 iOS，12-02）
+            if (session is null)
             {
+                idle = 0;
+                // 十分钟都没回来（会话结束了）：标出来让用户决定，不一直挂着
+                if (++missing >= 300) { chat.Update(id, x => x with { State = SendState.Unconfirmed }); return; }
+                continue;
+            }
+            missing = 0;
+            if (session.Queue is { } queue)
+            {
+                idle = 0;
                 if (queue.Any(q => q.Id == p.Qid)) { if (!p.Seen) chat.Update(id, x => x with { Seen = true }); }
                 else if (p.Seen || waited > 15) { chat.RemovePending(x => x.Id == id); return; }
                 continue;
             }
-            idle = session is { } s && (s.IsBusy || s.IsWaiting) ? 0 : idle + 1;
+            idle = session.IsBusy || session.IsWaiting ? 0 : idle + 1;
             if (idle >= 10) { chat.Update(id, x => x with { State = SendState.Unconfirmed }); return; }
         }
     }
@@ -721,6 +742,20 @@ public sealed partial class AppModel : ObservableObject
             }
             return true;
         }
+        catch (ApiError e) when (e.Body.Bool("gone") == true)
+        {
+            // 电脑那边这条已经不在队列里了（多半已交给 Claude）：撤掉这一行，本机记下的那条改成已发送（同 iOS，12-01 反馈删不掉也发不出）
+            chat.QueueDraft = null;
+            chat.MarkQueueGone(qid);
+            foreach (var p in chat.Pending.Where(p => p.State == SendState.Later && (p.Qid ?? p.Id) == qid).ToList())
+            {
+                chat.Update(p.Id, x => x with { State = SendState.Sent });
+                ExpirePending(key, chat, p.Id);
+            }
+            chat.Touch();
+            Flash(e.Message);
+            return true;
+        }
         catch (Exception e)
         {
             chat.QueueDraft = null;
@@ -737,10 +772,14 @@ public sealed partial class AppModel : ObservableObject
     {
         await Task.Delay(TimeSpan.FromMinutes(2));
         var idle = 0;
+        var missing = 0;
         while (true)
         {
             var p = chat.Pending.FirstOrDefault(x => x.Id == id);
             if (p is null || p.IsFailed || p.State is SendState.Unconfirmed or SendState.Queued) return;
+            // 会话暂时不在列表里（连接断了、正在重连）不算空闲；十分钟都没回来（会话结束了）才照空闲处理（同 iOS，12-02）
+            missing = Session(key) is null ? missing + 1 : 0;
+            if (missing > 0 && missing < 60) { idle = 0; await Task.Delay(TimeSpan.FromSeconds(10)); continue; }
             var busy = Session(key) is { } s && (s.IsBusy || s.IsWaiting);
             idle = busy ? 0 : idle + 1;
             if (idle >= 2)
@@ -766,7 +805,7 @@ public sealed partial class AppModel : ObservableObject
             {
                 reply = await Api.Post("/api/voice", new Dictionary<string, object>
                 {
-                    ["data"] = Convert.ToBase64String(audio), ["mime"] = "audio/wav", ["duration"] = p.Voice ?? 0, ["mode"] = "send", ["images"] = p.Payload,
+                    ["data"] = Convert.ToBase64String(audio), ["mime"] = "audio/wav", ["duration"] = p.Voice ?? 0, ["mode"] = "send", ["images"] = p.Payload, ["cid"] = p.Cid,
                 }, new Dictionary<string, string> { ["key"] = key });
                 if (reply.Str("text") is string text)
                 {
@@ -777,12 +816,21 @@ public sealed partial class AppModel : ObservableObject
             }
             else
             {
-                reply = await Api.Post(live ? "/api/send" : "/api/resume", new Dictionary<string, object>
+                var body = new Dictionary<string, object>
                 {
                     ["text"] = p.Text, ["images"] = p.Payload, ["override"] = p.Override, ["cid"] = p.Cid,
-                }, new Dictionary<string, string> { ["key"] = key });
+                };
+                if (p.Recheck is long recheck) body["recheck"] = recheck;
+                reply = await Api.Post(live ? "/api/send" : "/api/resume", body, new Dictionary<string, string> { ["key"] = key });
             }
             queuedAttempts.Remove(id);
+            // 重新发送时电脑核对出这条早已在对话里（没有再投递）：占位撤掉，说一声（同 iOS）
+            if (reply.Bool("landed") == true)
+            {
+                chat.RemovePending(x => x.Id == id);
+                Flash(reply.Str("message") ?? L("这条消息已经送达，没有重复发送"));
+                return;
+            }
             var submitted = reply.Bool("submitted") ?? false;
             var later = submitted && (reply.Bool("later") ?? false);
             chat.Update(id, x => x with { State = submitted ? (later ? SendState.Later : SendState.Sent) : SendState.Filled, Qid = later ? reply.Str("qid") : x.Qid });

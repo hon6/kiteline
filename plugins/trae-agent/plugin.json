@@ -1,7 +1,7 @@
 {
  "id": "trae-agent",
  "name": "trae-agent",
- "version": "1.1.0",
+ "version": "1.1.2",
  "summary": "字节跳动开源的命令行编程 agent（不是 Trae IDE）：查看会话、状态和完整对话；在 tmux 中运行、或由 Kiteline 在后台运行时可从手机发任务",
  "summaryEn": "ByteDance's open-source command-line coding agent (not the Trae IDE): view sessions, status and full conversations; send tasks from your phone when it runs in tmux or in the background through Kiteline",
  "needs": [
@@ -21,17 +21,18 @@
      "view",
      "reply"
     ],
-    "verified": false,
+    "verified": true,
     "note": "发任务需要 trae-agent 在 tmux 中运行，或在 Kiteline 新建任务时选它（后台运行）"
    }
   },
   "windows": {
    "cli": {
     "abilities": [
-     "view"
+     "view",
+     "reply"
     ],
-    "verified": false,
-    "note": "从手机操作暂未开放（Windows 上还没实测），只能查看"
+    "verified": true,
+    "note": "在 Windows 终端里运行时可从手机发任务（不用 tmux）"
    }
   },
   "linux": {
@@ -48,16 +49,6 @@
  "limitsNote": "trae-agent 使用你自己配置的模型服务（Anthropic、OpenAI、豆包等），额度和余额请在对应服务的控制台查看，「今日用量」中不显示；token 按 trae-agent 的轨迹记录统计",
  "limitsNoteEn": "trae-agent uses the model service you configure (Anthropic, OpenAI, Doubao and others); check quota and balance in that service's console, as it isn't shown under Today's usage. Tokens are counted from trae-agent's trajectory files",
  "gaps": [
-  {
-   "kind": "untested",
-   "text": "Windows 上从手机回复、确认、中断还没实测，暂未开放，只能查看（Kiteline 已能往 Windows 终端里发按键，逐家实测后开放）",
-   "textEn": "Replying, confirming and interrupting from your phone on Windows aren't tested yet, so they're off and sessions are view-only (Kiteline can now type into Windows terminals; each agent is enabled once tested)"
-  },
-  {
-   "kind": "untested",
-   "text": "Windows 上的查看还没实测（找进程的办法换成了 Windows 也能用的）",
-   "textEn": "Viewing on Windows isn't tested yet (process detection now works on Windows too)"
-  },
   {
    "kind": "unsupported",
    "text": "Trae IDE 接不了：它的对话库是加密的，AI 部分走本机私有协议，要破解或逆向才能读，这里不做",
@@ -82,11 +73,6 @@
    "kind": "unsupported",
    "text": "只看得到当前任务的完整记录：在同一个窗口里开始新任务时，trae-agent 会清掉上一个任务的记录",
    "textEn": "Only the current task's full record is available: when a new task starts in the same window, trae-agent clears the previous task's record"
-  },
-  {
-   "kind": "untested",
-   "text": "Mac 上还没实测（Linux 上已实测）",
-   "textEn": "Not yet tested on Mac (tested on Linux)"
   }
  ],
  "mark": [
@@ -97,6 +83,6 @@
  ],
  "speaker": "trae-agent",
  "caps": [],
- "notes": "新建任务时可以选 trae-agent，由 Kiteline 在后台运行（Mac、Linux 电脑上的项目），不用先在 tmux 里启动也能从手机回复和中断。需要电脑上的 Kiteline 为 Mac 3.49.36、Windows / Linux 1.0.41 及以上。",
- "notesEn": "Choose trae-agent when starting a new task and Kiteline runs it in the background (projects on Mac and Linux computers), so you can reply and interrupt from your phone without starting it in tmux first. Requires Kiteline 3.49.36 on Mac or 1.0.41 on Windows / Linux, or later."
+ "notes": "已在 Mac 上实测：后台新建、回复和关闭都已通过。 Windows 上在终端里运行的 trae-agent 也能从手机查看和发任务了。",
+ "notesEn": "Now tested on Mac: starting in the background, replying and closing all work. trae-agent running in a Windows terminal can now be viewed and given tasks from your phone."
 }

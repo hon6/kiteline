@@ -17,7 +17,7 @@ import re
 import subprocess
 import time
 
-READ_ONLY = (("Windows 上从手机操作 trae-agent 还没实测，暂未开放，只能查看；请在电脑上回复和确认", "Controlling trae-agent on Windows from your phone isn't tested yet, so it isn't available and this session is view-only. Reply and confirm on your computer.")
+READ_ONLY = (("连不上这个 trae-agent 会话所在的终端窗口，只能查看", "Couldn't reach the terminal window this trae-agent session runs in, so it's view-only.")
              if os.name == "nt" else
              ("trae-agent 不在 tmux 中运行，只能查看；在 tmux 中启动 trae-cli interactive，或在 Kiteline 新建任务时选择 trae-agent（由 Kiteline 在后台运行）后即可从手机发任务",
               "trae-agent isn't running in tmux, so this session is view-only. Start trae-cli interactive in tmux, or choose trae-agent when creating a task in Kiteline (it runs in the background), to send tasks from your phone."))
@@ -28,7 +28,7 @@ def create(kl):
     # 终端：中台的通用终端层（tmux、Windows 控制台同一套，HOST_CAPS term.any）；老中台没有时只认 tmux
     _term_pane = getattr(kl, "term_pane", None) or kl.find_tmux_pane
     # Windows 控制台上的回复、确认、中断：在 Win11 真机实测过才开放（11-05：没测过的不放出来）
-    WINDOWS_TESTED = False
+    WINDOWS_TESTED = True   # 12-01 Win11 实测：查看、发任务、关闭都通过（启动器套的几层进程合成一个、工作目录读 PEB）
 
     def term_pane(pid):
         pane = _term_pane(pid)
@@ -78,10 +78,29 @@ def create(kl):
             if not re.search(r"(^|[/\\])trae-cli(\.exe)?[\"']?(\s|$)", command.split(" interactive")[0] + " "):
                 continue
             explicit = re.search(r"(?:-t|--trajectory-file)[ =](\S+)", command)
-            found.append((pid, process_cwd(pid), explicit.group(1) if explicit else None, started))
-        return found
+            cwd = process_cwd(pid)
+            found.append((pid, cwd, explicit.group(1) if explicit else None, started, command.split(" interactive", 1)[1].strip(),
+                          launcher_rank(pid, cwd, command)))
+        # Windows 的虚拟环境启动器会套两层：trae-cli.exe → venv 的 python → 系统 python，三个进程的命令行里都有 trae-cli interactive（12-01 Win11 实测）。
+        # 同样参数、同一秒起来的合成一个，留最里层、真正干活的那个（进程号大小不可靠，Windows 的进程号不按先后分配）
+        merged = {}
+        for row in found:
+            key = (row[4], int(row[3] or 0)) if os.name == "nt" else row[0]
+            if key not in merged or row[5] > merged[key][5]:
+                merged[key] = row
+        return [row[:4] for row in merged.values()]
+
+    def launcher_rank(pid, cwd, command):
+        """同一条命令的几层进程里谁是真正干活的：外层启动器的工作目录是临时目录、程序在 venv 的 Scripts 下（12-01 Win11 实测），排后面"""
+        temp = os.path.normcase(os.path.abspath(os.environ.get("TEMP") or os.environ.get("TMP") or "\\nonexistent"))
+        in_temp = bool(cwd) and os.path.normcase(os.path.abspath(cwd)).startswith(temp)
+        exe = command.strip().split('"')[1] if command.strip().startswith('"') else (command.split() or [""])[0]
+        in_scripts = os.path.basename(os.path.dirname(exe)).lower() == "scripts"
+        return (not in_temp, not in_scripts, pid)
 
     def process_cwd(pid):
+        if hasattr(kl, "process_cwd"):   # 中台的跨平台版（HOST_CAPS proc.cwd，Windows 读 PEB）
+            return kl.process_cwd(pid)
         try:
             return os.readlink("/proc/%d/cwd" % pid)
         except OSError:

@@ -480,6 +480,8 @@ public sealed class MainWindow : Window
             MainModel.GroupsId => "groups",
             // 选中的是会话、群（同会话一样开成分屏里的一个标签）
             _ when selection is not null || !ChatPanes.Shared.IsPristine => "chat",
+            // 新版界面选了项目、一个标签都没有：列这个项目的历史会话，不放欢迎页（11-29）
+            _ when Layout.New && ProjectList.Get(ProjectSpaces.Current) is not null => "projecthistory:" + ProjectSpaces.Current,
             _ => "welcome",
         };
         if (kind == shownKind && !force) return;
@@ -494,6 +496,7 @@ public sealed class MainWindow : Window
             "todos" => Pages.Todos(),
             "favorites" => Pages.Favorites(),
             "groups" => new GroupsPage(),
+            _ when kind.StartsWith("projecthistory:") => new ProjectHistoryView(kind["projecthistory:".Length..]),
             _ => new WelcomeView(),
         };
     }
@@ -551,6 +554,41 @@ public sealed class MainWindow : Window
             else if (e.Key == Key.OemPeriod && session is { IsBusy: true }) ChatActions.Perform(focused, SessionAction.Stop);
             e.Handled = true;
         }
+    }
+}
+
+/// 新版界面项目里没有标签时右边的页：这个项目最近的历史会话，默认 6 条，「查看更多」每次加 10 条（同 Mac 版 ProjectHistoryEmpty）
+public sealed class ProjectHistoryView : Panel
+{
+    readonly string projectId;
+    int shown = 6;
+
+    public ProjectHistoryView(string projectId)
+    {
+        this.projectId = projectId;
+        Layout.SideChanged += Build;
+        DetachedFromVisualTree += (_, _) => Layout.SideChanged -= Build;
+        Build();
+        if (ProjectList.Get(projectId) is { } p && !SideProjects.Recent.ContainsKey(projectId)) _ = SideProjects.LoadRecent(p);
+    }
+
+    void Build()
+    {
+        Children.Clear();
+        SideProjects.Recent.TryGetValue(projectId, out var past);
+        var body = new StackPanel { Spacing = 14, MaxWidth = 520, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        body.Children.Add(Ui.Text(L("历史会话"), 17, FontWeight.SemiBold).HAlign(HorizontalAlignment.Center));
+        if (past is null) body.Children.Add(new SkeletonView(SkeletonKind.Rows, 3));
+        else if (past.Count == 0) body.Children.Add(Ui.Text(L("这个项目还没有历史会话"), 13, color: "Text2").HAlign(HorizontalAlignment.Center));
+        else
+        {
+            foreach (var item in past.Take(shown)) body.Children.Add(SideProjects.PastRow(item));
+            if (past.Count > shown) body.Children.Add(new GlassButton(L("查看更多"), "chevron.down", () => { shown += 10; Build(); }, height: 30).HAlign(HorizontalAlignment.Center));
+        }
+        var titlebar = new Border { Height = MainWindow.TitlebarHeight, VerticalAlignment = VerticalAlignment.Top, Background = Brushes.Transparent };
+        titlebar.PointerPressed += WindowChrome.DragWindow;
+        Children.Add(titlebar);
+        Children.Add(body);
     }
 }
 

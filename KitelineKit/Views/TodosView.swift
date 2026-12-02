@@ -12,6 +12,8 @@ struct TodosView: KLView {
     /// 嵌在 Mac 左边栏的「待办」页签里（11-20）：列表的第一行是左边栏顶上那几格（跟着一起滚），没有窗口工具栏和标题，
     /// 「新建待办」放在格子下面一行，空着的说明也排在列表里（不盖住那几格）
     var sidebarHeader: AnyView? = nil
+    /// 嵌在 iPhone「待办收藏」页签里（11-29）：标题写那一页的，不写「待办」
+    var title: String? = nil
     @AppStorage("todosShowDone") private var showDone = false
     @State private var adding: AddTodosRequest?
     /// 这次打开从电脑读过一回（之前空着是「正在读取」，不是「暂无待办」）
@@ -28,6 +30,15 @@ struct TodosView: KLView {
     @AppStorage("todosGrouping") private var groupingChoice: String?
     @AppStorage("todosSorting") private var sorting = "status"
     @AppStorage("todosSource") private var sourceFilter = ""
+
+    /// iPhone 底部「待办收藏」页签里：每条一块液态玻璃卡片，同项目页（11-29）
+    private var glassy: Bool {
+        #if os(iOS)
+        title != nil
+        #else
+        false
+        #endif
+    }
 
     var klBody: some View {
         let state = model.todos
@@ -50,7 +61,7 @@ struct TodosView: KLView {
             }
             if !state.suggestions.isEmpty {
                 Section {
-                    ForEach(state.suggestions.sorted { $0.at > $1.at }) { suggestionRow($0) }
+                    ForEach(state.suggestions.sorted { $0.at > $1.at }) { suggestionRow($0).modifier(GlassListRow(on: glassy)) }
                 } header: {
                     HStack {
                         sectionTitle(L("需要你处理"))
@@ -78,7 +89,7 @@ struct TodosView: KLView {
             // 顺序照旧按出自哪条消息排在一起
             if !pending.isEmpty {
                 Section {
-                    ForEach(groups(pending).flatMap(\.items)) { row($0, showSource: true) }
+                    ForEach(groups(pending).flatMap(\.items)) { row($0, showSource: true).modifier(GlassListRow(on: glassy)) }
                 } header: {
                     if !agentAll.isEmpty || !state.suggestions.isEmpty { sectionTitle(L("我的待办")) }
                 }
@@ -87,7 +98,7 @@ struct TodosView: KLView {
                 let groups = agentGroups(agentTasks, all: agentAll)
                 if groups.count == 1, groups[0].name == nil {
                     Section {
-                        ForEach(agentTasks) { agentRow($0) }
+                        ForEach(agentTasks) { agentRow($0).modifier(GlassListRow(on: glassy)) }
                         if agentTasks.isEmpty { filteredOut }
                     } header: {
                         agentHeader(agentAll)
@@ -96,7 +107,7 @@ struct TodosView: KLView {
                     Section {} header: { agentHeader(agentAll) }
                     ForEach(groups) { group in
                         Section {
-                            ForEach(group.items) { agentRow($0) }
+                            ForEach(group.items) { agentRow($0).modifier(GlassListRow(on: glassy)) }
                         } header: {
                             agentGroupHeader(group)
                         }
@@ -105,7 +116,7 @@ struct TodosView: KLView {
             }
             if !done.isEmpty {
                 Section {
-                    if showDone { ForEach(done) { row($0, showSource: true) } }
+                    if showDone { ForEach(done) { row($0, showSource: true).modifier(GlassListRow(on: glassy)) } }
                 } header: {
                     HStack {
                         Button { withAnimation(.klSnappy) { showDone.toggle() } } label: {
@@ -125,12 +136,13 @@ struct TodosView: KLView {
                 }
             }
         }
+        .glassListPage(glassy)
         .tabBarScrollWatch()
         .overlay { if isEmpty, sidebarHeader == nil { if fetched { emptyState } else { SkeletonPage(style: .todos(6)) } } }
         .animation(.skeletonFade, value: fetched)   // 读回来时骨架淡出、内容淡入
         // 别处（电脑、网页）勾掉 / 加了一条，推过来时行平滑挪动，不是一下跳过去
         .animation(.klSnappy, value: orderKey)
-        .navigationTitle(sidebarHeader == nil ? L("待办") : "")
+        .navigationTitle(sidebarHeader == nil ? (title ?? L("待办")) : "")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -610,6 +622,8 @@ struct TodosView: KLView {
         VStack(alignment: .leading, spacing: 8) {
             Button { model.openSource(key: s.key, itemId: s.itemId, open: open) } label: {
                 HStack(spacing: 6) {
+                    // 要你处理的：标题前一个红点（同页签角标）
+                    Circle().fill(Color.red).frame(width: 7, height: 7)
                     Text(s.title).font(.ui(.subheadline).weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
                     Spacer(minLength: 4)
                     Text(Format.listTime(s.ts ?? s.at)).font(.ui(.caption)).foregroundStyle(.tertiary)
@@ -648,6 +662,11 @@ struct TodosView: KLView {
                     .font(.ui(.subheadline).weight(.medium))
                     .foregroundStyle(Theme.claude)
                 Spacer()
+                // 11-29 反馈：只想忽略一两条时不用「全部忽略」
+                Button("忽略") { withAnimation(.klSnappy) { model.dismissAsks(key: s.key, itemId: s.itemId) } }
+                    .buttonStyle(.steady(.plain))
+                    .font(.ui(.subheadline))
+                    .foregroundStyle(.secondary)
             }
         }
         .padding(.vertical, 4)

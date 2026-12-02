@@ -879,14 +879,14 @@ struct PendingMessage: KLView {
             if let seconds = pending.voice {
                 // 按住说话前选了图：图和语音一起发，图单独一块显示在语音条上面
                 if !pending.previews.isEmpty {
-                    Bubble(mine: true) { PreviewStrip(previews: pending.previews) }.opacity(pending.state == .sending ? 0.7 : 1)
+                    Bubble(mine: true) { PreviewStrip(previews: pending.previews, full: pending.fullImages, id: pending.id) }.opacity(pending.state == .sending ? 0.7 : 1)
                 }
                 VoiceBubble(id: nil, duration: seconds, mine: true).opacity(pending.state == .sending ? 0.7 : 1)
                 if !pending.isFailed || !pending.text.isEmpty { TranscriptBox(text: pending.text) }
             } else {
                 Bubble(mine: true) {
                     VStack(alignment: .leading, spacing: 6) {
-                        if !pending.previews.isEmpty { PreviewStrip(previews: pending.previews) }
+                        if !pending.previews.isEmpty { PreviewStrip(previews: pending.previews, full: pending.fullImages, id: pending.id) }
                         ForEach(Array(pending.files.enumerated()), id: \.offset) { _, file in FileChip(name: file.name, size: file.size, mine: true) }
                         if !pending.text.isEmpty { Text(pending.text).fixedSize(horizontal: false, vertical: true) }
                     }
@@ -921,19 +921,25 @@ struct PendingMessage: KLView {
         }
     }
 
+    private var laterNote: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "clock")
+            Text("排队中，Claude 完成当前这一步后会读到").multilineTextAlignment(.trailing)
+        }
+        .font(.ui(.caption2))
+        .foregroundStyle(.secondary)
+    }
+
     @ViewBuilder private var status: some View {
         switch pending.state {
         case .sending: ProgressView().controlSize(.small)
-        case .sent: EmptyView()
+        // 发的时候 Claude 正忙、交给了它自己的队列（后台运行的会话键入终端、强插后等当前工具跑完）：它读到之前回复会继续出在这条上面，
+        // 标一句，别让人以为没反应（12-01）
+        case .sent:
+            if pending.busyAtSend { laterNote } else { EmptyView() }
         case .filled: Text("已填入 VS Code 输入框，未提交").font(.ui(.caption2)).foregroundStyle(.orange)
         case .queued: Text("离线，连接后自动发送").font(.ui(.caption2)).foregroundStyle(.orange)
-        case .later:
-            HStack(spacing: 4) {
-                Image(systemName: "clock")
-                Text("排队中，Claude 完成当前这一步后会读到").multilineTextAlignment(.trailing)
-            }
-            .font(.ui(.caption2))
-            .foregroundStyle(.secondary)
+        case .later: laterNote
         case .unconfirmed:
             // 电脑报了已提交，对话里却一直没出现。给「重新发送」（11-28 顾客要求）：换新请求编号再投递一次（同一编号电脑会去重、不再投递）
             // 放得下排一行；窄屏（iPhone 竖着）提示一行、按钮另起一行，别把提示挤成断开的两截
@@ -967,20 +973,49 @@ struct PendingMessage: KLView {
     }
 }
 
-/// 还没发到 Mac 的图（本地缩略图）
+/// 还没发到 Mac 的图（本地缩略图）。11-29 反馈：自己刚发的图点不开，要等电脑那边回显（Claude 读到）才能看——
+/// 原图本来就在手机上：点了直接用它全屏看（放进图片缓存，用同一个看大图页面，左右滑、缩放都一样）
 struct PreviewStrip: KLView {
     let previews: [Data]
+    /// 发出去的原图（没有就用缩略图）
+    var full: [Data] = []
+    var id = UUID().uuidString
+    @State private var viewing: Int?
+
+    static let localPath = "/local/pending"
 
     var klBody: some View {
         HStack(spacing: 4) {
-            ForEach(Array(previews.enumerated()), id: \.offset) { _, data in
+            ForEach(Array(previews.enumerated()), id: \.offset) { i, data in
                 if let image = PlatformImage(data: data) {
                     Image(platform: image).resizable().scaledToFill().frame(width: 72, height: 72)
                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        #if os(iOS)
+                        .contentShape(Rectangle())
+                        .onTapGesture { open(i) }
+                        .accessibilityAddTraits(.isButton)
+                        #endif
                 }
             }
         }
+        #if os(iOS)
+        .fullScreenCover(item: Binding(get: { viewing.map { LocalIndex(index: $0) } }, set: { viewing = $0?.index })) { start in
+            ImageViewer(key: id, images: previews.indices.map { ChatImage(ref: "\($0)") }, index: start.index, path: Self.localPath)
+        }
+        #endif
     }
+
+    private func open(_ index: Int) {
+        for i in previews.indices {
+            let data = full.indices.contains(i) ? full[i] : previews[i]
+            if let image = PlatformImage(data: data) ?? PlatformImage(data: previews[i]) {
+                ImageCache.shared.seed(image, Self.localPath, ["key": id, "ref": "\(i)"])
+            }
+        }
+        viewing = index
+    }
+
+    private struct LocalIndex: Identifiable { let index: Int; var id: Int { index } }
 }
 
 /// 等宽文字块（命令、输出、思考原文）

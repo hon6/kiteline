@@ -245,6 +245,9 @@ enum DebugRemote {
                     return view.subviews.lazy.compactMap(field).first
                 }
                 field(window)?.becomeFirstResponder()
+            } else if parts.first == "blur" {
+                // 收起键盘（type 之后键盘会挡住对话，截图看不到）
+                window.endEditing(true)
             } else if parts.first == "route", parts.count >= 2, parts[1].first?.isNumber == true || parts[1].contains(":") {
                 // route 后面跟地址才是这条；route usage 之类的页面名转给 MainView
                 // 每个地址走哪张网卡（免费版不经 VPN 隧道连局域网的判断，见 LocalRoute），写进 remote-notes.txt

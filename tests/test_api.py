@@ -214,6 +214,25 @@ check("语音列表里有这条", status == 200 and any(v["text"] == voice_text 
 vid = body["voices"][-1]["id"] if body.get("voices") else ""
 status, audio, headers = request("/api/voice-audio?id=%s" % q(vid), raw=True)
 check("能取回录音回放", status == 200 and audio == wav and headers.get("Content-Type") == "audio/wav")
+# 手机换网络时同一段录音会换路重发（12-01 一句话进了会话 5 遍）：带同一个 cid 的只转写、投递一次
+import threading
+voice_count = log_tail().count("投递到 busy-demo（submit=true）：%s" % voice_text)
+dups = []
+def _voice_dup():
+    dups.append(request("/api/voice?key=%s" % q(busy["key"]), "POST",
+                        {"data": base64.b64encode(wav).decode(), "mime": "audio/wav", "duration": 2.5, "mode": "send", "cid": "vdup-1"}))
+threads = [threading.Thread(target=_voice_dup) for _ in range(4)]
+for t in threads:
+    t.start()
+for t in threads:
+    t.join()
+time.sleep(0.5)
+status, again, _ = request("/api/voice?key=%s" % q(busy["key"]), "POST",
+                           {"data": base64.b64encode(wav).decode(), "mime": "audio/wav", "duration": 2.5, "mode": "send", "cid": "vdup-1"})
+check("同一段录音（同一个 cid）并发重发 4 次 + 事后再发：只投递一次，都回成功和文字",
+      log_tail().count("投递到 busy-demo（submit=true）：%s" % voice_text) == voice_count + 1
+      and all(d[0] == 200 and d[1].get("text") == voice_text for d in dups) and status == 200 and again.get("duplicate") and again.get("voiceId"),
+      str([d[1] for d in dups] + [again]))
 status, body, _ = request("/api/voice?key=%s" % q(busy["key"]), "POST",
                           {"data": base64.b64encode(wav).decode(), "mime": "text/html\r\nSet-Cookie: evil=1", "duration": 1, "mode": "send"})
 status, audio, headers = request("/api/voice-audio?id=%s" % q(body.get("voiceId", "")), raw=True)

@@ -26,6 +26,12 @@ enum Delivery {
         var later = false
         /// 排队那条在 mod 队列里的编号：客户端拿它对上输入框上方的排队列表（会话快照 queue）
         var qid: String? = nil
+        /// 调整排队的消息时，这条已经不在电脑的队列里（交给 Claude 了 / 在别处删了）：客户端据此把这一行撤掉，别一直挂着点不动
+        var gone = false
+        /// 送达结果不明（会话所在的设备一直没回音，也核对不了对话记录）：没有从前台另发一遍。同一条再来时先核对到了没有（MobileServer.send）
+        var unsure = false
+        /// 重发前核对：这条早已在对话里，这次没有再投递。客户端据此撤掉这条的占位、提示没有重复发送
+        var landed = false
     }
 
     struct Attachment {
@@ -184,7 +190,24 @@ enum Delivery {
         }
         // 只填不提交（submit = false）要把字留在 VS Code 输入框里，后台做不到，照旧走前台
         if submit, !inFront, viaBridge(record) {
-            bridgeReply(["op": "send", "text": prompt], record: record, source: source) { reply in
+            let asked = Date()
+            bridgeReply(["op": "send", "text": prompt], record: record, source: source, unsure: {
+                // 指令交出去了、一直没等到回音（链路卡住、那台机器太忙）：它多半其实送到了。以前这时直接从前台再发一遍，Claude 就收到两遍。
+                // 现在先看对话记录和排队列表：到了就算送达；确实没到才走前台；连这都问不到，照实说不确定，等连接恢复
+                landed(prompt, since: asked, record: record, source: source) { found in
+                    switch found {
+                    case .some(true):
+                        Log.write("后台送达 \(record.snapshot.name)：回音没等到，对话记录里已有这条，不另发")
+                        completion(Outcome(ok: true, submitted: true, message: "已提交"))
+                    case .some(false):
+                        Log.write("后台送达 \(record.snapshot.name)：回音没等到，对话记录里没有这条，改走前台")
+                        deliver(prompt: prompt, to: record, source: source, submit: submit, checkWaiting: checkWaiting, inFront: true, completion: completion)
+                    case .none:
+                        completion(Outcome(ok: false, submitted: false,
+                                           message: "会话所在的设备暂时没有回应，无法确认这条消息是否送达。连接恢复后重新发送时会先核对，不会重复", unsure: true))
+                    }
+                }
+            }) { reply in
                 if let reply {
                     let result = reply["result"] as? String ?? "ok"
                     Log.write("后台送达 \(record.snapshot.name)（\(result)）：\(prompt.prefix(60))")
@@ -207,7 +230,8 @@ enum Delivery {
             source.request(["cmd": "tmux_send", "pid": pid, "text": prompt, "submit": submit], timeout: 20) { result in
                 switch result {
                 case .success: completion(Outcome(ok: true, submitted: submit, message: snapshot.hosted != nil ? "已送达" : "已经 tmux 送达"))
-                case .failure(let error): completion(Outcome(ok: false, submitted: false, message: error.description))
+                // 写进终端的请求没有编号可重问：出错（多半是超时）时字可能已经键进去了，标成结果不明，同一条再来时先核对（MobileServer.send）
+                case .failure(let error): completion(Outcome(ok: false, submitted: false, message: error.description, unsure: submit))
                 }
             }
         } else if record.kind == .local, let pid = snapshot.pid {
@@ -271,6 +295,13 @@ enum Delivery {
             PeerComputers.shared.deliver("/api/key", record: record, body: ["key": key, "times": times], completion: completion)
             return
         }
+        // 别家 agent（插件）的会话：按键原样交给 watcher，由插件自己认——插件的确认按钮（pendingOptions）用它自己的键名
+        // （y / tab / allow / once / deny……），不在 keyCode 这张 Claude Code 用的表里，先查表会把手机上点的按钮全拦掉（12-01 Win11 实测 Cursor 命令行）
+        if viaAgent(record), !dryRun {
+            // 1 允许 / 2 本会话都允许 / Esc 拒绝（不在等确认时 Esc = 中断）：watcher 换成 Codex、OpenCode 的说法
+            agentRequest(["cmd": "agent_key", "key": key.lowercased()], record: record, source: source, submitted: false, completion: completion)
+            return
+        }
         guard let (code, flags) = keyCode(key) else {
             completion(Outcome(ok: false, submitted: false, message: "不支持的按键：\(key)")); return
         }
@@ -278,11 +309,6 @@ enum Delivery {
             lastDelivered = (record.key, "<key:\(key)>", false)
             Log.write("[dry-run] 在 \(record.snapshot.name) 按键 \(key)")
             completion(Outcome(ok: true, submitted: false, message: "dry-run"))
-            return
-        }
-        if viaAgent(record) {
-            // 1 允许 / 2 本会话都允许 / Esc 拒绝（不在等确认时 Esc = 中断）：watcher 换成 Codex、OpenCode 的说法
-            agentRequest(["cmd": "agent_key", "key": key], record: record, source: source, submitted: false, completion: completion)
             return
         }
         if !inFront, times == 1, viaBridge(record), ["1", "2", "3"].contains(key),
@@ -536,6 +562,9 @@ enum Delivery {
     /// 这个会话的 claude 进程加载了 Kiteline 装的 mod（watcher 快照的 bridge）：消息、中断、确认、回答提问直接交给会话进程，
     /// 不切窗口、不粘贴、不按键，用户在电脑上做别的事不受打扰（见 watcher 的 bridge_send）。VS Code 里、终端里的都行；
     /// 装 mod 之前就开着的会话没有它，走原来的路
+    /// watcher 的 HOSTED_FIRST_QID
+    static let firstPromptQid = "kl-first-prompt"
+
     static func viaBridge(_ record: SessionRecord) -> Bool {
         !viaAgent(record) && (AppState.shared.store.record(withKey: record.key) ?? record).snapshot.bridge == true
     }
@@ -564,8 +593,10 @@ enum Delivery {
     }
 
     /// 同 bridgeRequest，回 watcher 的整份回执（排队时带 qid）
+    /// unsure：指令发出去了却一直等不到回音时调它（不给就和没接上一样回 nil）。发消息要分清这两种：没接上可以放心走前台，
+    /// 等不到回音时那边可能已经送到了，再发一遍就重复
     private static func bridgeReply(_ fields: [String: Any], record: SessionRecord, source: SourceConnection?,
-                                    result: @escaping ([String: Any]?) -> Void) {
+                                    unsure: (() -> Void)? = nil, result: @escaping ([String: Any]?) -> Void) {
         guard let source else { result(nil); return }
         var body = fields
         body["cmd"] = "bridge"
@@ -574,17 +605,35 @@ enum Delivery {
         //（watcher 的 bridge_bid）。老 watcher 不认编号，重问等于再发一遍，只问一次。
         // watcher 那头最多 3.3 秒就有结果（等 mod 回执 2.5 秒 + 宽限 0.8 秒），原来等满 10 秒才改走前台，手机那边早超时重发了
         let repeatable = record.kind == .local || source.hostFeatures.contains("bridge_bid")
+        // 新 watcher（bridge_wait）：那一次还没做完时再问回 pending，就拿同一个编号一直问到有结果（最多约 40 秒），
+        // 不再「问两次没回音就改走前台」：机器忙、链路卡的时候那边其实送到了，前台再发一遍 Claude 就收到两遍（12-02 审查）
+        let patient = source.hostFeatures.contains("bridge_wait")
+        if patient { body["wait"] = true }
         body["bid"] = UUID().uuidString
+        let started = Date()
+        func giveUp(_ why: String) {
+            Log.write("后台送达（\(record.snapshot.name)）：\(why)，结果不明")
+            if let unsure { unsure() } else { result(nil) }
+        }
         func ask(_ attempt: Int) {
-            source.request(body, timeout: attempt == 0 ? 4.5 : 5) { response in
+            source.request(body, timeout: patient ? 9.5 : (attempt == 0 ? 4.5 : 5)) { response in
                 DispatchQueue.main.async {
+                    let elapsed = Date().timeIntervalSince(started)
                     switch response {
                     case .success(let json) where json["bridged"] as? Bool == true:
-                        if attempt > 0 { Log.write("后台送达（\(record.snapshot.name)）：第二次询问拿到结果") }
+                        if attempt > 0 { Log.write("后台送达（\(record.snapshot.name)）：第 \(attempt + 1) 次询问拿到结果") }
                         result(json)
+                    case .success(let json) where json["pending"] as? Bool == true:
+                        if elapsed < 40 { ask(attempt + 1) } else { giveUp("\(Int(elapsed)) 秒还没做完") }
                     case .success:
                         Log.write("后台送达没接上（\(record.snapshot.name)），改走前台")
                         result(nil)
+                    case .failure(let error) where patient && elapsed < 30:
+                        Log.write("后台送达（\(record.snapshot.name)）：\(error)，拿同一个编号再问")
+                        // 连接断着的时候请求立刻失败：隔一会儿再问，别空转
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { ask(attempt + 1) }
+                    case .failure(let error) where patient:
+                        giveUp("\(error)")
                     case .failure(let error) where repeatable && attempt == 0:
                         Log.write("后台送达（\(record.snapshot.name)）：\(error)，再问一次")
                         ask(1)
@@ -596,6 +645,19 @@ enum Delivery {
             }
         }
         ask(0)
+    }
+
+    /// 这句话到了会话没有：问 watcher 对话记录里（since 之后）和排队列表里有没有（watcher 的 landed）。
+    /// true = 到了；false = 确实没有；nil = 问不到（连接不通、老 watcher、不是 Claude Code 的会话、没有文字可对）
+    static func landed(_ text: String, since: Date, record: SessionRecord, source: SourceConnection?, completion: @escaping (Bool?) -> Void) {
+        guard let source, !viaAgent(record), record.kind != .kiteline, source.hostFeatures.contains("landed"),
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { completion(nil); return }
+        source.request(["cmd": "landed", "sessionId": record.snapshot.sessionId, "text": text,
+                        "since": since.timeIntervalSince1970 * 1000], timeout: 6) { response in
+            DispatchQueue.main.async {
+                if case .success(let json) = response, let found = json["landed"] as? Bool { completion(found) } else { completion(nil) }
+            }
+        }
     }
 
     /// 排队的消息（Claude 忙时发的、还在 mod 里等着）：move（dir -1 / 1）、edit（text）、delete、now（强插：中断当前这一步，排队的马上进会话）。
@@ -610,10 +672,13 @@ enum Delivery {
             PeerComputers.shared.deliver("/api/queue", record: record, body: body, completion: completion)
             return
         }
-        guard viaBridge(record) else {
+        // 「还没发出去的第一句」（后台新建时 Claude Code 停在提示框上，watcher 放进排队列表的那条）不在送达插件的队里，
+        // 由后台会话的守护进程处理：插件没加载也能改、能删、能立即发送
+        let firstPrompt = qid == Delivery.firstPromptQid
+        guard firstPrompt || viaBridge(record) else {
             completion(Outcome(ok: false, submitted: false, message: "这个会话不支持排队消息")); return
         }
-        if record.snapshot.queue == nil {
+        if record.snapshot.queue == nil, !firstPrompt {
             guard action == "now" else {
                 completion(Outcome(ok: false, submitted: false, message: "重新打开这个会话后才能调整排队的消息")); return
             }
@@ -630,7 +695,11 @@ enum Delivery {
         bridgeReply(fields, record: record, source: source) { reply in
             switch reply.map({ $0["result"] as? String ?? "ok" }) {
             case nil: completion(Outcome(ok: false, submitted: false, message: "未能连接会话，请稍后再试"))
-            case "none": completion(Outcome(ok: false, submitted: false, message: action == "edit" ? "这条消息在保存前已发给 Claude，修改未发送" : "这条消息已发给 Claude"))
+            case "none":
+                completion(Outcome(ok: false, submitted: false,
+                                   message: action == "edit" ? "这条消息在保存前已发给 Claude，修改未发送" : "这条消息已发给 Claude", gone: true))
+            case "blocked":
+                completion(Outcome(ok: false, submitted: false, message: "Claude Code 正停在提示框上，提示框关闭后将自动发送这条消息"))
             case "dropped":
                 // 电脑上刚按了停止，Claude Code 不收插件提交的（watcher 的 bridge_dropped）：从前台发出去（算你亲自输入），发出去了再从队列里删掉
                 guard let text = reply?["text"] as? String, !text.isEmpty else {
@@ -683,6 +752,8 @@ enum Delivery {
     /// 动作单里认得的程序（插件写 app 名，这里换成 bundle id）；schemes = open 这一步只许打开它自己注册的深链接协议
     static let uiApps: [String: (bundleId: String, name: String, schemes: [String])] = [
         "cursor": ("com.todesktop.230313mzl4w4u92", "Cursor", []),
+        // Kimi Code 插件：VS Code 里 Kimi 面板的输入框在网页里，要真按 ⌘V 粘贴、回车发送
+        "vscode": ("com.microsoft.VSCode", "VS Code", []),
         "workbuddy": ("com.tencent.workbuddy.mac", "WorkBuddy", ["workbuddy"]),
     ]
 
@@ -724,14 +795,16 @@ enum Delivery {
                     guard let target = uiApps[action["app"] as? String ?? ""] else {
                         fail("当前版本的 Kiteline 不支持这一步，请更新 Kiteline"); return
                     }
-                    guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: target.bundleId).first else {
+                    let running = NSRunningApplication.runningApplications(withBundleIdentifier: target.bundleId)
+                    guard !running.isEmpty else {
                         fail("\(target.name) 没有在运行"); return
                     }
                     let folder = action["folder"] as? String ?? ""
-                    front.target = app
-                    guard raiseWindow(of: app, cwd: folder, remote: false) else {
+                    // 同一个程序可能开着好几个进程（VS Code 用 --user-data-dir 另开的一份等）：哪个进程里有这个项目的窗口就切哪个
+                    guard let app = running.first(where: { raiseWindow(of: $0, cwd: folder, remote: false) }) else {
                         fail("未找到 \(target.name) 中打开「\((folder as NSString).lastPathComponent)」的窗口"); return
                     }
+                    front.target = app
                     raised = app
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
                         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else {
@@ -795,7 +868,7 @@ enum Delivery {
                         }
                     }
                 case "key":
-                    guard let (code, flags) = keyCode(action["name"] as? String ?? "") else {
+                    guard let (code, flags) = keyCode(action["name"] as? String ?? "") ?? uiOnlyKey(action["name"] as? String ?? "") else {
                         fail("当前版本的 Kiteline 不支持这一步，请更新 Kiteline"); return
                     }
                     if let raised, NSWorkspace.shared.frontmostApplication?.processIdentifier != raised.processIdentifier {
@@ -1299,6 +1372,15 @@ enum Delivery {
     }
 
     // MARK: - 按键
+
+    /// 只给插件动作单用的组合键（手机上按不到）：paste 粘贴（⌘V，网页面板里的输入框只认真按键）、mod+enter（⌘回车）
+    static func uiOnlyKey(_ key: String) -> (CGKeyCode, CGEventFlags)? {
+        switch key.lowercased() {
+        case "paste": return (9, .maskCommand)
+        case "mod+enter": return (36, .maskCommand)
+        default: return nil
+        }
+    }
 
     static func keyCode(_ key: String) -> (CGKeyCode, CGEventFlags)? {
         switch key.lowercased() {

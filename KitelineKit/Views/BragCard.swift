@@ -425,6 +425,8 @@ struct BragStrip: KLView {
     var range: BragRange = .today
     /// 首页上用浅灰底（同上面的今日用量卡片），别的页面用白卡片
     var onTile = false
+    /// 液态玻璃卡片（「概览」页签）
+    var glass = false
     @State private var days: [[String: Any]] = []
     @State private var loaded = false
     @State private var show = false
@@ -451,7 +453,7 @@ struct BragStrip: KLView {
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(onTile ? Theme.tile : Theme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .cardSurface(glass: glass, onTile ? Theme.tile : Theme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle())

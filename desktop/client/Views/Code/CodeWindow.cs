@@ -166,7 +166,7 @@ public sealed partial class CodeWindow
         var sideColumn = new Border { Child = sidebar, Width = 290 }.Res(Border.BackgroundProperty, "Sidebar");
         var splitter = new GridSplitter { Width = 4, ResizeDirection = GridResizeDirection.Columns, Background = Brushes.Transparent };
         var main = new DockPanel();
-        var tabRow = new ScrollViewer { Content = tabStrip, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled, Height = 34 }
+        var tabRow = FilterBar.WheelScroll(new ScrollViewer { Content = tabStrip, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled, Height = 34 })
             .Res(ScrollViewer.BackgroundProperty, "Fill03");
         DockPanel.SetDock(tabRow, Dock.Top);
         DockPanel.SetDock(header, Dock.Top);

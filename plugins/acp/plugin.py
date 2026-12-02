@@ -28,9 +28,10 @@ CATALOG = (
 # 实测用：CCPULSE_ACP_TEST=1 时把 OpenCode 的 ACP 入口也列出来（接假模型测协议，见 guide/plugin-development.md）
 TEST_EXTRA = ({"variant": "opencode", "name": "OpenCode（ACP）", "argv": ["opencode", "acp"]},)
 
-OPTIONS = ({"key": "reject", "label": "拒绝", "labelEn": "Deny", "style": "destructive"},
-           {"key": "allow", "label": "允许", "labelEn": "Allow", "style": "primary"},
-           {"key": "always", "label": "总是允许", "labelEn": "Always allow", "style": "normal"})
+# 按钮的键名只用电脑端老版本也放行的几个（enter / esc / 1~4 / shift+tab）：Mac 3.49.63、电脑端 1.0.66 及以前，手机点的键不在这张表里会被直接拦下（12-01 查出），插件里再换成自己的说法：esc = 拒绝（等确认时）、1 = 允许、2 = 总是允许
+OPTIONS = ({"key": "esc", "label": "拒绝", "labelEn": "Deny", "style": "destructive"},
+           {"key": "1", "label": "允许", "labelEn": "Allow", "style": "primary"},
+           {"key": "2", "label": "总是允许", "labelEn": "Always allow", "style": "normal"})
 
 TOOL_KINDS = {"read": "Read", "edit": "Edit", "delete": "Delete", "move": "Move", "search": "Grep", "execute": "Bash",
               "think": "Think", "fetch": "WebFetch", "switch_mode": "Mode", "other": "Tool"}

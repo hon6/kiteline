@@ -19,24 +19,25 @@ Why are some agents view-only? See the [plugin development guide](guide/plugin-d
 | **DeepSeek Harness** <br><sub>built-in plugin, opt-in</sub> | Desktop app | Full ✓ | Full ✓ | — <sup>4</sup> |
 |  | CLI | Full | Full | Full ✓ |
 | **Proma** <br><sub>built-in plugin</sub> | Desktop app | View only <sup>5</sup> | View only <sup>5</sup> | View only ✓ <sup>5</sup> |
-| **ACP** <br><sub>[plugin](plugins/acp)</sub> | CLI | View · Reply · Approve · Interrupt <sup>6</sup> | — <sup>7</sup> | View · Reply · Approve · Interrupt ✓ <sup>8</sup> |
-| **Antigravity** <br><sub>[plugin](plugins/antigravity)</sub> | CLI | Full <sup>9</sup> | Full ✓ <sup>10</sup> | Full ✓ <sup>9</sup> |
+| **ACP** <br><sub>[plugin](plugins/acp)</sub> | CLI | View · Reply · Approve · Interrupt ✓ <sup>6</sup> | — <sup>7</sup> | View · Reply · Approve · Interrupt ✓ <sup>8</sup> |
+| **Antigravity** <br><sub>[plugin](plugins/antigravity)</sub> | CLI | Full ✓ <sup>9</sup> | Full ✓ <sup>10</sup> | Full ✓ <sup>9</sup> |
 |  | Desktop app | View only <sup>11</sup> | View only <sup>11</sup> | View only <sup>11</sup> |
-| **CodeBuddy / WorkBuddy** <br><sub>[plugin](plugins/codebuddy)</sub> | CLI | Full <sup>12</sup> | View only <sup>13</sup> | Full ✓ <sup>12</sup> |
+| **CodeBuddy / WorkBuddy** <br><sub>[plugin](plugins/codebuddy)</sub> | CLI | Full ✓ <sup>12</sup> | Full ✓ <sup>13</sup> | Full ✓ <sup>12</sup> |
 |  | Desktop app | View · Reply ✓ <sup>14</sup> | View only <sup>15</sup> | View only <sup>16</sup> |
-| **Cursor** <br><sub>[plugin](plugins/cursor)</sub> | Editor | View · Reply · Approve · Interrupt <sup>17</sup> | View · Reply · Approve · Interrupt ✓ <sup>17</sup> | View · Reply · Approve · Interrupt ✓ <sup>17</sup> |
-|  | CLI | View · Reply · Approve · Interrupt <sup>18</sup> | View only <sup>19</sup> | View · Reply · Approve · Interrupt ✓ <sup>18</sup> |
-| **Grok Build** <br><sub>[plugin](plugins/grok)</sub> | CLI | Full <sup>20</sup> | View only <sup>13</sup> | Full ✓ <sup>20</sup> |
-| **Hermes** <br><sub>[plugin](plugins/hermes)</sub> | CLI | Full <sup>21</sup> | View only <sup>13</sup> | Full ✓ <sup>21</sup> |
-| **Kimi Code** <br><sub>[plugin](plugins/kimi-code)</sub> | CLI | Full <sup>22</sup> | View only <sup>13</sup> | Full ✓ <sup>22</sup> |
-|  | Desktop app | View only <sup>23</sup> | — | — |
-| **Muse Code** <br><sub>[plugin](plugins/muse-code)</sub> | CLI | View · Reply · Interrupt <sup>24</sup> | View only <sup>13</sup> | View · Reply · Interrupt ✓ <sup>24</sup> |
-| **oh-my-pi** <br><sub>[plugin](plugins/oh-my-pi)</sub> | CLI | View · Reply · Answer · Interrupt ✓ <sup>25</sup> | View · Reply · Answer · Interrupt ✓ <sup>26</sup> | View · Reply · Answer · Interrupt ✓ <sup>25</sup> |
-| **pi** <br><sub>[plugin](plugins/pi)</sub> | CLI | View · Reply · Interrupt ✓ <sup>27</sup> | View · Reply · Interrupt ✓ <sup>28</sup> | View · Reply · Interrupt ✓ <sup>27</sup> |
-| **Qwen Code** <br><sub>[plugin](plugins/qwen-code)</sub> | CLI | View · Reply · Approve · Interrupt <sup>29</sup> | View only <sup>30</sup> | View · Reply · Approve · Interrupt ✓ <sup>29</sup> |
-| **trae-agent** <br><sub>[plugin](plugins/trae-agent)</sub> | CLI | View · Reply <sup>31</sup> | View only <sup>13</sup> | View · Reply ✓ <sup>31</sup> |
-| **ZCode** <br><sub>[plugin](plugins/zcode)</sub> | Desktop app | Full ✓ <sup>32</sup> | Full ✓ <sup>32</sup> | Full ✓ <sup>32</sup> |
-|  | CLI | Full ✓ <sup>32</sup> | Full ✓ <sup>32</sup> | Full ✓ <sup>32</sup> |
+| **Grok Build Desktop (Cursor)** <br><sub>[plugin](plugins/cursor)</sub> | Editor | View · Reply · Approve · Interrupt <sup>17</sup> | View · Reply · Approve · Interrupt ✓ <sup>17</sup> | View · Reply · Approve · Interrupt ✓ <sup>17</sup> |
+|  | CLI | View · Reply · Approve · Interrupt ✓ <sup>18</sup> | View · Reply · Approve · Interrupt ✓ <sup>19</sup> | View · Reply · Approve · Interrupt ✓ <sup>18</sup> |
+| **Grok Build CLI** <br><sub>[plugin](plugins/grok)</sub> | CLI | Full ✓ <sup>20</sup> | Full ✓ <sup>21</sup> | Full ✓ <sup>20</sup> |
+| **Hermes** <br><sub>[plugin](plugins/hermes)</sub> | CLI | Full ✓ <sup>22</sup> | Full ✓ <sup>23</sup> | Full ✓ <sup>22</sup> |
+| **Kimi Code** <br><sub>[plugin](plugins/kimi-code)</sub> | CLI | Full ✓ <sup>24</sup> | Full ✓ <sup>10</sup> | Full ✓ <sup>24</sup> |
+|  | Desktop app | View only <sup>25</sup> | — | — |
+|  | VS Code extension | View · Reply ✓ <sup>26</sup> | View · Reply ✓ <sup>26</sup> | View · Reply ✓ <sup>26</sup> |
+| **Muse Code** <br><sub>[plugin](plugins/muse-code)</sub> | CLI | Full ✓ <sup>27</sup> | Full ✓ <sup>28</sup> | Full ✓ <sup>27</sup> |
+| **oh-my-pi** <br><sub>[plugin](plugins/oh-my-pi)</sub> | CLI | View · Reply · Answer · Interrupt ✓ <sup>29</sup> | View · Reply · Answer · Interrupt ✓ <sup>30</sup> | View · Reply · Answer · Interrupt ✓ <sup>29</sup> |
+| **pi** <br><sub>[plugin](plugins/pi)</sub> | CLI | View · Reply · Interrupt ✓ <sup>31</sup> | View · Reply · Interrupt ✓ <sup>32</sup> | View · Reply · Interrupt ✓ <sup>31</sup> |
+| **Qwen Code** <br><sub>[plugin](plugins/qwen-code)</sub> | CLI | View · Reply · Approve · Interrupt ✓ <sup>33</sup> | View · Reply · Approve · Interrupt ✓ <sup>21</sup> | View · Reply · Approve · Interrupt ✓ <sup>33</sup> |
+| **trae-agent** <br><sub>[plugin](plugins/trae-agent)</sub> | CLI | View · Reply ✓ <sup>34</sup> | View · Reply ✓ <sup>35</sup> | View · Reply ✓ <sup>34</sup> |
+| **ZCode** <br><sub>[plugin](plugins/zcode)</sub> | Desktop app | Full ✓ <sup>36</sup> | Full ✓ <sup>36</sup> | Full ✓ <sup>36</sup> |
+|  | CLI | Full ✓ <sup>36</sup> | Full ✓ <sup>36</sup> | Full ✓ <sup>36</sup> |
 
 1. CLI sessions need to run in tmux
 2. The new version only supports viewing and sending messages (you're notified when approval is needed); approve, answer and interrupt in Codex on the computer
@@ -50,23 +51,27 @@ Why are some agents view-only? See the [plugin development guide](guide/plugin-d
 10. The CLI can reply and confirm when it runs in a Windows terminal (no tmux needed)
 11. Desktop app and IDE sessions are view-only
 12. Replying and approving need CodeBuddy Code running in tmux, or picked when starting a task in Kiteline (runs in the background)
-13. Phone control isn't available yet (not tested on Windows), so it's view-only
+13. 在命令行窗口（cmd、PowerShell、Windows Terminal）中运行的 CodeBuddy Code 可以从手机回复、确认、回答提问和中断
 14. WorkBuddy desktop app: view tasks and full conversations; to send a message or start a task from your phone, Kiteline opens the task through its deep link, pastes and sends (briefly switching to WorkBuddy); confirm actions in WorkBuddy
 15. WorkBuddy desktop tasks are view-only (sending messages from your phone hasn't been tested on Windows yet)
 16. WorkBuddy desktop tasks are view-only (the Linux version hasn't been tested yet)
 17. Use Cursor's editor window (the Agents window isn't supported) and restart Cursor once after the plugin is installed; sending to an idle chat from your phone needs Kiteline 3.49.15 / desktop 1.0.20 or later
-18. Replying and approving need the Cursor CLI to run in tmux
-19. Windows has no tmux, so it's view-only; messages sent while Cursor is working go out when the current turn ends
+18. 在 tmux 中运行，或在 Kiteline 新建任务时选择 Cursor 命令行（由 Kiteline 在后台运行）时，可回复、确认和中断
+19. 在命令行窗口（cmd、PowerShell、Windows Terminal）中运行时可回复、确认和中断
 20. Replying and approving need Grok Build running in tmux, or picked when starting a task in Kiteline (runs in the background)
-21. Replying and approving need Hermes running in tmux, or picked when starting a task in Kiteline (runs in the background)
-22. Replying and approving need Kimi Code running in tmux, or picked when starting a task in Kiteline (runs in the background)
-23. Desktop app sessions are view-only
-24. Replying needs Muse Code running in tmux, or picked when starting a task in Kiteline (runs in the background); approving commands from your phone isn't available yet
-25. Replying, answering and interrupting need omp running in tmux, or choosing it when creating a task in Kiteline (it runs in the background)
-26. Reply, answer questions and interrupt when it runs in a terminal window
-27. Replying and interrupting need pi running in tmux, or picked when starting a task in Kiteline (runs in the background)
-28. Reply and interrupt when it runs in a terminal window
-29. Replying and approving need Qwen Code running in tmux, or picked when starting a task in Kiteline (runs in the background)
-30. Windows has no tmux, so it's view-only
-31. Sending tasks needs trae-agent running in tmux, or picked when starting a task in Kiteline (runs in the background)
-32. Controllable from your phone with models added using an API key; models from your account sign-in are view-only; confirm turns started on your computer there
+21. 在 Windows 终端里运行时可回复和确认（不用 tmux）
+22. Replying and approving need Hermes running in tmux, or picked when starting a task in Kiteline (runs in the background)
+23. 在命令行窗口（cmd、PowerShell、Windows Terminal）中运行的 Hermes 可以从手机回复、确认、回答提问和中断
+24. Replying and approving need Kimi Code running in tmux, or picked when starting a task in Kiteline (runs in the background)
+25. 桌面版的会话只能查看：它没有对外的操作接口
+26. 可以从手机发消息（Kiteline 会为 VS Code 装好配套扩展，重启 VS Code 后生效）；确认和中断在 Kimi 面板里只有鼠标按钮，请在电脑上操作
+27. 需要 Muse Code 在 tmux 中运行，或在 Kiteline 新建任务时选它（后台运行）
+28. 在命令行窗口（cmd、PowerShell、Windows Terminal）中运行的 Muse Code 可以从手机回复、确认、回答提问和中断
+29. Replying, answering and interrupting need omp running in tmux, or choosing it when creating a task in Kiteline (it runs in the background)
+30. Reply, answer questions and interrupt when it runs in a terminal window
+31. Replying and interrupting need pi running in tmux, or picked when starting a task in Kiteline (runs in the background)
+32. Reply and interrupt when it runs in a terminal window
+33. Replying and approving need Qwen Code running in tmux, or picked when starting a task in Kiteline (runs in the background)
+34. Sending tasks needs trae-agent running in tmux, or picked when starting a task in Kiteline (runs in the background)
+35. 在 Windows 终端里运行时可从手机发任务（不用 tmux）
+36. Controllable from your phone with models added using an API key; models from your account sign-in are view-only; confirm turns started on your computer there

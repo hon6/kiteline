@@ -647,11 +647,16 @@ extension Font {
 extension View {
     /// 输入框下面那排小按钮的外观：Mac 套统一按钮外观（高 26、描边，见 KiteMetric），手机保持原来的胶囊
     @ViewBuilder
-    public func chipFace(height: CGFloat, hPad: CGFloat = 9) -> some View {
+    public func chipFace(height: CGFloat, hPad: CGFloat = 9, selected: Bool = false) -> some View {
         #if os(macOS)
         kiteLook()
         #else
-        padding(.horizontal, hPad).frame(height: height).background(Theme.field, in: Capsule())
+        // 11-29 反馈：改成液态玻璃（大小不变）；浮层里正开着它的内容时用页签那种玻璃选中样子
+        if selected {
+            padding(.horizontal, hPad).frame(height: height).background(SelectionGlass(shape: Capsule()))
+        } else {
+            padding(.horizontal, hPad).frame(height: height).pageGlass(in: Capsule())
+        }
         #endif
     }
 }
@@ -675,7 +680,7 @@ public struct KiteHScroll<Content: View>: KLView {
         // 滚动条画在按钮下面多出来的 10 点里，再把这 10 点从外面收回去：不占这一排的高度，也不盖在按钮的字上
         //（11-21 自测：粗滚动条横穿输入框下面那排按钮的正中间）
         ScrollView(.horizontal, showsIndicators: kiteScrollIndicators) {
-            content.padding(.bottom, 10).background(OverlayScrollerHook())
+            content.padding(.bottom, 10).background(OverlayScrollerHook()).hscrollAssist(top: 0, bottom: 10)
         }
         .padding(.bottom, -10)
         #else
@@ -727,7 +732,56 @@ struct OverlayScrollerHook: NSViewRepresentable {
             scroll.autohidesScrollers = true
             scroll.horizontalScroller?.controlSize = .small   // 细一点
             if scroll.hasVerticalScroller { scroll.hasVerticalScroller = false }
+            WheelToHorizontal.watch(scroll)
         }
+    }
+}
+
+/// 普通鼠标只有竖着的滚轮：指针停在横着滚的一排（筛选胶囊、按钮条）上时，滚轮上下滚就让这一排左右滚
+///（11-30 反馈：用鼠标没法横着滚、选不到别的设备）。只管鼠标滚轮，触控板的手势照旧（上下滑给外面的列表）；
+/// 这一排放得下、或已经滚到头时，滚轮照旧交给外面的列表
+public enum WheelToHorizontal {
+    /// 鼠标滚轮这一下要不要由这一排横着滚掉；滚了返回 true
+    static func handle(_ scroll: NSScrollView, _ event: NSEvent) -> Bool {
+        // 触控板、妙控鼠标有手势阶段，交给原来的逻辑
+        guard event.phase.isEmpty, event.momentumPhase.isEmpty else { return false }
+        let dy = event.scrollingDeltaY, dx = event.scrollingDeltaX
+        guard dy != 0, abs(dy) > abs(dx), let doc = scroll.documentView else { return false }
+        let clip = scroll.contentView
+        let maxX = max(0, doc.frame.width - clip.bounds.width)
+        guard maxX > 0.5 else { return false }
+        let step = event.hasPreciseScrollingDeltas ? dy : dy * 16
+        let x = clip.bounds.origin.x
+        let target = min(maxX, max(0, x - step))   // 往下滚 = 往右看
+        guard abs(target - x) > 0.1 else { return false }   // 到头了：给外面的列表
+        clip.scroll(to: NSPoint(x: target, y: clip.bounds.origin.y))
+        scroll.reflectScrolledClipView(clip)
+        scroll.flashScrollers()
+        return true
+    }
+
+    // SwiftUI 的横向 ScrollView 没法重写 scrollWheel：登记下来，用一个本进程的事件监听统一拦
+    private static let watched = NSHashTable<NSScrollView>.weakObjects()
+    private static var monitor: Any?
+
+    static func watch(_ scroll: NSScrollView) {
+        watched.add(scroll)
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
+            guard let window = event.window else { return event }
+            return route(event, in: window) ? nil : event
+        }
+    }
+
+    /// 指针下面是登记过的横向条（没被弹窗之类盖住）就让它横着滚；滚了返回 true（自测也调这里）
+    public static func route(_ event: NSEvent, in window: NSWindow, at location: NSPoint? = nil) -> Bool {
+        let location = location ?? event.locationInWindow
+        for scroll in watched.allObjects where scroll.window === window && !scroll.isHiddenOrHasHiddenAncestor {
+            guard scroll.bounds.contains(scroll.convert(location, from: nil)),
+                  let hit = window.contentView?.hitTest(location), hit === scroll || hit.isDescendant(of: scroll) else { continue }
+            return handle(scroll, event)
+        }
+        return false
     }
 }
 #endif

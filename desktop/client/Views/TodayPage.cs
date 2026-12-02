@@ -176,7 +176,7 @@ public sealed class TodayPage : Panel
                 ImageCache.Load("/api/digest/media", query, bitmap => cell.Child = new Image { Source = bitmap, Stretch = Stretch.UniformToFill, Width = 132, Height = 88 });
                 strip.Children.Add(cell);
             }
-            stack.Children.Add(new ScrollViewer { Content = strip, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled });
+            stack.Children.Add(FilterBar.WheelScroll(new ScrollViewer { Content = strip, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled }));
         }
         return Card.Make(stack);
     }

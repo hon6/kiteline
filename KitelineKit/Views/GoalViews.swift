@@ -298,6 +298,7 @@ extension View {
 struct GoalChip: KLView {
     @EnvModel private var model
     @Environment(\.chipHeight) private var height
+    @Environment(\.activeChip) private var activeChip
     let key: String
     let session: SessionInfo
 
@@ -314,7 +315,8 @@ struct GoalChip: KLView {
             .kiteLook()
             #else
             .padding(.horizontal, 9).frame(height: height)
-            .background(goal.map { GoalText.tint($0.state).opacity(0.12) } ?? Theme.field, in: Capsule())
+            .background(goal.map { GoalText.tint($0.state).opacity(0.12) } ?? Color.clear, in: Capsule())
+            .modifier(GoalChipGlass(selected: activeChip == "goal"))
             #endif
         }
         .buttonStyle(PressableStyle())
@@ -503,5 +505,14 @@ struct GoalSheet: KLView {
         Haptics.tap()
         model.send(key, text: text, images: [])
         dismiss()
+    }
+}
+
+
+/// 目标那颗按钮的底：浮层开着目标时用页签那种玻璃选中样子
+private struct GoalChipGlass: ViewModifier {
+    let selected: Bool
+    func body(content: Content) -> some View {
+        if selected { content.background(SelectionGlass(shape: Capsule())) } else { content.pageGlass(in: Capsule()) }
     }
 }

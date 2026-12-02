@@ -61,6 +61,11 @@ enum NewDraftKey {
         KitelineKit.newSessionDraft = { previous in context(previous: previous).map(make) }
         KitelineKit.newSessionDraftLabel = { key in parse(key).map(label) ?? L("新会话") }
         KitelineKit.newSessionDraftView = { key in AnyView(NewSessionDraftView(key: key)) }
+        KitelineKit.emptyPaneView = {
+            let model = KitelineModel.shared
+            guard model.newLayout, let project = model.projectPane else { return nil }
+            return AnyView(ProjectHistoryEmpty(model: model, project: project))
+        }
     }
 }
 
@@ -112,6 +117,8 @@ final class NewDrafts: ObservableObject {
 
 struct NewSessionDraftView: KLView {
     let key: String
+    /// 项目里一个标签都没有时的页（MainWindow.ProjectHistoryEmpty）：中间换成这个项目的历史会话，输入框照旧；发第一句时才把草稿开成标签
+    var inline: AnyView? = nil
     @ObservedObject private var model = KitelineModel.shared
     @ObservedObject private var projects = ProjectsModel.shared
     @State private var place: NewDraftKey.Place?
@@ -134,11 +141,19 @@ struct NewSessionDraftView: KLView {
         VStack(spacing: 0) {
             Spacer(minLength: 20)
             VStack(spacing: 14) {
+                if let inline {
+                    // 放得下就垂直居中（上下的 Spacer），放不下（点了「查看更多」）才滚动
+                    KLViewThatFits(in: .vertical) {
+                        inline.frame(maxWidth: .infinity)
+                        ScrollView { inline.frame(maxWidth: .infinity) }
+                    }
+                } else {
                 Image(systemName: "plus.bubble").font(.system(size: 34, weight: .light)).foregroundStyle(Color.tarsBrand)
                 Text("新会话").font(.app(size: 20, weight: .semibold))
                 Text(waiting ? L("已发送，正在等会话开出来…") : L("发送第一条消息即开始新的会话，开出来后就显示在这个标签页里。"))
                     .font(.app(size: 12.5)).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                if let place { pickers(place).disabled(sending || waiting) }
+                }
+                if inline == nil, let place { pickers(place).disabled(sending || waiting) }
                 if let message {
                     Text(message).font(.app(size: 12)).foregroundStyle(.red).multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
@@ -148,6 +163,16 @@ struct NewSessionDraftView: KLView {
             .padding(.horizontal, 24)
             Spacer(minLength: 20)
             // 输入区和会话页的是同一套（边距、宽度都一样），从新会话标签换成会话时输入框不跳
+            // 历史页：「开始新会话」+ 项目 / 设备 / Agent 三个下拉贴在输入框上面（11-29）
+            if inline != nil, let place {
+                HStack(spacing: 10) {
+                    Text("开始新会话").font(.app(size: 12.5, weight: .semibold)).foregroundStyle(.secondary)
+                    pickers(place).disabled(sending || waiting)
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: 840, alignment: .leading)
+                .padding(.horizontal, 16).padding(.bottom, 8)
+            }
             if let place { composer(place, available: height) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -290,6 +315,8 @@ struct NewSessionDraftView: KLView {
     /// 设了目标的第一句是「/goal 目标」，输入框里的话等会话出来再发。开出来以后把这个标签换成那个会话
     private func send(_ draft: DraftLaunch) {
         guard let place, !sending, !waiting else { return }
+        // 历史页里发的：先把草稿开成标签（页面换成新会话标签，显示「已发送」），会话出来后接在它上面
+        if inline != nil { model.selection = key }
         guard let source = AppState.shared.config.sources.first(where: { $0.id == place.sourceId }) else {
             message = L("这台电脑现在没有连上")
             return

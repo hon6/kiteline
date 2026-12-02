@@ -304,6 +304,25 @@ enum Projects {
     private static var refreshing: Set<String> = []
     static let cacheFresh: TimeInterval = 60
     static let cacheMaxAge: TimeInterval = 24 * 3600
+    /// 后台问来的新项目到了（或没问到）：项目栏据此换上新的、停掉「更新中」
+    static let refreshed = Notification.Name("kiteline.projects.refreshed")
+
+    /// 重启后内存里的缓存是空的，头一次要当场等每台电脑回话（刚启动时它们还忙着算用量、战绩，要等几十秒）：
+    /// 拿上次存盘的项目（projects-cache.json）垫上，记成「该刷新了」——马上能用，同时后台问新的（11-29 反馈：每次打开加载好久）
+    private static var seeded = false
+    private static func seed() {
+        guard !seeded else { return }
+        seeded = true
+        var bySource: [String: [[String: Any]]] = [:]
+        for item in ProjectsModel.cachedRaw() {
+            if let id = item["sourceId"] as? String { bySource[id, default: []].append(item) }
+        }
+        let at = Date().addingTimeInterval(-cacheFresh - 1)
+        for (id, items) in bySource {
+            cache["\(id)|detail"] = (at, items)
+            cache["\(id)|brief"] = (at, items)
+        }
+    }
 
     /// detail：项目总览用，多带每个项目的会话数、今天动过几个、git 概况（各台机器并行跑 git，慢一点）。
     /// fresh：不用缓存，每台机器都当场问（日报要最新的 git 状态）
@@ -312,10 +331,12 @@ enum Projects {
             DispatchQueue.main.async { collect(detail: detail, fresh: fresh, completion: completion) }
             return
         }
+        seed()
         let state = AppState.shared
         var items: [String: [String: Any]] = [:]   // 键：来源 id + 目录
         var order: [String] = []
         var errors: [String] = []
+        var answered: [String] = []   // 这次给出了项目的电脑（当场回的、用缓存的都算）；没连上、超时的不在里面
         func upsert(_ source: SourceConfig, _ cwd: String, _ fill: (inout [String: Any]) -> Void) {
             let cwd = ProjectRoot.of(cwd)   // worktree 归到原项目
             let key = "\(source.id)\n\(cwd)"
@@ -352,13 +373,17 @@ enum Projects {
             let cacheKey = "\(connection.id)|\(detail ? "detail" : "brief")"
             if !fresh, let hit = cache[cacheKey], Date().timeIntervalSince(hit.at) < cacheMaxAge {
                 apply(hit.projects)
+                answered.append(connection.id)
                 group.leave()
                 guard Date().timeIntervalSince(hit.at) > cacheFresh, !refreshing.contains(cacheKey) else { continue }
                 refreshing.insert(cacheKey)
                 connection.request(request, timeout: 30) { result in
-                    refreshing.remove(cacheKey)
-                    if case .success(let response) = result {
-                        cache[cacheKey] = (Date(), response["projects"] as? [[String: Any]] ?? [])
+                    DispatchQueue.main.async {
+                        refreshing.remove(cacheKey)
+                        if case .success(let response) = result {
+                            cache[cacheKey] = (Date(), response["projects"] as? [[String: Any]] ?? [])
+                        }
+                        NotificationCenter.default.post(name: refreshed, object: nil)
                     }
                 }
                 continue
@@ -369,6 +394,7 @@ enum Projects {
                     let projects = response["projects"] as? [[String: Any]] ?? []
                     cache[cacheKey] = (Date(), projects)
                     apply(projects)
+                    answered.append(connection.id)
                 case .failure(let error):
                     errors.append("\(connection.config.displayName)：\(error.description)")
                 }
@@ -422,7 +448,9 @@ enum Projects {
                 if rank(a) != rank(b) { return rank(a) > rank(b) }
                 return Digest.number(a["lastActive"]) > Digest.number(b["lastActive"])
             }
-            completion(["ok": true, "projects": list, "errors": errors])
+            let suffix = detail ? "|detail" : "|brief"
+            completion(["ok": true, "projects": list, "errors": errors, "answered": answered,
+                        "refreshing": refreshing.contains { $0.hasSuffix(suffix) }])
         }
     }
 }

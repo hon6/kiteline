@@ -154,32 +154,70 @@ def _bridge(fields, record, source):
     return None if response is None else (response.get("result") or "ok")
 
 
-def _bridge_reply(fields, record, source):
-    """同 _bridge，回 watcher 的整份回执（排队时带 qid）"""
+UNSURE = object()   # _bridge_reply：指令发出去了、一直没等到回音（那边可能已经送到了）
+
+
+def _bridge_reply(fields, record, source, unsure=False):
+    """同 _bridge，回 watcher 的整份回执（排队时带 qid）。
+    unsure=True（发消息用）：一直等不到回音时回 UNSURE 而不是 None：没接上可以放心走前台，等不到回音时那边可能已经送到了，再发一遍就重复"""
     # 每条指令一个编号：回应没等到（链路卡了一下）时拿同一个编号再问一遍，watcher 不会重复送、把那一次的结果给我们
     #（watcher 的 bridge_bid；老 watcher 不认编号，重问等于再发一遍，只问一次）。
-    # watcher 那头最多 3.3 秒就有结果，原来等满 10 秒才改走前台，手机那边早超时重发了
+    # 新 watcher（bridge_wait）：那一次还没做完时再问回 pending，就拿同一个编号一直问到有结果（最多约 40 秒），
+    # 不再「问两次没回音就改走前台」：机器忙、链路卡的时候那边其实送到了，前台再发一遍 Claude 就收到两遍（12-02 审查）
+    features = getattr(source, "features", None) or ()
+    patient = "bridge_wait" in features
     request = dict(fields, cmd="bridge", sessionId=record.snap.get("sessionId"), bid=uuid.uuid4().hex)
-    repeatable = "bridge_bid" in (getattr(source, "features", None) or ())
-    response = None
-    for attempt in (0, 1):
+    if patient:
+        request["wait"] = True
+    repeatable = "bridge_bid" in features
+    name = record.snap.get("name")
+    started = time.time()
+    attempt = 0
+    while True:
         try:
-            response = source.request(request, timeout=4.5 if attempt == 0 else 5)
-            break
+            response = source.request(request, timeout=9.5 if patient else (4.5 if attempt == 0 else 5))
         except Exception as exc:  # noqa: BLE001
-            if attempt == 0 and repeatable:
-                log.write("后台送达（%s）：%s，再问一次" % (record.snap.get("name"), exc))
+            if patient and time.time() - started < 30:
+                log.write("后台送达（%s）：%s，拿同一个编号再问" % (name, exc))
+                time.sleep(1.5)   # 连接断着的时候请求立刻失败：隔一会儿再问，别空转
+                attempt += 1
                 continue
-            log.write("后台送达失败（%s）：%s，改走前台" % (record.snap.get("name"), exc))
+            if patient:
+                log.write("后台送达（%s）：%s，结果不明" % (name, exc))
+                return UNSURE if unsure else None
+            if attempt == 0 and repeatable:
+                log.write("后台送达（%s）：%s，再问一次" % (name, exc))
+                attempt += 1
+                continue
+            log.write("后台送达失败（%s）：%s，改走前台" % (name, exc))
             return None
-    if response.get("bridged") is True:
-        return response
-    log.write("后台送达没接上（%s），改走前台" % record.snap.get("name"))
-    return None
+        if response.get("bridged") is True:
+            return response
+        if response.get("pending") is True:
+            if time.time() - started < 40:
+                attempt += 1
+                continue
+            log.write("后台送达（%s）：%d 秒还没做完，结果不明" % (name, time.time() - started))
+            return UNSURE if unsure else None
+        log.write("后台送达没接上（%s），改走前台" % name)
+        return None
+
+
+def landed(text, since, record, source):
+    """这句话到了会话没有：问 watcher 对话记录里（since 秒之后）和排队列表里有没有（watcher 的 landed）。
+    True = 到了；False = 确实没有；None = 问不到（连接不通、老 watcher、不是 Claude Code 的会话、没有文字可对）"""
+    if source is None or via_agent(record.snap) or record.kind == "kiteline" or not (text or "").strip() \
+            or "landed" not in (getattr(source, "features", None) or ()):
+        return None
+    try:
+        found = source.request({"cmd": "landed", "sessionId": record.snap.get("sessionId"), "text": text, "since": since * 1000}, timeout=6).get("landed")
+    except Exception:  # noqa: BLE001
+        return None
+    return found if isinstance(found, bool) else None
 
 
 # 动作单里认得的程序（插件写的 app 名 → 给用户看的名字）；各平台怎么认窗口见 delivery_win / delivery_bridge 的 run_ui
-UI_APPS = {"cursor": "Cursor"}
+UI_APPS = {"cursor": "Cursor", "vscode": "VS Code"}   # vscode：Kimi Code 插件往 VS Code 的 Kimi 面板发消息
 UI_UNSUPPORTED = "当前版本的 Kiteline 不支持这一步，请更新 Kiteline"
 
 
@@ -327,7 +365,20 @@ def send(text, attachments, record, source, submit, siblings, allow_waiting=Fals
                                "ui": ["keys"]}, record, source, True)
     # 只填不提交（submit = False）要把字留在 VS Code 输入框里，后台做不到，照旧走前台
     if submit and not front and via_bridge(record):
-        reply = _bridge_reply({"op": "send", "text": prompt}, record, source)
+        asked = time.time()
+        reply = _bridge_reply({"op": "send", "text": prompt}, record, source, unsure=True)
+        if reply is UNSURE:
+            # 指令交出去了、一直没等到回音：先看对话记录和排队列表。到了就算送达；确实没到才走前台；连这都问不到，照实说不确定
+            found = landed(prompt, asked, record, source)
+            if found is True:
+                log.write("后台送达 %s：回音没等到，对话记录里已有这条，不另发" % snap.get("name"))
+                return Outcome(True, True, "已提交")
+            if found is None:
+                outcome = Outcome(False, False, "会话所在的设备暂时没有回应，无法确认这条消息是否送达。连接恢复后重新发送时会先核对，不会重复")
+                outcome["unsure"] = True
+                return outcome
+            log.write("后台送达 %s：回音没等到，对话记录里没有这条，改走前台" % snap.get("name"))
+            reply = None
         if reply is not None:
             result = reply.get("result") or "ok"
             log.write("后台送达 %s（%s）：%s" % (snap.get("name"), result, prompt[:60]))
@@ -357,7 +408,11 @@ def send(text, attachments, record, source, submit, siblings, allow_waiting=Fals
             source.request({"cmd": "tmux_send", "pid": snap["pid"], "text": prompt, "submit": submit}, timeout=20)
             return Outcome(True, submit, "已送达" if snap.get("hosted") else "已通过 tmux 送达")
         except Exception as exc:  # noqa: BLE001
-            return Outcome(False, False, str(exc))
+            # 写进终端的请求没有编号可重问：出错（多半是超时）时字可能已经键进去了，标成结果不明，同一条再来时先核对（server.r_send）
+            outcome = Outcome(False, False, str(exc))
+            if submit:
+                outcome["unsure"] = True
+            return outcome
     if record.kind == "local" and config.IS_WINDOWS and snap.get("pid"):
         from . import delivery_win
         with _FRONT:
@@ -372,16 +427,18 @@ def press(key, times, record, source, siblings, in_front=False):
     if record.kind == "kiteline":
         return Outcome(*PEERS[0].deliver("/api/key", record, {"key": key, "times": times}))
     key = (key or "").lower()
+    snap = record.snap
+    # 别家 agent（插件）的会话：按键原样交给 watcher，由插件自己认——插件的确认按钮（pendingOptions）用它自己的键名
+    # （y / tab / allow / once / deny……），不在下面这张 Claude Code 用的表里，先查表会把手机上点的按钮全拦掉（12-01 Win11 实测 Cursor 命令行）
+    if via_agent(snap) and not DRY_RUN:
+        # 1 允许 / 2 本会话都允许 / Esc 拒绝（不在等确认时 Esc = 中断）：watcher 换成 Codex、OpenCode 的说法
+        return _agent_request({"cmd": "agent_key", "key": key}, record, source, False)
     if key not in KEYS:
         return Outcome(False, False, "不支持的按键：%s" % key)
-    snap = record.snap
     if DRY_RUN:
         last_delivered = (record.key, "<key:%s>" % key, False)
         log.write("[dry-run] 在 %s 按键 %s" % (snap.get("name"), key))
         return Outcome(True, False, "dry-run")
-    if via_agent(snap):
-        # 1 允许 / 2 本会话都允许 / Esc 拒绝（不在等确认时 Esc = 中断）：watcher 换成 Codex、OpenCode 的说法
-        return _agent_request({"cmd": "agent_key", "key": key}, record, source, False)
     bridged = not in_front and times == 1 and via_bridge(record)
     if bridged and key in ("1", "2", "3") and not _waiting_now(record):
         # 手机上的确认卡片过期了（已在电脑上答过、Claude 接着在做）：数字键按下去会落进输入框
@@ -438,10 +495,16 @@ def queue(action, qid, text, direction, record, source, siblings=0, on=None):
             body["dir"] = direction
         if on is not None:
             body["on"] = on
-        return Outcome(*PEERS[0].deliver("/api/queue", record, body))
-    if not via_bridge(record):
+        ok, submitted, message, reply = PEERS[0].deliver("/api/queue", record, body, full=True)
+        outcome = Outcome(ok, submitted, message)
+        if reply.get("gone"):
+            outcome["gone"] = True
+        return outcome
+    # 「还没发出去的第一句」（watcher 的 HOSTED_FIRST_QID）不在送达插件的队里，由后台会话的守护进程处理：插件没加载也能操作（同 Mac）
+    first_prompt = qid == "kl-first-prompt"
+    if not first_prompt and not via_bridge(record):
         return Outcome(False, False, "这个会话不支持排队消息")
-    if record.snap.get("queue") is None:
+    if record.snap.get("queue") is None and not first_prompt:
         if action != "now":
             return Outcome(False, False, "重新打开这个会话后才能调整排队的消息")
         if _bridge({"op": "abort"}, record, source) is None:
@@ -458,8 +521,13 @@ def queue(action, qid, text, direction, record, source, siblings=0, on=None):
     result = None if reply is None else (reply.get("result") or "ok")
     if result is None:
         return Outcome(False, False, "未能连接会话，请稍后再试")
+    if result == "blocked":
+        return Outcome(False, False, "Claude Code 正停在提示框上，提示框关闭后将自动发送这条消息")
     if result == "none":
-        return Outcome(False, False, "这条消息在保存前已发给 Claude，修改未发送" if action == "edit" else "这条消息已发给 Claude")
+        # gone：这条已经不在 mod 的队列里（交给 Claude 了 / 在别处删了），客户端撤掉这一行（同 Mac 版 Outcome.gone）
+        outcome = Outcome(False, False, "这条消息在保存前已发给 Claude，修改未发送" if action == "edit" else "这条消息已发给 Claude")
+        outcome["gone"] = True
+        return outcome
     if result == "dropped":
         # 电脑上刚按了停止，Claude Code 不收插件提交的（watcher 的 bridge_dropped）：从前台发出去（算你亲自输入），发出去了再从队列里删掉
         if not reply.get("text"):

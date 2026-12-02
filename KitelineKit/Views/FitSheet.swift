@@ -12,6 +12,7 @@ struct FitSheet<Content: View, Bottom: View>: KLView {
     let content: Content
     let bottom: Bottom
     @PanelDismiss private var dismiss
+    @Environment(\.inlinePanel) private var inline
     @State private var headerHeight: CGFloat = 56
     @State private var contentHeight: CGFloat = 280
     @State private var bottomHeight: CGFloat = 0
@@ -62,6 +63,14 @@ struct FitSheet<Content: View, Bottom: View>: KLView {
         .frame(minWidth: 360, idealWidth: 520, maxWidth: .infinity,
                minHeight: 120, idealHeight: min(max(contentHeight + bottomHeight, 120), 660, MacSheetLimit.size.height), maxHeight: .infinity)
         #else
+        if inline {
+            // 对话页输入框下面那排按钮共用的浮层（ChipPanelHost）：不要标题行、底色和高度档，只要内容
+            VStack(alignment: .leading, spacing: 0) {
+                content
+                if Bottom.self != EmptyView.self { bottom.padding(.top, 4) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
         VStack(spacing: 0) {
             ZStack {
                 Text(title).font(.ui(.headline)).lineLimit(1).padding(.horizontal, 70)
@@ -92,6 +101,7 @@ struct FitSheet<Content: View, Bottom: View>: KLView {
         .background(background)
         .klPresentationDetents([.height(headerHeight + contentHeight + bottomHeight)])
         .klPresentationDragIndicator(.visible)
+        }
         #endif
     }
 }
@@ -118,6 +128,11 @@ private struct FitSheetClose: KLViewModifier {
     }
 }
 #endif
+
+extension EnvironmentValues {
+    /// FitSheet 放在对话页的选项浮层里（不是弹出的面板）
+    @Entry var inlinePanel = false
+}
 
 /// 面板里的一组：小标题 + 白底圆角卡片 + 底下的小字说明（同系统设置的分组）
 struct SheetSection<Content: View>: KLView {

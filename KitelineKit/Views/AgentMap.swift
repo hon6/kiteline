@@ -13,6 +13,7 @@ struct AgentMapSheet: KLView {
 
     /// Mac：往里点是往前（新页面从右边滑进来），返回是往后（从左边滑回来）
     @State private var forward = true
+    @Environment(\.inlinePanel) private var inline
 
     var klBody: some View {
         #if os(macOS)
@@ -56,6 +57,25 @@ struct AgentMapSheet: KLView {
         .task { await refresh() }
         .panelFrame(width: 640)
         #else
+        if inline {
+            // 对话页输入框下面那排的浮层里：不用系统导航，自己叠页面左右滑（同 Mac 小窗），顶上一个「返回」
+            VStack(alignment: .leading, spacing: 6) {
+                if !path.isEmpty {
+                    Button { back() } label: { Label("返回", systemImage: "chevron.left").font(.ui(.subheadline).weight(.medium)) }
+                        .buttonStyle(.plain).foregroundStyle(Theme.claude)
+                }
+                ZStack(alignment: .top) {
+                    if let page = path.last { subpage(page).id(page).transition(slide) } else { mapPage.transition(slide) }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .clipped()
+            }
+            .environment(\.openAgentPage, routed { page in
+                forward = true
+                withAnimation(.klSnappy(duration: 0.28)) { path.append(page) }
+            })
+            .task { await refresh() }
+        } else {
         NavigationStack(path: $path) {
             mapPage
                 .navigationBarTitleDisplayMode(.inline)
@@ -66,6 +86,7 @@ struct AgentMapSheet: KLView {
         .environment(\.openAgentPage, routed { path.append($0) })
         .klPresentationDetents([.medium, .large])
         .klPresentationDragIndicator(.visible)
+        }
         #endif
     }
 

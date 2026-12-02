@@ -7,7 +7,7 @@
   扩展     ~/.cursor/extensions 里装 assets/cursor-link（Kiteline for Cursor）：手机上点允许 / 拒绝 / 中断时，
            它在编辑器里按对话 id 调 Cursor 自己的命令（系统通知上那两个按钮用的就是它们），不碰键盘、不抢前台。
            新装的扩展要重启一次 Cursor 才生效。
-  tmux     命令行 agent 在 tmux 里跑时，回复、确认（y / tab / shift+tab / esc）、中断、关闭都经中台的 term.tmux。
+  tmux     命令行 agent 在 tmux 里跑、或由 Kiteline 在后台运行（launch 配方）时，回复、确认（y / tab / shift+tab / esc）、中断、关闭都经中台的通用终端层。
   排队     Cursor 正在工作时手机发的消息放进 queue/<会话 id>.json，这一轮结束时 stop hook 作为 followup_message 交给 Cursor 接着发。
   空闲发送 编辑器里的对话空闲时，send 回动作单（中台 ui.keys）：电脑端把项目窗口切到前台 → 扩展填字 → 电脑端按回车 → 还原前台
            （Cursor 没有给扩展「往已有对话里提交」的命令）。
@@ -45,35 +45,38 @@ EVENTS_KEEP_MS = 92 * 86400000      # 每次请求的用量（用量报表）：
 EVENTS_PAGE, EVENTS_PAGES = 100, 50   # 一页多少条、一次最多翻几页
 # 命令行 agent 的审批菜单（tmux 界面上）
 APPROVAL_MARKS = ("Run this command?", "Waiting for approval", "Skip & tell the agent")
+SKIP_PROMPT = "empty to skip"   # 按了 Skip 以后让你说改做什么的输入框（空着回车 = 只跳过）
+# 按钮的键名只用电脑端老版本也放行的几个（enter / esc / 1~4 / shift+tab）：Mac 3.49.63、电脑端 1.0.66 及以前，手机点的键不在这张表里会被直接拦下（12-01 查出），插件里再换成自己的说法：1 = y（运行）、2 = tab（加入白名单）
 CLI_OPTIONS = ({"key": "esc", "label": "拒绝", "labelEn": "Skip", "style": "destructive"},
-               {"key": "y", "label": "运行", "labelEn": "Run", "style": "primary"},
-               {"key": "tab", "label": "运行，并把这条命令加入白名单", "labelEn": "Run and add to allowlist", "style": "normal"},
+               {"key": "1", "label": "运行", "labelEn": "Run", "style": "primary"},
+               {"key": "2", "label": "运行，并把这条命令加入白名单", "labelEn": "Run and add to allowlist", "style": "normal"},
                {"key": "shift+tab", "label": "全部运行（之后不再询问）", "labelEn": "Run everything", "style": "normal"})
 IDE_OPTIONS = ({"key": "esc", "label": "拒绝", "labelEn": "Reject", "style": "destructive"},
                {"key": "1", "label": "允许", "labelEn": "Allow", "style": "primary"})
 # 手机上只能看 / 某个操作做不了时给用户的说明（中文 + 英文，电脑端按设备语言挑）。都要说清楚原因和怎么才能用
 READ_ONLY = {
-    # 编辑器里的对话手机够不着：在 Cursor 的 Agents 窗口里（Agents 窗口不加载扩展）、项目没在编辑器窗口里开着，
-    # 或者刚装好插件、Cursor 还没重启（扩展没生效）——从外面分不清，一句话都说到
-    "agents": ("这个对话没有在 Cursor 的编辑器窗口中打开，暂不能从手机发消息和确认。请在 Cursor 右上角点「IDE」切换到编辑器窗口并打开这个项目"
-               "（刚装好 Kiteline 插件时需先重启一次 Cursor），之后 Kiteline 会自动把对话转到编辑器窗口，就能从手机发消息、确认和中断了",
-               "This chat isn't open in a Cursor editor window, so you can't send or confirm from your phone yet. Click \u201cIDE\u201d at "
-               "the top right of Cursor to switch to an editor window and open this project (restart Cursor once if you just installed "
+    # 编辑器里的对话手机够不着：在 Agents 窗口里（Agents 窗口不加载扩展）、项目没在编辑器窗口里开着，
+    # 或者刚装好插件、还没重启（扩展没生效）——从外面分不清，一句话都说到。11-30 起 Cursor 改名 Grok Build（桌面版），文案用新名字
+    "agents": ("这个对话没有在 Grok Build（原 Cursor）的编辑器窗口中打开，暂不能从手机发消息和确认。请在 Grok Build 右上角点「IDE」切换到编辑器窗口并打开这个项目"
+               "（刚装好 Kiteline 插件时需先重启一次 Grok Build），之后 Kiteline 会自动把对话转到编辑器窗口，就能从手机发消息、确认和中断了",
+               "This chat isn't open in a Grok Build (formerly Cursor) editor window, so you can't send or confirm from your phone yet. Click \u201cIDE\u201d at "
+               "the top right of Grok Build to switch to an editor window and open this project (restart Grok Build once if you just installed "
                "the Kiteline plugin); Kiteline then moves the chat to the editor window and you can send, confirm and stop from your phone."),
     # 电脑端的 Kiteline 太旧，还不会替插件按回车
-    "update": ("从手机给 Cursor 编辑器里的对话发消息需要更新电脑上的 Kiteline。Cursor 正在工作时从手机发的消息会在这一轮结束后自动发出",
-               "Sending messages to Cursor editor chats from your phone requires updating Kiteline on your computer. Messages sent "
-               "while Cursor is working are delivered when the current turn ends."),
-    "cli": ("这个 Cursor 命令行会话不在 tmux 中运行，只能查看；在 tmux 中启动 Cursor 命令行（agent）即可从手机回复和确认",
-            "This Cursor CLI session isn't running in tmux, so it's view-only. Start the Cursor CLI (agent) in tmux to reply and "
-            "confirm from your phone."),
-    "remote": ("这个 Cursor 对话在远程工作区（Remote-SSH）中，无法从手机编辑，只能查看",
-               "This Cursor chat is in a remote workspace (Remote-SSH). It can't be edited from your phone; view only."),
+    "update": ("从手机给 Grok Build（原 Cursor）编辑器里的对话发消息需要更新电脑上的 Kiteline。它正在工作时从手机发的消息会在这一轮结束后自动发出",
+               "Sending messages to Grok Build (formerly Cursor) editor chats from your phone requires updating Kiteline on your computer. Messages sent "
+               "while it's working are delivered when the current turn ends."),
+    "cli": ("这个 Cursor 命令行会话不在 tmux 中运行，只能查看；在 tmux 中启动 Cursor 命令行（agent），或在 Kiteline 新建任务时选择 Cursor 命令行"
+            "（由 Kiteline 在后台运行）后即可从手机回复和确认",
+            "This Cursor CLI session isn't running in tmux, so it's view-only. Start the Cursor CLI (agent) in tmux, or choose the Cursor CLI "
+            "when creating a task in Kiteline (it runs in the background), to reply and confirm from your phone."),
+    "remote": ("这个 Grok Build（原 Cursor）对话在远程工作区（Remote-SSH）中，无法从手机编辑，只能查看",
+               "This Grok Build (formerly Cursor) chat is in a remote workspace (Remote-SSH). It can't be edited from your phone; view only."),
     # 等确认，但这一轮在 Agents 窗口里跑（编辑器窗口接不过来：这一轮属于开始它的那个窗口）
-    "confirm": ("这一步请在电脑上的 Cursor 中确认：对话正在 Cursor 的 Agents 窗口中运行，手机无法替你确认。"
-                "在 Cursor 右上角点「IDE」切换到编辑器窗口使用，之后的确认就能在手机上完成",
-                "Please confirm this step in Cursor on your computer: the chat is running in Cursor's Agents window, which your phone "
-                "can't confirm for you. Click \u201cIDE\u201d at the top right of Cursor to use an editor window, and later "
+    "confirm": ("这一步请在电脑上的 Grok Build（原 Cursor）中确认：对话正在它的 Agents 窗口中运行，手机无法替你确认。"
+                "在 Grok Build 右上角点「IDE」切换到编辑器窗口使用，之后的确认就能在手机上完成",
+                "Please confirm this step in Grok Build (formerly Cursor) on your computer: the chat is running in its Agents window, which your phone "
+                "can't confirm for you. Click \u201cIDE\u201d at the top right of Grok Build to use an editor window, and later "
                 "confirmations can be done from your phone."),
 }
 # 编辑器在等你确认哪条命令：它的 Agent Host 日志（数据库里的对话头不是实时写的，等确认时还是旧值）。
@@ -406,10 +409,14 @@ def create(kl):
         """装 Kiteline for Cursor 扩展（只在用过 Cursor 编辑器、有扩展目录时）：文件 + extensions.json 里登记一条"""
         if not os.path.isdir(EXT_ROOT):
             return
+        source = os.path.join(HERE, "assets", "cursor-link")
         version = extension_version()
+        # 插件目录正被换成新版本（远端同步、自动更新时旧代码还在跑）：扩展文件读不全就这轮先不装，
+        # 不然版本会当成 0、去写不存在的目录，还会把正在用的那个版本的扩展当旧的删掉（12-01 宿主机报错）
+        if version == "0" or not all(os.path.isfile(os.path.join(source, f)) for f in ("package.json", "extension.js")):
+            return
         name = "%s-%s" % (EXTENSION_ID, version)
         folder = os.path.join(EXT_ROOT, name)
-        source = os.path.join(HERE, "assets", "cursor-link")
         for file in ("package.json", "extension.js"):
             copy_if_changed(os.path.join(source, file), os.path.join(folder, file))
         if read_json(os.path.join(folder, "kiteline.json")) != {"dir": BOX}:
@@ -460,6 +467,27 @@ def create(kl):
             except OSError:
                 pass
 
+    # 命令行能操作的终端：中台的通用终端层（tmux、Kiteline 的后台伪终端、Windows 控制台同一套，HOST_CAPS term.any）；老中台只认 tmux。
+    # Windows 上 hook 记不下进程链（找不到命令行的进程），控制台先不放（没实测过）
+    _term_pane = getattr(kl, "term_pane", None) or kl.find_tmux_pane
+    WINDOWS_TESTED = True   # 12-01 Win11 控制台实测：查看、发消息（空闲、忙时）、运行、加入白名单、跳过、中断、关闭都通过
+
+    def term_pane(pid):
+        pane = _term_pane(pid) if pid else None
+        return None if not pane or (str(pane).startswith("console:") and not WINDOWS_TESTED) else pane
+
+    def cli_command():
+        """命令行的启动程序：PATH 里的 cursor-agent / agent，没有就用安装脚本的固定位置（Mac、Linux ~/.local/bin，Windows %LOCALAPPDATA%\\cursor-agent）"""
+        for name in ("cursor-agent", "agent"):
+            found = shutil.which(name)
+            if found and (name == "cursor-agent" or "cursor-agent" in os.path.realpath(found)):
+                return found
+        for path in (os.path.join(kl.HOME, ".local", "bin", "cursor-agent"),
+                     os.path.join(os.environ.get("LOCALAPPDATA") or "", "cursor-agent", "cursor-agent.cmd")):
+            if os.path.isfile(path):
+                return path
+        return None
+
     class Cursor(kl.AgentPlugin):
         name = "Cursor"
 
@@ -483,7 +511,13 @@ def create(kl):
         def detect(self):
             versions = sorted(glob.glob(os.path.join(kl.HOME, ".local", "share", "cursor-agent", "versions", "*")))
             cli = os.path.basename(versions[-1]) if versions else ("" if shutil.which("cursor-agent") else None)
-            desktop = kl.app_version("/Applications/Cursor.app") if sys.platform == "darwin" else None
+            desktop = None
+            if sys.platform == "darwin":   # 11-30 起新装的叫 Grok Build.app（bundle id、进程名仍是 Cursor），老用户自动更新后可能还是 Cursor.app
+                for app in ("/Applications/Grok Build.app", "/Applications/Cursor.app",
+                            os.path.join(kl.HOME, "Applications", "Grok Build.app"), os.path.join(kl.HOME, "Applications", "Cursor.app")):
+                    desktop = kl.app_version(app)
+                    if desktop is not None:
+                        break
             if desktop is None and (os.path.isfile(STATE_DB) or shutil.which("cursor")):
                 desktop = ""
             forms = {k: v for k, v in (("desktop", desktop), ("cli", cli)) if v is not None}
@@ -678,9 +712,11 @@ def create(kl):
             return running
 
         def agent_pid(self, meta):
-            """hook 记下的进程链里那个长期在的（命令行的 cursor-agent / 编辑器的扩展进程）：跳过调起 hook 的 shell；Windows 没有"""
+            """hook 记下的进程链里那个长期在的（命令行的 cursor-agent / 编辑器的扩展进程）：跳过调起 hook 的 shell
+            （Windows 上是 PowerShell、cmd、控制台宿主、跑 hook 的 Python / Kiteline，12-01 起 hook 也记 Windows 的进程链）"""
             for pid, name in meta.get("pids") or []:
-                if not re.match(r"^-?(ba|z|da|fi|c|k|tc)?sh$|^tmux|^login$|^systemd|^sshd|^screen", str(name), re.I):
+                if not re.match(r"^-?(ba|z|da|fi|c|k|tc)?sh$|^tmux|^login$|^systemd|^sshd|^screen"
+                                r"|^(powershell|pwsh|cmd|conhost|openconsole|python3?w?|py|kiteline)(\.exe)?$", str(name), re.I):
                     return int(pid)
             return None
 
@@ -705,6 +741,8 @@ def create(kl):
             return None if opened or near else READ_ONLY["agents"]
 
         def pane_text(self, pane):
+            if hasattr(kl, "term_screen") and not str(pane).startswith("%"):   # 后台伪终端、Windows 控制台
+                return "\n".join((kl.term_screen(pane) or "").rstrip().splitlines()[-16:])
             try:
                 out = subprocess.run(["tmux", "capture-pane", "-p", "-t", pane], capture_output=True, text=True, timeout=3).stdout
             except (OSError, subprocess.SubprocessError):
@@ -748,7 +786,7 @@ def create(kl):
                         continue
                 elif alive is None and now * 1000 - updated > LIVE_HOURS * 3600 * 1000:
                     continue   # Windows 上的命令行会话（看不了进程）：同编辑器按时间
-                pane = meta.get("pane") if form == "cli" and pid and shutil.which("tmux") and kl.find_tmux_pane(pid) else None
+                pane = term_pane(pid) if form == "cli" else None
                 waiting = False
                 if form == "ide":
                     waiting = not restarted and self.log.waiting(cid, updated)
@@ -808,7 +846,7 @@ def create(kl):
         def info(self, sid):
             info = self.snaps.get(sid)
             if info is None:
-                raise RuntimeError("找不到这个 Cursor 对话，它可能已经关闭")
+                raise RuntimeError("找不到这个 Grok Build（Cursor）对话，它可能已经关闭")
             return info
 
         def ide_call(self, cmd, sid, windows, **extra):
@@ -832,13 +870,13 @@ def create(kl):
                     except OSError:
                         pass
             if ack is None:
-                raise RuntimeError("Cursor 没有响应（编辑器窗口可能正忙或已关闭），请稍后重试")
+                raise RuntimeError("Grok Build（Cursor）没有响应（编辑器窗口可能正忙或已关闭），请稍后重试")
             if ack.get("error") == "unknown request":   # 还是旧版扩展（插件更新后 Cursor 没重启）
-                raise RuntimeError("Kiteline 的 Cursor 扩展需要更新：请重启一次 Cursor 后重试")
+                raise RuntimeError("Kiteline 的配套扩展需要更新：请重启一次 Grok Build（Cursor）后重试")
             if "clipboard" in str(ack.get("error") or ""):
-                raise RuntimeError("Cursor 没能把文字粘进输入框（剪贴板暂时写不进去），请重试")
+                raise RuntimeError("Grok Build（Cursor）没能把文字粘进输入框（剪贴板暂时写不进去），请重试")
             if not ack.get("ok"):
-                raise RuntimeError("Cursor 没能执行：%s" % (ack.get("error") or "未知原因"))
+                raise RuntimeError("Grok Build（Cursor）没能执行：%s" % (ack.get("error") or "未知原因"))
             return ack
 
         def settled(self, sid, info):
@@ -863,7 +901,7 @@ def create(kl):
                 raise RuntimeError(READ_ONLY["remote"][0])
             if info["pane"]:
                 if info["waiting"]:
-                    raise RuntimeError("Cursor 正在等你确认，请先在确认卡片中作出选择")
+                    raise RuntimeError("Grok Build（Cursor）正在等你确认，请先在确认卡片中作出选择")
                 kl.tmux_send(info["pid"], text, [], True)
                 return "已发送"
             if info["state"] == "busy":
@@ -873,7 +911,7 @@ def create(kl):
                 queued.append({"text": text, "ts": int(time.time() * 1000)})
                 os.makedirs(os.path.dirname(path), exist_ok=True)
                 write_json(path, queued)
-                return "Cursor 正在工作，这条消息会在这一轮结束后自动发出"
+                return "Grok Build（Cursor）正在工作，这条消息会在这一轮结束后自动发出"
             if info["form"] != "ide":
                 raise RuntimeError(READ_ONLY["cli"][0])
             # 编辑器空闲：动作单交给电脑端（Cursor 没有「提交」的命令，要真按回车）——
@@ -903,7 +941,28 @@ def create(kl):
         def key(self, sid, key):
             info = self.info(sid)
             if info["pane"]:
+                if info["waiting"]:
+                    key = {"1": "y", "2": "tab"}.get(key, key)   # 手机按钮的键名（见 CLI_OPTIONS）换成命令行审批菜单的按键
+                if key in ("esc", "escape") and not info["waiting"] and hasattr(kl, "term_keys"):
+                    # 中断：2026.12 版命令行停止这一轮是 Ctrl+C（界面上写着「ctrl+c to stop」），Esc 不管用（12-01 Win11 实测）；
+                    # 只按一次——空闲时连按两次 Ctrl+C 是退出
+                    if info["state"] == "busy":
+                        kl.term_keys(info["pane"], "C-c")
+                        # 停下后会把这一轮的那句放回输入框（12-01 Mac 实测），不清掉下一句会接在它后面发出去：Ctrl+U 清空
+                        time.sleep(0.8)
+                        kl.term_keys(info["pane"], "C-u")
+                        return "已中断"
+                    return "现在没有在进行的一轮"
                 kl.tmux_send(info["pid"], "", [key], False)
+                if key in ("esc", "escape", "n") and info["waiting"]:
+                    # 2026.12 版审批菜单的「Skip」按 Esc 后先弹「Tell the agent what to do instead（Enter to send, empty to skip）」：
+                    # 空着回车 = 跳过（12-01 Win11 实测）；老版本没有这一步，看到这行字才按
+                    for _ in range(6):
+                        time.sleep(0.3)
+                        if SKIP_PROMPT in self.pane_text(info["pane"]).lower():
+                            kl.tmux_send(info["pid"], "", ["enter"], False)
+                            break
+                    return "已拒绝"
                 return "已发送 Esc" if key in ("esc", "escape") else "已选择"
             if info["remote"]:
                 raise RuntimeError(READ_ONLY["remote"][0])
@@ -923,6 +982,21 @@ def create(kl):
                 return "已允许"
             raise RuntimeError("Cursor 编辑器里只能允许或拒绝")
 
+        def launch(self, cwd, resume=None):
+            """Kiteline 在自己的后台伪终端里起 Cursor 命令行的配方（中台 hosted_start 带 agent 时调）：不用开 tmux，三端都行。
+            字样照 2026.12.01 版 12-01 Mac 实测的画面（比较时不分大小写）"""
+            command = cli_command()
+            if not command or (resume and not (4 <= len(str(resume)) <= 128 and all(c.isalnum() or c in "_.:-" for c in str(resume)))):
+                return None
+            return {"argv": [command] + (["--resume", str(resume)] if resume else []),
+                    # 首页输入框里的提示字（后台伪终端里有时画不出来）、首页的「Cursor CLI is now Grok Build」提示、一轮结束后的「Add a follow-up」
+                    "ready": ["plan, search, build anything", "cli is now grok build", "add a follow-up"],
+                    # 新项目先问信任这个目录：Kiteline 替用户打开的项目，按回车选「Trust this workspace」
+                    "answers": [{"when": "workspace trust required", "keys": ["Enter"]}],
+                    # 没登录：要用户本人在终端里登录
+                    "needsUser": ["press any key to log in", "not logged in", "log in with cursor"],
+                    "settle": 1.0}
+
         def closable(self, snap):
             return bool(snap.get("tmuxPane"))
 
@@ -931,10 +1005,16 @@ def create(kl):
             # 等确认时不发：回车会替你选中审批菜单里的选项
             info = self.info(sid)
             if not info["pane"]:
-                raise RuntimeError("只能关闭在 tmux 中运行的 Cursor 命令行会话")
+                raise RuntimeError("只能关闭在 tmux 中或由 Kiteline 在后台运行的 Cursor 命令行会话")
             if info["waiting"]:
                 raise RuntimeError("Cursor 正在等你确认。终端中的会话需输入 /quit 并按回车才能关闭，此时回车会替你选中审批菜单中的选项，"
                                    "因此会话未关闭。请先在确认卡片中作出选择，再关闭会话")
+            if info["state"] == "busy" and hasattr(kl, "term_keys"):
+                # 正在工作时输 /quit 会进它自己的 follow-up 队列、不退出（12-01 实测）：先 Ctrl+C 停下这一轮、Ctrl+U 清掉放回输入框的那句
+                kl.term_keys(info["pane"], "C-c")
+                time.sleep(0.8)
+                kl.term_keys(info["pane"], "C-u")
+                time.sleep(0.3)
             kl.tmux_send(info["pid"], "/quit", [], True)
             return "已关闭会话"
 

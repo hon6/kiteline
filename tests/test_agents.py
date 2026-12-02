@@ -1750,6 +1750,58 @@ klim = kimi.parse_limits({"usages": {"limit_5h": {"used_ratio": 0.42, "reset_tim
 check("Kimi：额度接口 /usages 换成 5 小时、本周和加油包余额", [(w["kind"], w["percent"]) for w in klim["windows"]] == [("five_hour", 42.0), ("seven_day", 61.0)]
       and klim["balances"] == [{"currency": "CNY", "amount": "18.52", "kind": "main"}], klim)
 check("Kimi：额度默认不查（单项开关没开）", kimi.limits() is None)
+
+# 2.8 起：记录里没有 llm.request，模型名在 turn.ended 的 replyModel；VS Code 扩展（0.6 起 SDK 跑在扩展进程里）锁文件 clientIdentity=kimi_code_vscode
+K2DIR = os.path.join(KHOME, "sessions", "wd_proj_0123456789ab", "session_k-2")
+K2WIRE = os.path.join(K2DIR, "agents", "main", "wire.jsonl")
+os.makedirs(os.path.dirname(K2WIRE))
+with open(os.path.join(KHOME, "session_index.jsonl"), "a") as handle:
+    handle.write(json.dumps({"sessionId": "session_k-2", "sessionDir": K2DIR, "workDir": "/tmp/kimi-proj"}) + "\n")
+with open(os.path.join(K2DIR, "state.json"), "w") as handle:
+    json.dump({"id": "session_k-2", "cwd": "/tmp/kimi-proj", "title": "VS Code 里问", "createdAt": 1, "updatedAt": 2}, handle)
+with open(os.path.join(KHOME, "locks", "sessions", "session_k-2.lock"), "w") as handle:
+    json.dump({"pid": os.getpid(), "startedAt": 1, "clientIdentity": "kimi_code_vscode", "clientDisplayName": "Kimi Code for VS Code"}, handle)
+with open(K2WIRE, "w") as handle:
+    for entry in ({"type": "profile.bind", "modelAlias": "k3"},
+                  {"type": "turn.prompt", "input": [{"type": "text", "text": "你好"}], "origin": {"kind": "user"}},
+                  {"type": "usage.record", "model": "k3", "usage": {"inputOther": 10, "output": 2}},
+                  {"type": "turn.ended", "reason": "completed", "replyModel": {"provider": "kimi", "model": "kimi-k3"}}):
+        handle.write(json.dumps(dict({"agentId": "main", "time": 1793806576000}, **entry), ensure_ascii=False) + "\n")
+k2 = next((s for s in W.AgentPlugins([], external=[kimi], off=()).sessions() if s["sessionId"] == "session_k-2"), None)
+check("Kimi 2.8：没有 llm.request 时模型名取 turn.ended 的 replyModel", k2 is not None and k2["model"] == "kimi-k3", str(k2)[:300])
+check("Kimi VS Code 扩展：锁文件认出会话、入口记成 kimi-vscode、只读提示说明是 VS Code 扩展",
+      k2 is not None and k2["entrypoint"] == "kimi-vscode" and k2["readOnly"] and "VS Code" in (k2.get("readOnlyReason") or ""), str(k2)[:400])
+os.remove(os.path.join(KHOME, "locks", "sessions", "session_k-2.lock"))
+# VS Code 的 Kimi 面板空闲时不持锁：配套扩展的心跳 + state.json 的 VS Code 标记认出「面板里当前那个对话」，可以发消息、不能确认
+with open(os.path.join(K2DIR, "state.json"), "w") as handle:
+    json.dump({"id": "session_k-2", "cwd": "/tmp/kimi-proj", "title": "VS Code 里问", "createdAt": 1, "updatedAt": 2000,
+               "custom": {"vscode_legacy_approval": {"yolo": False}}}, handle)
+KBOX = os.path.join(W.DATA_DIR, "kimi-code", "vscode")
+os.makedirs(KBOX, exist_ok=True)
+with open(os.path.join(KBOX, "win-%d.json" % os.getppid()), "w") as handle:   # 另一个进程号：VS Code 的扩展进程
+    json.dump({"pid": os.getppid(), "ts": int(time.time() * 1000), "started": 1000, "folders": ["/tmp/kimi-proj"], "kimi": True,
+               "remote": None, "ctrlEnter": False}, handle)
+kplug = W.AgentPlugins([], external=[kimi], off=())
+k3 = next((s for s in kplug.sessions() if s["sessionId"] == "session_k-2"), None)
+check("Kimi VS Code 面板：空闲时靠配套扩展心跳认出当前对话，可发消息", k3 is not None and k3["entrypoint"] == "kimi-vscode" and not k3["readOnly"]
+      and "鼠标" in (k3.get("readOnlyReason") or ""), str(k3)[:400])
+kimi.host_ui = ("keys",)
+kres = kimi.send("session_k-2", "手机上的话", [])
+check("Kimi VS Code 面板：发消息回动作单（切 VS Code 窗口 → 填字 → 粘贴 → 回车）",
+      isinstance(kres, dict) and [a.get("do") for a in kres["ui"]] == ["focus", "plugin", "key", "key"]
+      and kres["ui"][0] == {"do": "focus", "app": "vscode", "folder": "/tmp/kimi-proj"} and kres["ui"][2]["name"] == "paste"
+      and kres["ui"][3]["name"] == "enter", str(kres))
+try:
+    kimi.key("session_k-2", "1")
+    kerr = None
+except RuntimeError as exc:
+    kerr = str(exc)
+check("Kimi VS Code 面板：确认、中断说明要在电脑上点", kerr is not None and "电脑上" in kerr, kerr)
+with open(os.path.join(K2DIR, "state.json"), "w") as handle:   # 本窗口启动前的对话（VS Code 重启后面板是新对话）：不算开着的
+    json.dump({"id": "session_k-2", "cwd": "/tmp/kimi-proj", "title": "VS Code 里问", "createdAt": 1, "updatedAt": 500,
+               "custom": {"vscode_legacy_approval": {"yolo": False}}}, handle)
+check("Kimi VS Code 面板：本窗口启动前的对话不算面板里当前那个", not any(s["sessionId"] == "session_k-2" for s in kplug.sessions()))
+os.remove(os.path.join(KBOX, "win-%d.json" % os.getppid()))
 del os.environ["KIMI_CODE_HOME"]
 
 print("\n== Hermes 插件（plugins/hermes：state.db + tmux；单独下发）")
@@ -2277,9 +2329,47 @@ check("Muse Code：token 按 model_completed，输入减读缓存", len(muse_use
       == ("muse-spark-1.2", 70, 20, 30, "/tmp/muse-proj"), muse_use)
 check("Muse Code：登记的进程已经退了就不列会话", muse.sessions() == [])
 mrow = next(r for r in W.AgentPlugins([], external=[muse], off=()).describe() if r["id"] == "muse-code")
-check("插件清单的功能缺口（gaps）原样带到设置页：做不到 / 未实测各有说明，Muse 确认命令暂未开放",
-      {g["kind"] for g in mrow.get("gaps", [])} <= {"unsupported", "untested"} and "untested" in {g["kind"] for g in mrow["gaps"]} and all(g.get("text") and g.get("textEn") for g in mrow["gaps"])
-      and "approve" not in mrow["abilities"] and muse.pending_options({"activity": "waiting", "pendingTool": "Bash"}) is None, mrow.get("gaps"))
+check("插件清单的功能缺口（gaps）原样带到设置页：做不到 / 未实测各有说明；Muse 能从手机确认、回答",
+      {g["kind"] for g in mrow.get("gaps", [])} <= {"unsupported", "untested"} and all(g.get("text") and g.get("textEn") for g in mrow.get("gaps", []))
+      and "approve" in mrow["abilities"] and "answer" in mrow["abilities"], mrow)
+# 1.4.25 的工具调用一批一条、结果一批一条；bash 结果是 JSON，只显示输出，失败带原因（12-02 接假模型实测的样子）
+MTOOLS = [
+    mrun(130, kind="started", prompt="run: curl -sI https://example.com"),
+    mrun(140, kind="assistant_tool_calls_committed", tool_calls=[
+        {"id": "fc_1", "call_id": "call_1", "name": "bash", "args": json.dumps({"command": "curl -sI https://example.com"})},
+        {"id": "fc_2", "call_id": "call_2", "name": "request_user_input", "args": json.dumps({"questions": [
+            {"id": "q1", "header": "确认", "question": "选哪个？", "options": [{"label": "继续"}, {"label": "取消"}]}]})}]),
+    mrun(150, kind="tool_result_batch_committed", results=[
+        {"tool_call_index": 0, "tool_call_id": "call_1", "text": json.dumps({"command": "curl", "exit_code": 56, "terminal_status": "failed",
+                                                                               "terminal_reason": "user denied network access", "output": "HTTP/1.1 403\r\n"})},
+        {"tool_call_index": 1, "tool_call_id": "call_2", "text": '{"status":"answered","answers":[{"id":"q1","selected_label":"取消"}]}'}]),
+]
+mt = [i for line, entry in enumerate(MTOOLS) for i in muse.normalize(line, entry)]
+check("Muse Code 1.4.25：一批工具调用逐个列出（bash → Bash、request_user_input → AskUserQuestion），结果按 call_id 对上",
+      [(i["t"], i.get("name"), i.get("toolId")) for i in mt] == [("user", None, None), ("tool", "Bash", "call_1"), ("tool", "AskUserQuestion", "call_2"),
+                                                                 ("result", None, "call_1"), ("result", None, "call_2")]
+      and mt[2]["input"]["questions"][0]["question"] == "选哪个？", mt)
+check("Muse Code：bash 结果只显示输出，退出码非 0 标出错并带原因", mt[3]["isError"] and mt[3]["text"].startswith("HTTP/1.1 403")
+      and "user denied network access" in mt[3]["text"] and not mt[4]["isError"], mt[3:])
+MSCREEN = "\n".join([
+    "❯ run: curl -sI https://example.com", "◇ Calling tools (8s · esc to interrupt)",
+    "Would you like to allow this network access?", "  requested by:", "  $ curl -sI https://example.com",
+    "  1. Yes, proceed (y)", "⟩ 2. Yes, don't ask again this session (p)  example.com:443 (https)",
+    "  3. Always allow this network destination  example.com:443 (https)", "  4. No, and tell Muse Code what to do differently (esc)",
+    "Change approval defaults in /permissions"])
+mbox = muse.parse_approval(MSCREEN)
+mcards = muse.approval_cards(mbox)
+check("Muse Code：确认框读出种类、当前项、选项（快捷键去掉、地址另放）",
+      mbox["tool"] == "WebFetch" and mbox["current"] == "2" and [c["key"] for c in mcards] == ["1", "2", "3", "4"]
+      and mcards[0]["style"] == "primary" and mcards[1]["label"] == "允许，且本会话不再询问：example.com:443 (https)"
+      and mcards[1]["labelEn"] == "Yes, don't ask again this session: example.com:443 (https)" and mcards[3]["style"] == "destructive", mcards)
+mcmd = muse.parse_approval("Would you like to run the following command?\n  $ echo hi > a.txt\n  Stage 1/1\n⟩ 1. Allow this stage once (y)\n  2. Abort the entire command (esc)")
+check("Muse Code：命令确认（Allow this stage once / Abort）→ Bash，允许为主按钮、中止为拒绝样式",
+      mcmd["tool"] == "Bash" and [(c["key"], c["label"], c["style"]) for c in muse.approval_cards(mcmd)]
+      == [("1", "允许这一步", "primary"), ("2", "拒绝，停下整条命令", "destructive")], mcmd)
+check("Muse Code：老版本的确认框（Allow once / Reject，没有标题）认得出、没有选项（只读，请在电脑上确认）；没确认框时为 None",
+      muse.parse_approval("Allow once   Reject")["options"] == [] and muse.approval_cards(muse.parse_approval("Allow once   Reject")) is None
+      and muse.parse_approval("❯ 你好\n◆ 收到") is None)
 del os.environ["MUSE_DATA_DIR"]
 
 print("\n== trae-agent 插件（plugins/trae-agent：trajectories/*.json 整个重写 + tmux；单独下发）")
@@ -2460,6 +2550,23 @@ before = open(os.path.join(CHOME, ".cursor", "hooks.json")).read()
 cursor.installed = 0
 cursor.ensure()
 check("Cursor：再装一遍不重复加", open(os.path.join(CHOME, ".cursor", "hooks.json")).read() == before)
+
+# 插件目录正被换成新版本（远端同步时旧代码还在跑）：扩展文件读不到 → 这轮不装，不写 -0 目录、不删正在用的扩展（12-01 宿主机报错）
+chalf = tempfile.mkdtemp()
+shutil.copytree(os.path.join(os.path.dirname(WATCHER), "..", "plugins", "cursor"), os.path.join(chalf, "cursor"),
+                ignore=shutil.ignore_patterns("__pycache__"))
+shutil.rmtree(os.path.join(chalf, "cursor", "assets", "cursor-link"))
+chalf_plugin = next(p for p in W.load_external_plugins(chalf)[0] if p.id == "cursor")
+chalf_plugin.installed = 0
+chalf_err = None
+try:
+    chalf_plugin.ensure()
+except Exception as e:
+    chalf_err = e
+check("Cursor：扩展文件读不全时这轮不装，正在用的扩展还在、不出 -0 目录",
+      chalf_err is None and os.path.isfile(os.path.join(cext, "extension.js"))
+      and not os.path.exists(os.path.join(CHOME, ".cursor", "extensions", "kiteline.kiteline-cursor-link-0")), chalf_err)
+shutil.rmtree(chalf, ignore_errors=True)
 
 csnaps = {s["sessionId"]: s for s in W.AgentPlugins([], external=[cursor], off=()).sessions()}
 cs = csnaps.get("cur-1") or {}

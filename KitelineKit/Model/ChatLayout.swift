@@ -19,6 +19,8 @@ struct PendingSend: Identifiable, Hashable {
     var text: String
     var previews: [Data]
     var payload: [[String: String]]
+    /// 发出去的原图（看大图用）
+    var fullImages: [Data] { payload.compactMap { $0["data"].flatMap { Data(base64Encoded: $0) } } }
     /// 跟着发的文件（PDF、Excel……）：显示用的名字、大小，和要传给电脑的 [{name, data(base64)}]
     var files: [PendingFile] = []
     var filePayload: [[String: String]] = []
@@ -32,6 +34,8 @@ struct PendingSend: Identifiable, Hashable {
     var seen = false
     /// 「未出现」后用户点了重新发送的次数：请求编号（cid）要换新的，不然电脑按编号去重、当成已经送过不再投递
     var attempt = 0
+    /// 重新发送时带给电脑：这条第一次发出的时刻（毫秒）。电脑先看对话记录里这之后有没有这句话，到了就不再发（12-02）
+    var recheck: Double?
     var cid: String { attempt == 0 ? id : "\(id)-r\(attempt)" }
     /// 发的时候 Claude 正忙：多半要排队。还在发送中就先放进排队列表，不在对话里画——
     /// 以前先在对话里出现、电脑回了「排队」又跳回队列，像是消息退回来了（11-20）

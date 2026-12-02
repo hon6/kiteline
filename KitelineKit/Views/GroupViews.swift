@@ -63,15 +63,17 @@ struct GroupRow: KLView {
     @EnvModel private var model
     let group: GroupInfo
     var compact = false
+    /// iPhone Tab 栏首页的玻璃卡片样子：和会话卡片一样的头像大小、标题字重、上下留白（11-29 反馈：群行和会话卡片不一致）
+    var card = false
 
     var klBody: some View {
         let live = model.isLive(group)
-        HStack(spacing: compact ? 10 : 12) {
-            GroupAvatar(members: group.members, size: compact ? 32 : 48, dim: !live)
-            VStack(alignment: .leading, spacing: compact ? 2 : 5) {
+        HStack(alignment: card ? .top : .center, spacing: compact ? 10 : (card ? 11 : 12)) {
+            GroupAvatar(members: group.members, size: compact ? 32 : (card ? 38 : 48), dim: !live)
+            VStack(alignment: .leading, spacing: compact ? 2 : (card ? 3 : 5)) {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     Image(systemName: "person.2.fill").font(.app(size: compact ? 10 : 12)).foregroundStyle(.secondary)
-                    Text(group.name).font(.app(size: compact ? 13 : 17)).lineLimit(1)
+                    Text(group.name).font(.app(size: compact ? 13 : (card ? 16.5 : 17), weight: card ? .semibold : .regular)).lineLimit(1)
                     Text("(\(group.members.count))").font(.app(size: compact ? 11.5 : 14)).foregroundStyle(.secondary).fixedSize()
                     if group.marked { MarkStar() }
                     #if KITELINE_MAC
@@ -95,7 +97,7 @@ struct GroupRow: KLView {
                 }
             }
         }
-        .padding(.vertical, compact ? 5 : 10)
+        .padding(.vertical, compact ? 5 : (card ? 11 : 10))
     }
 
     private func preview(_ live: Bool) -> Text {

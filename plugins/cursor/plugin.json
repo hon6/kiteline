@@ -1,9 +1,9 @@
 {
  "id": "cursor",
- "name": "Cursor",
- "version": "1.0.2",
- "summary": "Cursor 编辑器和命令行 agent：查看对话、状态和完整记录，从手机发消息、确认、拒绝和中断",
- "summaryEn": "Cursor editor and CLI agent: view chats, status and full history, and send, approve, reject or stop from your phone",
+ "name": "Grok Build Desktop (Cursor)",
+ "version": "1.0.5",
+ "summary": "Grok Build 桌面版（原 Cursor，11 月 30 日起改名）编辑器和命令行 agent：查看对话、状态和完整记录，从手机发消息、确认、拒绝和中断",
+ "summaryEn": "Grok Build desktop app (formerly Cursor, renamed on Nov 30) editor and CLI agent: view chats, status and full history, and send, approve, reject or stop from your phone",
  "needs": [
   "fs.read",
   "fs.tail",
@@ -41,8 +41,8 @@
      "approve",
      "interrupt"
     ],
-    "verified": false,
-    "note": "回复和确认需要 Cursor 命令行在 tmux 中运行"
+    "verified": true,
+    "note": "在 tmux 中运行，或在 Kiteline 新建任务时选择 Cursor 命令行（由 Kiteline 在后台运行）时，可回复、确认和中断"
    }
   },
   "windows": {
@@ -58,10 +58,13 @@
    },
    "cli": {
     "abilities": [
-     "view"
+     "view",
+     "reply",
+     "approve",
+     "interrupt"
     ],
-    "verified": false,
-    "note": "Windows 上没有 tmux，只能查看；Cursor 正在工作时发的消息会在这一轮结束后自动发出"
+    "verified": true,
+    "note": "在命令行窗口（cmd、PowerShell、Windows Terminal）中运行时可回复、确认和中断"
    }
   },
   "linux": {
@@ -83,7 +86,7 @@
      "interrupt"
     ],
     "verified": true,
-    "note": "回复和确认需要 Cursor 命令行在 tmux 中运行"
+    "note": "在 tmux 中运行，或在 Kiteline 新建任务时选择 Cursor 命令行（由 Kiteline 在后台运行）时，可回复、确认和中断"
    }
   }
  },
@@ -107,6 +110,6 @@
   }
  ],
  "speaker": "Cursor",
- "notes": "打开「显示本月用量」后，用量统计（「今日用量」和用量页的 token、花费，按模型、项目、Agent 分）也计入 Cursor。",
- "notesEn": "With Show monthly usage turned on, usage stats (tokens and spend in Today’s Usage and on the Usage page, by model, project and agent) now include Cursor."
+ "notes": "Cursor 命令行不用 tmux 也能从手机操作了：新建任务时可选 Cursor 命令行，由 Kiteline 在后台运行（Mac、Linux）；Windows 上在命令行窗口里运行的也能回复、确认、中断和关闭。已在 Mac 和 Windows 11 上用 2026.12.01 版实测。中断改用它新版的 Ctrl+C，「跳过」会直接跳过这条命令。手机上的确认按钮在已发布的各版电脑端上都能用了（以前点「允许」等按钮可能提示「不支持的按键」）。 Cursor 命令行正在改名为 Grok Build，切换后由 Grok Build CLI 插件接手。",
+ "notesEn": "You can now control the Cursor CLI from your phone without tmux: choose the Cursor CLI when creating a task and Kiteline runs it in the background (Mac, Linux); on Windows, a Cursor CLI running in a command-line window can be replied to, confirmed, interrupted and closed. Tested with version 2026.12.01 on Mac and Windows 11. Interrupting now uses its newer Ctrl+C, and Skip skips the command directly. Confirmation buttons on your phone now work with every released version of Kiteline on your computer (tapping Allow and similar buttons could previously say \"unsupported key\"). The Cursor CLI is being renamed Grok Build; after it switches, the Grok Build CLI plugin takes over."
 }

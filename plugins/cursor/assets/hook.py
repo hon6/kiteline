@@ -84,11 +84,51 @@ class Lock:
             pass
 
 
+def windows_chain():
+    """Windows：进程快照（Toolhelp32）里查父进程和程序名，往上 8 层（12-01 起；原来不取，命令行会话认不出在哪个控制台）"""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class ENTRY(ctypes.Structure):
+            _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+                        ("th32DefaultHeapID", ctypes.c_void_p), ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+                        ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", ctypes.c_long), ("dwFlags", wintypes.DWORD),
+                        ("szExeFile", ctypes.c_wchar * 260)]
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        snap = k32.CreateToolhelp32Snapshot(0x2, 0)
+        if not snap or snap == wintypes.HANDLE(-1).value:
+            return []
+        table = {}
+        try:
+            entry = ENTRY(); entry.dwSize = ctypes.sizeof(ENTRY)
+            ok = k32.Process32FirstW(snap, ctypes.byref(entry))
+            while ok:
+                table[entry.th32ProcessID] = (entry.th32ParentProcessID, entry.szExeFile)
+                ok = k32.Process32NextW(snap, ctypes.byref(entry))
+        finally:
+            k32.CloseHandle(snap)
+        chain, pid = [], os.getppid()
+        for _ in range(8):
+            if pid not in table:
+                break
+            parent, name = table[pid]
+            chain.append([pid, name])
+            if not parent or parent == pid:
+                break
+            pid = parent
+        return chain
+    except Exception:
+        return []
+
+
 def process_chain():
-    """调起 hook 的进程往上几层（pid, 名字）：手机端据此判断会话还在不在、在不在 tmux 里。Windows 不取"""
+    """调起 hook 的进程往上几层（pid, 名字）：手机端据此判断会话还在不在、在不在 tmux 里（Windows：在哪个控制台里）"""
     chain = []
     if os.name == "nt":
-        return chain
+        return windows_chain()
     pid = os.getppid()
     if os.path.isdir("/proc"):
         for _ in range(8):

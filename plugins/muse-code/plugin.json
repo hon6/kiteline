@@ -1,9 +1,9 @@
 {
  "id": "muse-code",
  "name": "Muse Code",
- "version": "1.1.1",
- "summary": "Meta 的终端编程 agent：查看会话、状态和完整对话；在 tmux 中运行、或由 Kiteline 在后台运行时可回复和中断",
- "summaryEn": "Meta's terminal coding agent: view sessions, status and full conversations; reply and interrupt when it runs in tmux or in the background through Kiteline",
+ "version": "1.2.0",
+ "summary": "Meta 的终端编程 agent：查看会话、状态和完整对话；在 tmux、Windows 终端窗口中运行或由 Kiteline 在后台运行时，可以从手机回复、确认、回答提问和中断",
+ "summaryEn": "Meta's terminal coding agent: view sessions, status and full conversations; when it runs in tmux, a Windows terminal window or in the background through Kiteline, reply, confirm, answer questions and interrupt from your phone",
  "needs": [
   "fs.read",
   "fs.tail",
@@ -25,19 +25,25 @@
     "abilities": [
      "view",
      "reply",
+     "approve",
+     "answer",
      "interrupt"
     ],
-    "verified": false,
-    "note": "回复需要 Muse Code 在 tmux 中运行，或在 Kiteline 新建任务时选它（后台运行）；从手机确认命令暂未开放"
+    "verified": true,
+    "note": "需要 Muse Code 在 tmux 中运行，或在 Kiteline 新建任务时选它（后台运行）"
    }
   },
   "windows": {
    "cli": {
     "abilities": [
-     "view"
+     "view",
+     "reply",
+     "approve",
+     "answer",
+     "interrupt"
     ],
-    "verified": false,
-    "note": "从手机操作暂未开放（Windows 上还没实测），只能查看"
+    "verified": true,
+    "note": "在命令行窗口（cmd、PowerShell、Windows Terminal）中运行的 Muse Code 可以从手机回复、确认、回答提问和中断"
    }
   },
   "linux": {
@@ -45,10 +51,12 @@
     "abilities": [
      "view",
      "reply",
+     "approve",
+     "answer",
      "interrupt"
     ],
     "verified": true,
-    "note": "回复需要 Muse Code 在 tmux 中运行，或在 Kiteline 新建任务时选它（后台运行）；从手机确认命令暂未开放"
+    "note": "需要 Muse Code 在 tmux 中运行，或在 Kiteline 新建任务时选它（后台运行）"
    }
   }
  },
@@ -62,33 +70,13 @@
  ],
  "speaker": "Muse",
  "caps": [],
- "notes": "新建任务时可以选 Muse Code，由 Kiteline 在后台运行（Mac、Linux 电脑上的项目），不用先在 tmux 里启动也能从手机回复和中断；它已结束的会话也可以直接发消息接着进行。需要电脑上的 Kiteline 为 Mac 3.49.36、Windows / Linux 1.0.41 及以上。",
- "notesEn": "Choose Muse Code when starting a new task and Kiteline runs it in the background (projects on Mac and Linux computers), so you can reply and interrupt from your phone without starting it in tmux first; you can also message its finished sessions to continue them. Requires Kiteline 3.49.36 on Mac or 1.0.41 on Windows / Linux, or later.",
+ "notes": "适配 Muse Code 1.4.25：Muse Code 等你确认（运行命令、联网等）时可以在手机上直接选择，提问也可以在手机上回答（选项或自己写）；对话里显示运行的命令和结果；Windows 上在命令行窗口中运行的 Muse Code 也可以从手机回复、确认、回答和中断。新建任务时仍可选 Muse Code 由 Kiteline 在后台运行（Mac、Linux）。需要电脑上的 Kiteline 为 Mac 3.49.36、Windows / Linux 1.0.41 及以上。",
+ "notesEn": "Works with Muse Code 1.4.25: when Muse Code asks you to confirm (running a command, network access and more) you can choose from your phone, and you can answer its questions there too (pick an option or write your own); commands it runs and their results show in the conversation; on Windows, Muse Code running in a terminal window can be replied to, confirmed, answered and interrupted from your phone. You can still choose Muse Code when starting a new task and Kiteline runs it in the background (Mac, Linux). Requires Kiteline 3.49.36 on Mac or 1.0.41 on Windows / Linux, or later.",
  "gaps": [
   {
    "kind": "untested",
-   "text": "Windows 上从手机回复、确认、中断还没实测，暂未开放，只能查看（Kiteline 已能往 Windows 终端里发按键，逐家实测后开放）",
-   "textEn": "Replying, confirming and interrupting from your phone on Windows aren't tested yet, so they're off and sessions are view-only (Kiteline can now type into Windows terminals; each agent is enabled once tested)"
-  },
-  {
-   "kind": "untested",
-   "text": "从手机确认命令还没用真实账号实测，暂未开放：Muse Code 等你确认时，请在电脑上确认",
-   "textEn": "Confirming commands from your phone hasn't been tested with a real account yet, so it isn't available: when Muse Code asks for confirmation, confirm on your computer"
-  },
-  {
-   "kind": "untested",
-   "text": "回答提问还没做：没有真实账号，看不到它的提问界面，请在电脑上回答",
-   "textEn": "Answering questions isn't built yet: without a real account its question interface couldn't be examined, so answer on your computer"
-  },
-  {
-   "kind": "untested",
-   "text": "对话里的工具调用（运行的命令、改的文件）还没用真实账号核对，可能显示不全",
-   "textEn": "Tool calls in the conversation (commands run, files changed) haven't been checked with a real account and may not all show"
-  },
-  {
-   "kind": "untested",
-   "text": "Mac 上还没实测（Linux 上已全部实测）",
-   "textEn": "Not yet tested on Mac (fully tested on Linux)"
+   "text": "确认框实测了运行命令和联网两种；改文件、调用工具、写入记忆这几种确认按同样的方式处理，还没有逐一实测",
+   "textEn": "Of the confirmation prompts, running commands and network access are tested; file, tool and memory confirmations work the same way but haven't each been tested"
   }
  ]
 }

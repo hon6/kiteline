@@ -44,6 +44,8 @@ public enum SkeletonStyle: Sendable {
     case usageStats
     /// 项目：头像 + 名称 / 位置 / 说明三行 + 右边状态胶囊、箭头
     case projects(Int = 6)
+    /// iPhone 项目页（11-29 改版）：顶上一条四格概览 + 一张张卡片（名称 / 设备 · Agent / Git 小标签 / 一排功能图标）
+    case projectCards(Int = 4)
     /// 待办：勾选圈 + 两行
     case todos(Int = 6)
     /// 收藏：一张张卡片（几行正文 + 谁说的 · 会话）
@@ -136,6 +138,21 @@ public struct SkeletonShape: KLView {
         case let .projects(count):
             VStack(spacing: 0) {
                 ForEach(0..<count, id: \.self) { i in SkeletonRow(index: i, lead: .avatar, lines: 3, trail: .chevron, badge: i % 3 == 0) }
+            }
+        case let .projectCards(count):
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    ForEach(0..<4, id: \.self) { _ in
+                        VStack(alignment: .leading, spacing: 7) {
+                            SkeletonBar(width: 26, height: 16)
+                            SkeletonBar(width: 44, height: 9, dim: true)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .padding(14)
+                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                ForEach(0..<count, id: \.self) { i in projectCard(i) }
             }
         case let .todos(count):
             VStack(alignment: .leading, spacing: 0) {
@@ -352,6 +369,28 @@ public struct SkeletonShape: KLView {
                 }
             }
         }
+    }
+
+    private func projectCard(_ i: Int) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                SkeletonBar(width: 80 + Self.w(i) * 120, height: 13)
+                Spacer()
+                SkeletonBar(width: 34, height: 9, dim: true)
+            }
+            SkeletonBar(width: 150 + Self.w(i + 1) * 80, height: 9, dim: true)
+            HStack(spacing: 6) {
+                ForEach(0..<(i % 2 == 0 ? 3 : 2), id: \.self) { c in SkeletonBar(width: 46 + Self.w(i + c) * 40, height: 20, radius: 9) }
+            }
+            HStack(spacing: 6) {
+                ForEach(0..<(i % 3 == 2 ? 2 : 4), id: \.self) { _ in
+                    RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.quaternary).frame(maxWidth: .infinity).frame(height: 44)
+                }
+            }
+            .padding(.top, 4)
+        }
+        .padding(14)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 
     private func favoriteCard(_ i: Int) -> some View {

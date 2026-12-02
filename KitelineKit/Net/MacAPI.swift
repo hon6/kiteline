@@ -51,7 +51,8 @@ final class MacAPI: @unchecked Sendable {
         }
         pingClient = MacClient(mac: mac, timeout: 4)
         mediaClient = MacClient(mac: mac, timeout: 45)
-        actionClient = MacClient(mac: mac, timeout: 40)
+        // 70 秒：电脑那头遇到后台通道没回音，会拿同一个编号问到有结果（最多约 50 秒）再核对对话记录，比这个短就会在中途报错（12-02）
+        actionClient = MacClient(mac: mac, timeout: 70)
         // 实时事件流：Mac 每 15 秒发一次保活，25 秒没动静就算断了（换路重连）
         streamClient = MacClient(mac: mac, timeout: 25)
     }

@@ -132,8 +132,13 @@ if data:
             if not target.startswith(os.path.realpath(fresh) + os.sep) or not (member.isfile() or member.isdir()):
                 raise SystemExit("bad member %s" % member.name)
         tar.extractall(fresh)
-shutil.rmtree(root, ignore_errors=True)
+# 先把旧目录挪开再换上新的，最后删旧的：不先删，免得还在跑的旧插件在这中间读到一个空目录（12-01 宿主机 Cursor 插件报错）
+stale = root + ".old"
+shutil.rmtree(stale, ignore_errors=True)
+if os.path.isdir(root):
+    os.rename(root, stale)
 os.rename(fresh, root)
+shutil.rmtree(stale, ignore_errors=True)
 open(os.path.join(root, ".sync"), "w").write(sys.argv[1])
 print("PLUGINS_OK")
 '''

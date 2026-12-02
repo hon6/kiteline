@@ -81,6 +81,8 @@ final class Store: KLObservable {
         defer { loadingProducts = false }
         do {
             products = try await Product.products(for: Self.productIds).sorted { $0.price < $1.price }
+            // 之前加载失败留下的提示：这次读到了就清掉（不然付费页一直显示「订阅信息加载失败」）
+            if !products.isEmpty, message?.hasPrefix(L("订阅信息加载失败：%@", "").replacingOccurrences(of: "%@", with: "")) == true { message = nil }
             if let first = products.first { trialEligible = await first.subscription?.isEligibleForIntroOffer ?? false }
         } catch {
             message = L("订阅信息加载失败：%@", "\(error.localizedDescription)")

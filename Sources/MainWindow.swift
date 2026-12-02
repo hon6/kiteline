@@ -1459,10 +1459,76 @@ struct DetailView: KLView {
         } else if model.selection != nil || !KitelineKit.panes.isPristine {
             // 选中的是会话、群；或者右边分屏的当前块还空着（一分为二出来、还没选会话）
             ConversationDetail(model: model, key: model.selection)
+        } else if model.newLayout, let project = model.projectPane {
+            // 新版界面选了项目、中间一个标签都没有：不放新会话页，列这个项目的历史会话（11-29）
+            ProjectHistoryEmpty(model: model, project: project)
+                .navigationTitle("Kiteline")
         } else {
             WelcomeView(model: model)
                 .navigationTitle("Kiteline")
         }
+    }
+}
+
+/// 新版界面：项目里没有任何标签时中间显示的页——上面是这个项目最近的历史会话（默认 6 条，「查看更多」每次加 10 条，点一条打开），
+/// 底下是和会话页一样的输入框（11-29 反馈：下面要有新建会话）；在这里发第一句，页面就变成新会话标签，会话开出来后接在上面
+struct ProjectHistoryEmpty: KLView {
+    @ObservedObject var model: KitelineModel
+    let project: String
+    @ObservedObject private var projects = ProjectsModel.shared
+    @State private var draftKey = ""
+
+    var klBody: some View {
+        Group {
+            if !draftKey.isEmpty {
+                NewSessionDraftView(key: draftKey, inline: AnyView(ProjectHistoryList(project: project)))
+            } else {
+                Color.clear
+            }
+        }
+        .task(id: project) {
+            let member = projects.fileMember(project)
+            let place = member.map { NewDraftKey.Place(sourceId: $0.sourceId, cwd: $0.cwd, agent: projects.live(group: projects.members(project)).first?.agent ?? "claude-code") }
+                ?? NewDraftKey.context(previous: nil)
+            draftKey = place.map(NewDraftKey.make) ?? ""
+        }
+    }
+}
+
+struct ProjectHistoryList: KLView {
+    let project: String
+    @ObservedObject private var projects = ProjectsModel.shared
+    @State private var shown = 6
+
+    var klBody: some View {
+        let past = projects.past[project]
+        VStack(spacing: 14) {
+            Text("历史会话").font(.app(size: 17, weight: .semibold))
+            if let past {
+                if past.isEmpty {
+                    Text("这个项目还没有历史会话").font(.app(size: 13)).foregroundStyle(.secondary)
+                } else {
+                    VStack(spacing: 2) {
+                        ForEach(past.prefix(shown)) { item in
+                            Button { HistoryModel.shared.open(item) } label: {
+                                PastRow(item: item, avatar: false).padding(.horizontal, 10).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    if past.count > shown {
+                        Button { withAnimation(.klSnappy) { shown += 10 } } label: {
+                            KiteLabel(L("查看更多"), symbol: "chevron.down")
+                        }
+                        .kiteButton()
+                    }
+                }
+            } else {
+                SkeletonShape(style: .list(3))
+            }
+        }
+        .frame(maxWidth: 520)
+        .task(id: project) { shown = 6; projects.loadPast(project) }
     }
 }
 

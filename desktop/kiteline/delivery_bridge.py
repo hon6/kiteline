@@ -21,7 +21,7 @@ FRONT_MESSAGE = "VS Code 不在前台（电脑可能已锁屏，或被其他窗�
 WAYLAND_FRONT_MESSAGE = ("VS Code 不在前台。Wayland 桌面不允许其他程序替你切换窗口，为避免误输入到其他应用，此消息未发送。"
                          "请先切到 VS Code 再发送")
 NO_WINDOW = ("未找到该会话所在的 VS Code 窗口（VS Code 未运行、没有打开该项目，或装上 Kiteline 配套扩展后还没重新打开 VS Code）")
-XDOTOOL_KEYS = {"enter": "Return", "esc": "Escape", "shift+tab": "shift+Tab"}
+XDOTOOL_KEYS = {"enter": "Return", "esc": "Escape", "shift+tab": "shift+Tab", "paste": "ctrl+v", "mod+enter": "ctrl+Return"}
 
 
 def wayland_front_message(press=False):
@@ -333,7 +333,9 @@ def press_vscode(key, times, record, siblings):
 
 
 # 动作单里的程序在 Linux 上的窗口类名（GNOME 扩展报的 wmClass / app、X11 的 WM_CLASS）
-UI_CLASSES = {"cursor": ("cursor",)}
+# 动作单里的程序 → 窗口类名（小写）。VS Code 新版在 Wayland 下是 com.microsoft.VSCode，老版 / X11 是 code（同 shellext.EDITOR_CLASSES）
+UI_CLASSES = {"cursor": ("cursor",), "vscode": ("code", "com.microsoft.vscode", "code - insiders", "com.microsoft.vscodeinsiders",
+                                              "com.microsoft.vscode.insiders")}
 
 
 def run_ui(actions, plugin_step):

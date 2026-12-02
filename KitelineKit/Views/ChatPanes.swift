@@ -1585,7 +1585,11 @@ private struct PaneView<Content: View>: KLView {
                 if let key = pane.key {
                     content(key).id(key)
                 } else {
+                    #if KITELINE_MAC
+                    if panes === KitelineKit.panes, let page = KitelineKit.emptyPaneView?() { page } else { PanePicker(paneID: pane.id, panes: panes) }
+                    #else
                     PanePicker(paneID: pane.id, panes: panes)
+                    #endif
                 }
             }
             // 最小尺寸写 0：里面哪一行比这一块宽也不往外报，这一块（连同顶上的标题条）始终是分给它的大小；

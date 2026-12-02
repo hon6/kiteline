@@ -2,6 +2,7 @@
 问每个在线来源的 watcher，合并结果；每条带上 key（来源#会话 id）和是否还在运行。
 """
 
+import json
 import os
 import re
 import threading
@@ -90,12 +91,48 @@ PROJECTS_MAX_AGE = 24 * 3600
 _PROJECTS_CACHE = {}
 _PROJECTS_REFRESHING = set()
 _PROJECTS_LOCK = threading.Lock()
+_PROJECTS_SEEDED = [False]
+
+
+def _projects_file():
+    return config.path("projects-cache.json")
+
+
+def _seed_projects():
+    """重启后内存里的缓存是空的，头一次要当场等每台电脑回话（刚启动时它们还忙着算用量、战绩，要等几十秒）：
+    拿上次存盘的垫上，记成「该刷新了」——马上能用，同时后台问新的（同 Mac 版 Projects.seed，11-29 反馈：每次打开加载好久）。拿着锁调"""
+    if _PROJECTS_SEEDED[0]:
+        return
+    _PROJECTS_SEEDED[0] = True
+    saved = config.read_json(_projects_file(), {})
+    at = time.time() - PROJECTS_FRESH - 1
+    for source_id, listing in (saved.items() if isinstance(saved, dict) else ()):
+        if isinstance(listing, list):
+            _PROJECTS_CACHE.setdefault((source_id, "detail"), (at, listing))
+            _PROJECTS_CACHE.setdefault((source_id, "brief"), (at, listing))
+
+
+def _save_projects():
+    """各台电脑最近一次的项目总览存盘（重启后垫底用）"""
+    with _PROJECTS_LOCK:
+        saved = {key[0]: hit[1] for key, hit in _PROJECTS_CACHE.items() if key[1] == "detail"}
+    try:
+        config.write_private(_projects_file(), json.dumps(saved, ensure_ascii=False))
+    except (OSError, TypeError, ValueError):
+        pass
+
+
+def projects_refreshing(detail):
+    kind = "detail" if detail else "brief"
+    with _PROJECTS_LOCK:
+        return any(key[1] == kind for key in _PROJECTS_REFRESHING)
 
 
 def cached_request(cache_key, source, payload, field, timeout, fresh=False):
     """问某台机器、记下结果里的 field；有新鲜的缓存直接用，旧一点的先用着、后台再问一次。当场问失败照常抛错"""
     now = time.time()
     with _PROJECTS_LOCK:
+        _seed_projects()
         hit = None if fresh else _PROJECTS_CACHE.get(cache_key)
         if hit and now - hit[0] < PROJECTS_MAX_AGE:
             stale = now - hit[0] > PROJECTS_FRESH and cache_key not in _PROJECTS_REFRESHING
@@ -110,6 +147,8 @@ def cached_request(cache_key, source, payload, field, timeout, fresh=False):
                     reply = source.request(payload, timeout=timeout)
                     with _PROJECTS_LOCK:
                         _PROJECTS_CACHE[cache_key] = (time.time(), reply.get(field) or [])
+                    if cache_key[1] == "detail":
+                        _save_projects()
                 except Exception:  # noqa: BLE001
                     pass
                 finally:
@@ -121,6 +160,8 @@ def cached_request(cache_key, source, payload, field, timeout, fresh=False):
     value = reply.get(field) or []
     with _PROJECTS_LOCK:
         _PROJECTS_CACHE[cache_key] = (time.time(), value)
+    if cache_key[1] == "detail":
+        _save_projects()
     return value
 
 
@@ -214,7 +255,11 @@ def projects(store, detail=False, fresh=False):
         item.setdefault("title", record.snap.get("title") or record.snap.get("name"))
     listing = [items[k] for k in order]
     listing.sort(key=lambda x: (-((2 if x.get("live") else 0) + (1 if x.get("open") else 0)), -number(x.get("lastActive"))))
-    return {"ok": True, "projects": listing, "errors": errors}
+    # answered：这次给出了项目的电脑（没连上、超时的不在里面，客户端据此留着它们上次的项目）；
+    # refreshing：用的是缓存、后台还在问新的（客户端过几秒再读一次）
+    return {"ok": True, "projects": listing, "errors": errors,
+            "answered": [source.id for source, _, error in results if not error],
+            "refreshing": projects_refreshing(detail)}
 
 
 _digest_cache = {}

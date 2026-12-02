@@ -608,6 +608,17 @@
 <key>other</key><string>%lld requests</string>
 </dict>
 </dict>
+<key>%lld 种 Agent</key>
+<dict>
+<key>NSStringLocalizedFormatKey</key><string>%#@n@</string>
+<key>n</key>
+<dict>
+<key>NSStringFormatSpecTypeKey</key><string>NSStringPluralRuleType</string>
+<key>NSStringFormatValueTypeKey</key><string>lld</string>
+<key>one</key><string>%lld agent</string>
+<key>other</key><string>%lld agents</string>
+</dict>
+</dict>
 <key>%lld 轮</key>
 <dict>
 <key>NSStringLocalizedFormatKey</key><string>%#@n@</string>

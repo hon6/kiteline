@@ -162,3 +162,18 @@ enum CodePaths {
     static func folder(_ path: String) -> String { (path as NSString).deletingLastPathComponent }
     static func join(_ folder: String, _ name: String) -> String { folder.isEmpty ? name : folder + "/" + name }
 }
+
+
+// MARK: 手机代码首页统一的搜索栏（11-29 反馈：文件 / 改动 / 历史 / 分支有的用系统搜索栏、有的自带、有的没有，切页签时顶上跳来跳去）
+extension EnvironmentValues {
+    /// 外面（CodeHomeView）给了统一搜索栏的内容：各面板用它筛，不再挂自己的搜索栏
+    @Entry var codeSearch: String? = nil
+}
+
+extension View {
+    /// 外面没给统一搜索栏时才挂面板自己的搜索（Mac、iPad 宽屏、单独打开的面板照旧）
+    @ViewBuilder
+    func codePanelSearch(_ text: Binding<String>, prompt: String, external: String?) -> some View {
+        if external == nil { panelSearch(text, prompt: prompt) } else { self }
+    }
+}

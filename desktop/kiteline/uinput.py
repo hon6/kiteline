@@ -37,6 +37,8 @@ KEYS = {
     "4": (5,),
     "shift+tab": (42, 15),
     "ctrl+w": (29, 17),   # 关闭会话：VS Code 的「关闭编辑器」（只由 delivery.close 按，手机按不到）
+    "paste": (29, 47),    # Ctrl+V：插件动作单往网页面板（VS Code 的 Kimi）里粘贴，VS Code 的粘贴命令进不去
+    "mod+enter": (29, 28),   # Ctrl+回车：Kimi 设成 Ctrl+回车发送时
 }
 SETTLE = 0.8   # 新设备建好后等这么久再按
 

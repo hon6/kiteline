@@ -9,7 +9,9 @@ struct GitBranchesView: KLView {
     var openCommit: (String) -> Void
     @State private var ask: CodeAsk?
     @State private var nameAsk: NameAsk?
-    @State private var query = ""
+    @State private var ownQuery = ""
+    @Environment(\.codeSearch) private var codeSearch
+    private var query: String { codeSearch ?? ownQuery }
 
     var klBody: some View {
         Group {
@@ -100,7 +102,7 @@ struct GitBranchesView: KLView {
         #else
         .listStyle(.insetGrouped)
         #endif
-        .panelSearch($query, prompt: L("筛选分支和标签"))
+        .codePanelSearch($ownQuery, prompt: L("筛选分支和标签"), external: codeSearch)
         .refreshable { await store.refresh() }
     }
 
@@ -126,18 +128,8 @@ struct GitBranchesView: KLView {
                 Text("暂无会话").font(.ui(.caption)).foregroundStyle(.tertiary).padding(.leading, 20)
             } else {
                 ForEach(sessions) { session in
-                    Button { open(.chat(session.key)) } label: {
-                        HStack(spacing: 8) {
-                            SessionDot(session: session)
-                            Text(session.title).font(.ui(.subheadline)).foregroundStyle(.primary).lineLimit(1)
-                            Spacer(minLength: 4)
-                            Text(session.stateLabel).font(.ui(.caption)).foregroundStyle(session.isWaiting ? .orange : .secondary).lineLimit(1)
-                            Image(systemName: "chevron.right").font(.ui(.caption2).weight(.semibold)).foregroundStyle(.tertiary)
-                        }
-                        .padding(.leading, 20)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
+                    Button { open(.chat(session.key)) } label: { BranchSessionRow(session: session) }
+                        .buttonStyle(PressableStyle())
                 }
             }
             if let tree, !tree.main, sessions.isEmpty {
@@ -358,5 +350,54 @@ struct GitBranchesView: KLView {
             actions().buttonStyle(.borderless).font(.ui(.footnote).weight(.semibold))
         }
         .textCase(nil)
+    }
+}
+
+
+/// 分支页「会话与分支」里的一个会话（11-29 反馈：原来一行小字点不准、信息太少）：一块浅底圆角卡片，
+/// 左边 Agent 标志 + 状态点，右边标题和时间、正在做什么（两行）、状态 / 阶段小标签，整块都能点
+struct BranchSessionRow: KLView {
+    let session: SessionInfo
+
+    var klBody: some View {
+        let s = session
+        let dot: Color = s.isWaiting ? Theme.claude : s.error != nil ? Theme.removed : s.isBusy ? Theme.added : Color.secondary.opacity(0.6)
+        HStack(alignment: .top, spacing: 10) {
+            AgentGlyph(s.agent, size: 17).foregroundStyle(.primary)
+                .frame(width: 36, height: 36)
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(alignment: .bottomTrailing) {
+                    Circle().fill(dot).frame(width: 10, height: 10)
+                        .overlay(Circle().strokeBorder(Theme.card, lineWidth: 2))
+                        .offset(x: 3, y: 3)
+                }
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(s.title).font(.ui(.subheadline).weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text(Format.listTime(s.updatedAt)).font(.ui(.caption2)).foregroundStyle(.tertiary)
+                }
+                if let line = s.activityText ?? s.preview, !line.isEmpty {
+                    Text(line).font(.ui(.caption)).foregroundStyle(s.isWaiting ? Theme.claude : .secondary).lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
+                HStack(spacing: 6) {
+                    SessionStateTag(activity: s.activity)
+                    if let stage = s.liveStage { StageBadge(stage, size: 11) }
+                    if let percent = s.usage?.percent, percent >= 70 {
+                        Text(L("上下文 %@", "\(percent)%")).font(.ui(.caption2).weight(.medium))
+                            .foregroundStyle(percent >= 90 ? Theme.removed : Theme.claude)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background((percent >= 90 ? Theme.removed : Theme.claude).opacity(0.12), in: Capsule())
+                    }
+                }
+            }
+            Image(systemName: "chevron.right").font(.ui(.caption).weight(.semibold)).foregroundStyle(.tertiary)
+                .frame(maxHeight: .infinity)
+        }
+        .padding(10)
+        .frame(minHeight: 60)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 }

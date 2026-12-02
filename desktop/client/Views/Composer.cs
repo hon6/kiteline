@@ -137,7 +137,7 @@ public sealed class Composer : StackPanel
             // 上方给终端按钮的角标留地方：横着滚的一排会裁掉超出自己的部分，内容往下挪、整排再往上提回来
             var chips = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Spacing0, Margin = new Thickness(0, 6, 6, 0) };
             foreach (var c in SessionChips.Make(key, s, chat, OnMode, OnModel, OnCompact, OnTodos, OnAgents)) chips.Children.Add(c);
-            chipRow.Children.Add(new ScrollViewer { Content = chips, Margin = new Thickness(0, -6, 0, 0), HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled });
+            chipRow.Children.Add(FilterBar.WheelScroll(new ScrollViewer { Content = chips, Margin = new Thickness(0, -6, 0, 0), HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled }));
         }
     }
 
@@ -298,7 +298,8 @@ public sealed class Composer : StackPanel
         if (text.Length == 0 && chat.Attachments.Count == 0)
         {
             // 空着输入框按回车：有排队的消息就把最前面一条马上发出去（强插），再按再发下一条；没有排队的什么也不做（同 iOS）
-            if (group is null && !jumping && chat.QueueRows(session).FirstOrDefault() is { } first) _ = Jump(first.Id);
+            // 还在发往电脑的那条（Sending）跳过：它还没进电脑的队列，强插只会回「已发给 Claude」（12-01）
+            if (group is null && !jumping && chat.QueueRows(session).FirstOrDefault(r => !r.Sending) is { } first) _ = Jump(first.Id);
             return;
         }
         if (chat.Quote is string quote) { text = string.Join("\n", quote.Split('\n').Select(l => "> " + l)) + "\n\n" + text; chat.Quote = null; }

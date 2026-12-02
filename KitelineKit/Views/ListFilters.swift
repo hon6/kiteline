@@ -25,7 +25,7 @@ public struct FilterBar<Content: View>: KLView {
         #endif
         #if os(macOS)
         // Mac 上筛选条都放在竖着滚的列表里：用自己管手势的横向滚动（见 HorizontalStrip），上下滑不会被它接走
-        HorizontalStrip(content: row.fixedSize().lookRoot())   // 按胶囊本来的宽排（不压缩、不截字），放不下就横着划
+        HorizontalStrip(content: row.hscrollAssist(top: 9, bottom: 1).fixedSize().lookRoot())   // 按胶囊本来的宽排（不压缩、不截字），放不下就横着划
             .frame(minWidth: 0, idealWidth: 0, maxWidth: .infinity)
             .padding(.leading, -bleed).padding(.trailing, -trailingBleed)
         #else
@@ -88,7 +88,9 @@ final class StripScrollView: NSScrollView {
     override func scrollWheel(with event: NSEvent) {
         let gesture = !event.phase.isEmpty || !event.momentumPhase.isEmpty
         if !gesture {
-            // 鼠标滚轮：竖着滚的给列表，横着的（含按住 Shift）自己滚
+            // 鼠标滚轮：这一排放不下时上下滚就横着滚（没有横向滚轮的鼠标也能看到后面的胶囊，11-30 用户），
+            // 放得下或滚到头了给列表；横着的（含按住 Shift）自己滚
+            if WheelToHorizontal.handle(self, event) { return }
             if abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX) { nextResponder?.scrollWheel(with: event) } else { super.scrollWheel(with: event) }
             return
         }
@@ -149,6 +151,7 @@ public struct FilterChip: KLView {
         .opacity(count == 0 && !selected ? 0.55 : 1)
         .accessibilityLabel("\(title)，\(count) 个")
         .accessibilityAddTraits(selected ? .isSelected : [])
+        .kiteStripSelected(selected)   // 点选后这一排把它滚到正中间（Mac）
         #else
         Button(action: action) {
             HStack(spacing: 5) {
@@ -171,6 +174,7 @@ public struct FilterChip: KLView {
         .buttonStyle(PressableStyle())
         .accessibilityLabel("\(title)，\(count) 个")
         .accessibilityAddTraits(selected ? .isSelected : [])
+        .kiteStripSelected(selected)   // 点选后这一排把它滚到正中间（Mac）
         #endif
     }
 }
@@ -295,6 +299,7 @@ public struct ScopeChip: KLView {
         .opacity(count == 0 && !selected ? 0.55 : 1)
         .accessibilityLabel(count.map { "\(title)，\($0) 个" } ?? title)
         .accessibilityAddTraits(selected ? .isSelected : [])
+        .kiteStripSelected(selected)   // 点选后这一排把它滚到正中间（Mac）
         #else
         Button(action: action) {
             HStack(spacing: 5) {
@@ -317,6 +322,7 @@ public struct ScopeChip: KLView {
         .buttonStyle(PressableStyle())
         .accessibilityLabel(count.map { "\(title)，\($0) 个" } ?? title)
         .accessibilityAddTraits(selected ? .isSelected : [])
+        .kiteStripSelected(selected)   // 点选后这一排把它滚到正中间（Mac）
         #endif
     }
 }

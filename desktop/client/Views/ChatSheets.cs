@@ -231,7 +231,7 @@ public static class ChatSheets
                 crumbs.Children.Add(Ui.Text("/", 12, color: "Text3"));
                 Crumb(parts[i], string.Join("/", parts.Take(i + 1)));
             }
-            stack.Children.Add(new ScrollViewer { Content = crumbs, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled }.Margin(2, 4, 2, 6));
+            stack.Children.Add(FilterBar.WheelScroll(new ScrollViewer { Content = crumbs, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled }).Margin(2, 4, 2, 6));
             var entries = list.Arr("entries").Items().ToList();
             if (entries.Count == 0) stack.Children.Add(Note(L("空目录")));
             else stack.Children.Add(Plain(entries.Select(e =>

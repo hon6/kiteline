@@ -59,6 +59,13 @@ final class ImageCache {
     /// 清理缓存后：内存里的也不留
     func clearMemory() { cache.removeAllObjects() }
 
+    /// 手机上本来就有的图（刚发出去、还在「发送中 / 排队」的）：直接放进缓存，看大图时不用找电脑要
+    func seed(_ image: PlatformImage, _ path: String, _ query: [String: String]) {
+        for variant in [Variant.full, .thumb] {
+            cache.setObject(image, forKey: Self.key(path, query, variant) as NSString, cost: Int(image.size.width * image.size.height * 4))
+        }
+    }
+
     /// 缩略图放进内存时的长边像素：对话里单张最大 240×260 点、方格更小，三倍屏 800 足够；
     /// 磁盘上的缩略图仍是 1200（ImageDisk.thumbPixels），读进来时按这个尺寸解码，一张从约 2.7 MB 降到约 1.2 MB
     nonisolated static let displayPixels = 800
@@ -417,7 +424,10 @@ struct MessageImages: KLView {
     private func query(_ index: Int) -> [String: String] { ["key": key, "ref": images[index].ref] }
 
     /// 点的这张在整组里排第几
-    private func position(_ index: Int) -> Int { gallery?.firstIndex { $0.ref == images[index].ref } ?? index }
+    private func position(_ index: Int) -> Int {
+        guard images.indices.contains(index) else { return index }
+        return gallery?.firstIndex { $0.ref == images[index].ref } ?? index
+    }
 }
 
 private struct ViewerIndex: Identifiable {
@@ -436,8 +446,14 @@ struct ImageViewer: KLView {
     @State var index: Int
     /// 图从哪个接口取：对话里的图 /api/media，待办的截图 /api/todos/media
     var path = "/api/media"
+    /// 不按 key 取的图（今日动态的截图 /api/digest/media 要 source + sid）：给了就用它代替 key，再加 ref
+    var params: [String: String]? = nil
     /// 往下拖着要关的进度（0–1）：顶栏跟着淡掉
     @State private var pull: CGFloat = 0
+
+    private func imageQuery(_ ref: String) -> [String: String] {
+        (params ?? ["key": key]).merging(["ref": ref]) { _, new in new }
+    }
 
     var klBody: some View {
         // 顶栏单独占一行、不盖在图上：盖在上面时点按钮会落到底下那页（没取到的页点成了「重试」，有图的页点成了关闭）
@@ -468,7 +484,7 @@ struct ImageViewer: KLView {
             .opacity(1 - min(pull * 3, 1))
             TabView(selection: $index) {
                 ForEach(Array(images.enumerated()), id: \.offset) { i, image in
-                    RemoteImage(path: path, query: ["key": key, "ref": image.ref], mode: .fit,
+                    RemoteImage(path: path, query: imageQuery(image.ref), mode: .fit,
                                 zoom: .init(active: i == index, onTap: { dismiss() }, onPull: { pull = $0 },
                                             onLongPress: { Task { await share() } }))
                         .tag(i)
@@ -485,7 +501,7 @@ struct ImageViewer: KLView {
     /// 存相册、分享用原图：还没取到就现取（看大图时一般已经在了），取不到才退回缩略图
     private func original() async -> UIImage? {
         guard images.indices.contains(index) else { return nil }
-        let query = ["key": key, "ref": images[index].ref]
+        let query = imageQuery(images[index].ref)
         if let image = ImageCache.shared.cached(path, query) { return image }
         if let image = await ImageCache.shared.load(model.api, path, query) { return image }
         return ImageCache.shared.cached(path, query, .thumb)
@@ -734,6 +750,8 @@ struct MacImageViewer: KLView {
         #endif
         .task(id: index) {
             failed = false
+            // 图的列表可能比打开时短（对话刷新、来源换了一份），越界就显示「无法获取」，别直接下标取崩掉
+            guard images.indices.contains(index) else { current = nil; failed = true; return }
             current = cached(images[index])
             if current == nil {
                 current = await load(images[index])
@@ -849,9 +867,10 @@ struct MacImageViewer: KLView {
 
     /// 原图的数据（存储、用「预览」打开）：PNG / JPEG 原样
     private func data() async -> Data? {
+        guard images.indices.contains(index) else { return nil }
         switch images[index] {
-        case .local(let data): data
-        case .remote(let path, let query): try? await model?.api.data(path, query)
+        case .local(let data): return data
+        case .remote(let path, let query): return try? await model?.api.data(path, query)
         }
     }
 
@@ -875,7 +894,7 @@ struct MacImageViewer: KLView {
     }
 
     private func step(_ delta: Int) {
-        index = min(max(0, index + delta), images.count - 1)
+        index = max(0, min(index + delta, images.count - 1))
     }
 
     private func copy() {

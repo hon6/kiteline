@@ -55,8 +55,13 @@ public static class Layout
 /// 一个项目（某台电脑上的一个工作目录），项目栏和顶上那排项目用；同 ProjectsPage 的 ProjectItem，多记一份缓存
 public static class ProjectList
 {
+    static JsonArray raw = [];
     public static List<ProjectItem> Items { get; private set; } = Cached();
     public static bool Loaded { get; private set; }
+    /// 用的是缓存、电脑端后台还在问新的
+    public static bool Refreshing { get; private set; }
+    static int refreshTries;
+    static readonly DateTime startedAt = DateTime.UtcNow;
     public static event Action? Changed;
     static int seq;
     static DispatcherTimer? timer;
@@ -66,9 +71,20 @@ public static class ProjectList
     {
         try
         {
-            return Prefs.Node("projectsCache") is JsonArray arr ? arr.Select(ProjectItem.Parse).OfType<ProjectItem>().ToList() : [];
+            if (Prefs.Node("projectsCache") is not JsonArray arr) return [];
+            raw = (JsonArray)arr.DeepClone();
+            return raw.Select(ProjectItem.Parse).OfType<ProjectItem>().ToList();
         }
         catch { return []; }
+    }
+
+    /// 自测（步骤 projectscache:）：当作上次存下来的项目，再读一次——核对「没答上来的电脑的项目留着」
+    public static void SeedForTest(JsonArray saved)
+    {
+        raw = saved;
+        Items = raw.Select(ProjectItem.Parse).OfType<ProjectItem>().ToList();
+        Changed?.Invoke();
+        Load();
     }
 
     public static void Start()
@@ -87,13 +103,43 @@ public static class ProjectList
         {
             var reply = await AppModel.Shared.Api.Get("/api/projects", new Dictionary<string, string> { ["detail"] = "1" });
             if (current != seq) return;
-            var raw = reply.Arr("projects");
-            var items = raw.Items().Select(ProjectItem.Parse).OfType<ProjectItem>().Where(p => p.Exists || Live(p).Count > 0).ToList();
+            var found = new JsonArray(reply.Arr("projects").Items().Select(n => n.DeepClone()).ToArray());
+            // 这次没答上来的电脑（刚启动还没连上、超时）：它的项目留着上次读到的，别因为别的电脑先回了就把它的冲掉（同 Mac，11-29）。
+            // 老版本的电脑端不带 answered：照原来整份换
+            var stale = new HashSet<string>();
+            if (reply.Arr("answered") is JsonArray answeredList)
+            {
+                var answered = answeredList.Items().Select(n => n.ToString()).ToHashSet();
+                var known = AppModel.Shared.Sources.Select(s => s.Id).ToHashSet();
+                var ids = found.Items().Select(n => $"{n.Str("sourceId")}\n{n.Str("cwd")}").ToHashSet();
+                foreach (var old in raw.Items())
+                {
+                    if (old.Str("sourceId") is not string id || answered.Contains(id) || (known.Count > 0 && !known.Contains(id))) continue;
+                    if (ids.Contains($"{id}\n{old.Str("cwd")}")) continue;
+                    found.Add(old.DeepClone());
+                    stale.Add(id);
+                }
+            }
             Loaded = true;
-            if (items.Count == 0 && Items.Count > 0 && !AppModel.Shared.Connected) return;
-            Items = items;
-            if (raw is JsonArray arr) Prefs.Set("projectsCache", arr.DeepClone());
+            if (found.Count == 0 && Items.Count > 0 && !AppModel.Shared.Connected) return;
+            raw = found;
+            Prefs.Set("projectsCache", found.DeepClone());
+            // 过了刚启动那一阵还没连上的电脑：项目不显示（点了也打不开）；连着、只是这次超时的照显示
+            var late = (DateTime.UtcNow - startedAt).TotalSeconds > 90;
+            var online = AppModel.Shared.Sources.Where(s => s.Online).Select(s => s.Id).ToHashSet();
+            Items = found.Items().Select(ProjectItem.Parse).OfType<ProjectItem>()
+                .Where(p => p.Exists || Live(p).Count > 0)
+                .Where(p => !(late && stale.Contains(p.SourceId) && !online.Contains(p.SourceId))).ToList();
+            Refreshing = reply.Bool("refreshing") == true;
             Changed?.Invoke();
+            // 电脑端后台问到新的了就换上：过 3 秒再读一次（最多连着读 15 次，问不到就等平时的定时刷新）
+            if (Refreshing && refreshTries < 15)
+            {
+                refreshTries++;
+                await Task.Delay(3000);
+                if (current == seq) Load();
+            }
+            else { refreshTries = 0; Refreshing = false; }
         }
         catch { Loaded = true; Changed?.Invoke(); }
     }

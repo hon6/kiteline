@@ -241,6 +241,7 @@ public sealed class FilterChip : Tap
             Ui.Text(count.ToString(), 12, FontWeight.SemiBold, selected ? "White" : "Text2").Digits().Opacity(selected ? 0.8 : 1));
         Child = row;
         if (selected) Keys("Accent", "Accent"); else Keys("Fill06", "Fill10");
+        if (selected) Classes.Add(HScrollAssist.SelectedClass);   // 这一排把它滚到正中间
         Opacity = count == 0 && !selected ? 0.45 : 1;
     }
 }
@@ -257,7 +258,7 @@ public static class ScopeBar
             var id = option.Id;
             chips.Add(new ScopeChip(option.Title, option.Count, null, selection == id, () => select(selection == id ? "" : id)));
         }
-        return new FilterBar(chips);
+        return new FilterBar(chips, "scope:" + symbol);
     }
 }
 
@@ -274,6 +275,7 @@ public sealed class ScopeChip : Tap
             symbol is null ? null : Ui.Sym(symbol, 11, color),
             Ui.Text(title, 12, FontWeight.SemiBold, color),
             count is int n ? Ui.Text(n.ToString(), 12, FontWeight.SemiBold, selected ? "Accent" : "Text2").Digits().Opacity(selected ? 0.75 : 1) : null);
+        if (selected) Classes.Add(HScrollAssist.SelectedClass);   // 这一排把它滚到正中间
         if (selected) { Keys("AccentFill14", "AccentFill20"); BorderThickness = new Thickness(1); this.Res(BorderBrushProperty, "AccentEdge32"); }
         else Keys("Fill06", "Fill10");
     }
@@ -285,21 +287,32 @@ public sealed class FilterBar : ScrollViewer
     // 继承的控件要指明用 ScrollViewer 的模板，不然套不上、只是裁掉放不下的部分，根本划不动
     protected override Type StyleKeyOverride => typeof(ScrollViewer);
 
-    public FilterBar(IEnumerable<Control> chips)
+    /// key：同一排重建时接着上次的位置、选中项变了才滚到正中间（见 HScrollAssist）
+    public FilterBar(IEnumerable<Control> chips, string? key = null)
     {
         HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Hidden;
         VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled;
         Content = Ui.Stack(Orientation.Horizontal, 6, Align.Center, chips).Pad(0, 1);
-        // 放不下时用普通鼠标的上下滚轮也能横着滚（滚动条藏着，大多数鼠标没有横向滚轮）；先截住，免得被外层列表吃掉
-        AddHandler(PointerWheelChangedEvent, (_, e) =>
-        {
-            var room = Extent.Width - Viewport.Width;
-            if (room <= 0 || e.Delta.X != 0 || e.Delta.Y == 0) return;
-            Offset = new Avalonia.Vector(Math.Clamp(Offset.X - e.Delta.Y * 40, 0, room), 0);
-            e.Handled = true;
-        }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
+        WheelScroll(this, key);
     }
 
+    /// 放不下时用普通鼠标的上下滚轮也能横着滚（滚动条藏着，大多数鼠标没有横向滚轮）；先截住，免得被外层列表吃掉。
+    /// 滚到头了就不截，交给外层列表。所有横着滚的一排（按钮条、标签栏、路径）都套这个（11-30 反馈：鼠标没法横着滚）
+    public static T WheelScroll<T>(T scroll, string? key = null) where T : ScrollViewer
+    {
+        // 箭头、悬停滚动条、按住拖动、选中项居中（11-30）
+        HScrollAssist.Attach(scroll, key);
+        scroll.AddHandler(PointerWheelChangedEvent, (_, e) =>
+        {
+            var room = scroll.Extent.Width - scroll.Viewport.Width;
+            if (room <= 0 || e.Delta.X != 0 || e.Delta.Y == 0) return;
+            var x = Math.Clamp(scroll.Offset.X - e.Delta.Y * 40, 0, room);
+            if (Math.Abs(x - scroll.Offset.X) < 0.1) return;
+            scroll.Offset = new Avalonia.Vector(x, scroll.Offset.Y);
+            e.Handled = true;
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
+        return scroll;
+    }
 }
 
 /// 读取失败：图标 + 原因 + 「重试」

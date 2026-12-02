@@ -90,7 +90,8 @@ public sealed class Api
         Host = host;
         client = Make(TimeSpan.FromSeconds(12));
         media = Make(TimeSpan.FromSeconds(45));
-        action = Make(TimeSpan.FromSeconds(40));
+        // 70 秒：电脑那头遇到后台通道没回音，会拿同一个编号问到有结果（最多约 50 秒）再核对对话记录，比这个短就会在中途报错（12-02）
+        action = Make(TimeSpan.FromSeconds(70));
         stream = Make(Timeout.InfiniteTimeSpan);
     }
 

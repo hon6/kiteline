@@ -75,7 +75,7 @@ public static class Translator
 
     /// 逐字显示的那条（ChatStore.live）：id 永远是 live、内容一直在长，不参与翻译（同 iOS Translator.skips）。
     /// 以前按 id 记下的译文会套到之后每一次逐字显示上，开着自动翻译时对话页总先冒出同一句旧译文、一两秒后才消失（11-24 截图）
-    public static bool Skips(string id) => id == "live";
+    public static bool Skips(string id) => id == "live" || id.StartsWith("live~", StringComparison.Ordinal);
 
     public static State? StateOf(string id) => Skips(id) ? null : states.GetValueOrDefault(id);
     /// 气泡里该显示的：翻好且没切回原文时是译文，否则 null

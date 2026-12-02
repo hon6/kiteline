@@ -19,6 +19,13 @@ struct SourceControlPanel: KLView {
     @State private var ask: CodeAsk?
     @State private var nameAsk: NameAsk?
     @FocusState private var editing: Bool
+    @Environment(\.codeSearch) private var codeSearch
+
+    /// 统一搜索栏按文件路径筛改动
+    private func hit(_ change: RepoChange) -> Bool {
+        guard let q = codeSearch?.trimmingCharacters(in: .whitespaces), !q.isEmpty else { return true }
+        return change.path.localizedCaseInsensitiveContains(q)
+    }
 
     var klBody: some View {
         Group {
@@ -63,7 +70,7 @@ struct SourceControlPanel: KLView {
             }
             if !o.conflicts.isEmpty {
                 Section {
-                    ForEach(o.conflicts) { change in
+                    ForEach(o.conflicts.filter(hit)) { change in
                         ChangeRow(change: change, mode: "unstaged", store: store, openDiff: openDiff, openFile: openFile, ask: $ask)
                     }
                 } header: {
@@ -72,7 +79,7 @@ struct SourceControlPanel: KLView {
             }
             if !o.staged.isEmpty {
                 Section {
-                    ForEach(o.staged) { change in
+                    ForEach(o.staged.filter(hit)) { change in
                         ChangeRow(change: change, mode: "staged", store: store, openDiff: openDiff, openFile: openFile, ask: $ask)
                     }
                 } header: {
@@ -88,7 +95,7 @@ struct SourceControlPanel: KLView {
                 if o.changes.isEmpty && o.staged.isEmpty && o.conflicts.isEmpty {
                     Text("工作区干净，无未提交的更改").font(.ui(.footnote)).foregroundStyle(.secondary)
                 }
-                ForEach(o.changes) { change in
+                ForEach(o.changes.filter(hit)) { change in
                     ChangeRow(change: change, mode: change.status == "?" ? "untracked" : "unstaged", store: store, openDiff: openDiff, openFile: openFile, ask: $ask)
                 }
                 if o.untrackedCount > o.untracked.count {

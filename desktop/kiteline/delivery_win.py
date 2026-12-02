@@ -260,6 +260,10 @@ def _tap_named(key):
         _tap(VK_TAB, shift=True)
     elif key == "ctrl+w":   # 关闭会话：VS Code 的「关闭编辑器」（只由 delivery.close 按，手机按不到）
         _tap(0x57, ctrl=True)
+    elif key == "paste":    # 插件动作单：往网页面板（VS Code 的 Kimi）里粘贴，VS Code 的粘贴命令进不去
+        _tap(0x56, ctrl=True)
+    elif key == "mod+enter":
+        _tap(VK_RETURN, ctrl=True)
     else:
         _tap(KEY_VK[key])
 
@@ -723,7 +727,7 @@ def run_ui(actions, plugin_step):
                             return delivery.ui_problem(actions, str(exc), filled)
                         filled = True
                         time.sleep(0.2)
-                    elif kind == "key" and (action.get("name") or "").lower() in KEY_VK:
+                    elif kind == "key" and (action.get("name") or "").lower() in set(KEY_VK) | {"paste", "mod+enter"}:
                         if hwnd and user32.GetForegroundWindow() != hwnd:
                             return delivery.ui_problem(actions, "%s 已不在前台，为避免误输入到其他应用而停止" % shown, filled)
                         _tap_named(action["name"].lower())

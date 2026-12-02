@@ -872,22 +872,26 @@ class Peers:
                 headers[name.title().replace("Etag", "ETag")] = reply_headers[name]
         return Response(status, headers, data)
 
-    def deliver(self, path, record, body):
-        """本机发起的投递（会话群、定时任务……）落到对方电脑的会话上：交给那台执行。返回 (ok, submitted, message)"""
+    def deliver(self, path, record, body, full=False):
+        """本机发起的投递（会话群、定时任务……）落到对方电脑的会话上：交给那台执行。返回 (ok, submitted, message)；
+        full 时多回一项对方的整份回执（排队消息要看 gone）"""
         entry = next((s for s in self.app.cfg.sources if s.get("id") == record.source_id), None)
         peer = self.get(entry.get("peerId")) if entry else None
         if not peer or not entry.get("peerSource"):
-            return False, False, "这台电脑已移除"
+            return (False, False, "这台电脑已移除") + (({},) if full else ())
         key = "%s#%s" % (entry["peerSource"], record.snap.get("sessionId"))
         try:
             status, _, raw = self.call(peer, "POST", path, {"key": key}, json.dumps(body, ensure_ascii=False).encode("utf-8"), None, 120)
         except Exception as exc:  # noqa: BLE001
-            return False, False, "连不上电脑「%s」：%s" % (peer.get("name"), describe(exc))
+            return (False, False, "连不上电脑「%s」：%s" % (peer.get("name"), describe(exc))) + (({},) if full else ())
         try:
             reply = json.loads(raw.decode("utf-8"))
         except ValueError:
             reply = {}
-        return bool(reply.get("ok", status == 200)), bool(reply.get("submitted")), reply.get("message") or reply.get("error") or ""
+        if not isinstance(reply, dict):
+            reply = {}
+        result = bool(reply.get("ok", status == 200)), bool(reply.get("submitted")), reply.get("message") or reply.get("error") or ""
+        return result + ((reply,) if full else ())
 
     def note_viewed(self, keys):
         by_peer = {}

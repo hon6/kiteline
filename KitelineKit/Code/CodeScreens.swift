@@ -27,12 +27,24 @@ struct CodeHomeView: KLView {
     @State private var tab = 0
     @State private var repo: RepoStore?
     @State private var explorer: ExplorerStore?
+    /// 改动、历史、分支各自的搜索词（文件的在 explorer.query 里）
+    @State private var queries: [Int: String] = [:]
 
+    // 11-29 反馈：四个页签同一个结构——液态玻璃分段 + 一条固定的搜索栏 + 内容，切页签时顶上不跳
     var klBody: some View {
         VStack(spacing: 0) {
+            #if os(iOS)
+            LiquidSegment(items: [.init(key: 0, title: L("文件")), .init(key: 1, title: L("改动"), count: changeCount),
+                                  .init(key: 2, title: L("历史")), .init(key: 3, title: L("分支"))], selection: $tab, compact: true)
+                .padding(.horizontal, 16).padding(.top, 6)
+            #else
             LookSegmented(selection: $tab, options: [(0, L("文件")), (1, changesLabel), (2, L("历史")), (3, L("分支"))])
                 .padding(.horizontal, 12).padding(.top, 6).padding(.bottom, 4)
+            #endif
+            searchBar
+                .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 4)
             if let repo, let explorer {
+                Group {
                 switch tab {
                 case 0:
                     ExplorerTree(explorer: explorer, activePath: nil, openFile: { open(.codeFile(key: key, path: $0)) },
@@ -46,10 +58,14 @@ struct CodeHomeView: KLView {
                 default:
                     GitBranchesView(store: repo, openCommit: { open(.commit(key: key, hash: $0)) })
                 }
+                }
+                .environment(\.codeSearch, tab == 0 ? explorer.query : (queries[tab] ?? ""))
+                .klScrollContentBackground(.hidden)
             } else {
                 Spacer()
             }
         }
+        .background(Theme.pageBackground)
         .navigationTitle(repo?.overview?.name ?? explorer?.rootName ?? L("代码"))
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -72,6 +88,31 @@ struct CodeHomeView: KLView {
             await repo?.refresh()
         }
         .onAppear { if let repo { Task { await repo.refresh() } } }
+    }
+
+    private var changeCount: Int? {
+        let count = repo?.overview?.changeCount ?? 0
+        return count > 0 ? count : nil
+    }
+
+    private var searchBar: some View {
+        let prompt = [L("按文件名搜索"), L("按文件路径筛选改动"), L("搜索提交信息或提交号"), L("筛选分支和标签")][min(tab, 3)]
+        let text = Binding<String>(get: { tab == 0 ? (explorer?.query ?? "") : (queries[tab] ?? "") },
+                                   set: { value in if tab == 0 { explorer?.query = value } else { queries[tab] = value } })
+        return HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass").font(.ui(.subheadline)).foregroundStyle(.secondary)
+            TextField(prompt, text: text).textFieldStyle(.plain).font(.ui(.subheadline))
+                .autocorrectionDisabled()
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                #endif
+            if !text.wrappedValue.isEmpty {
+                Button { text.wrappedValue = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                    .buttonStyle(.plain).accessibilityLabel("清除")
+            }
+        }
+        .padding(.horizontal, 12).frame(height: 36)
+        .pageGlass(in: Capsule())
     }
 
     private var changesLabel: String {

@@ -14,7 +14,9 @@ struct GitHistoryView: KLView {
     @State private var more = false
     @State private var loading = false
     @State private var error: String?
-    @State private var query = ""
+    @State private var ownQuery = ""
+    @Environment(\.codeSearch) private var codeSearch
+    private var query: String { codeSearch ?? ownQuery }
     @State private var onlyCurrent = false
     @State private var ask: CodeAsk?
     @State private var nameAsk: NameAsk?
@@ -51,17 +53,22 @@ struct GitHistoryView: KLView {
 
     private var toolbar: some View {
         HStack(spacing: 8) {
+            if codeSearch == nil {
             HStack(spacing: 5) {
                 Image(systemName: "magnifyingglass").font(.ui(.caption)).foregroundStyle(.secondary)
-                TextField(L("搜索提交信息或提交号"), text: $query).textFieldStyle(.plain).font(.ui(.subheadline))
+                TextField(L("搜索提交信息或提交号"), text: $ownQuery).textFieldStyle(.plain).font(.ui(.subheadline))
                     .autocorrectionDisabled()
                     #if os(iOS)
                     .textInputAutocapitalization(.never)
                     #endif
-                if !query.isEmpty { Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }.buttonStyle(.plain) }
+                if !ownQuery.isEmpty { Button { ownQuery = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }.buttonStyle(.plain) }
             }
             .padding(.horizontal, 8).padding(.vertical, 6)
             .background(Theme.field, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            } else {
+                Text(onlyCurrent ? L("当前分支的提交") : L("全部分支的提交")).font(.ui(.footnote)).foregroundStyle(.secondary)
+                Spacer()
+            }
             if path == nil {
                 Picker("", selection: $onlyCurrent) {
                     Text("全部分支").tag(false)

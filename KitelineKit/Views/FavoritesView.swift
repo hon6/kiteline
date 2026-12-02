@@ -11,10 +11,21 @@ struct FavoritesView: KLView {
     /// 嵌在 Mac 左边栏的「收藏」页签里（11-20）：列表的第一行是左边栏顶上那几格（跟着一起滚），搜索框排在格子下面一行，
     /// 空着的说明也排在列表里（不盖住那几格）
     var sidebarHeader: AnyView? = nil
+    /// 嵌在 iPhone「待办收藏」页签里（11-29）：标题写那一页的，不写「收藏」
+    var title: String? = nil
     /// 正在改哪一条的文字
     @State private var editing: FavoriteItem?
     /// 刚点开原消息的那一条：选中样子同会话列表（淡主题色底 + 描边），11-21 反馈：选中状态不明显
     @State private var current: String?
+
+    /// iPhone 底部「待办收藏」页签里：每条一块液态玻璃卡片，同项目页（11-29）
+    private var glassy: Bool {
+        #if os(iOS)
+        title != nil
+        #else
+        false
+        #endif
+    }
 
     var klBody: some View {
         let items = filtered
@@ -42,6 +53,7 @@ struct FavoritesView: KLView {
                 KLUnavailableView.search(text: query)
             }
         }
+        .glassListPage(glassy)
         #if os(macOS)
         // 左边栏里不用系统侧栏样式：它把每行的字截成一行（11-21 反馈：收藏里全是省略号，要显示完整内容）
         .modifier(PlainInSidebar(on: sidebarHeader != nil))
@@ -50,7 +62,7 @@ struct FavoritesView: KLView {
         // 别处（手机、电脑）收藏 / 取消了一条，推过来时行平滑挪动
         .animation(.klSnappy, value: model.favorites.items.map(\.id))
         .modifier(FavoritesSearch(query: $query, on: sidebarHeader == nil))
-        .navigationTitle(sidebarHeader == nil ? L("收藏") : "")
+        .navigationTitle(sidebarHeader == nil ? (title ?? L("收藏")) : "")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -69,6 +81,7 @@ struct FavoritesView: KLView {
         ForEach(items) { item in
             FavoriteRow(item: item, edit: model.supportsFavoriteEdit ? { editing = item } : nil) { jump(item) }
                 .listRowBackground(selectedBackground(item.id == current))
+                .modifier(GlassListRow(on: glassy))
                 .contextMenu { menu(item) }
                 .swipeActions(edge: .trailing) {
                     Button(role: .destructive) { model.removeFavorites([item.id]) } label: { Label("取消收藏", systemImage: "star.slash") }
@@ -85,6 +98,9 @@ struct FavoritesView: KLView {
             shape.fill(Theme.claude.opacity(0.14))
                 .overlay(shape.strokeBorder(Theme.claude.opacity(0.32), lineWidth: 1))
                 .padding(.horizontal, sidebarHeader != nil ? 4 : 0)
+        } else {
+            // 没选中给透明：空着时系统补默认的白色行底，玻璃卡片两边各露出一条淡淡的底色（11-29 截图）
+            Color.clear
         }
     }
 

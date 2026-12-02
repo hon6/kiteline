@@ -43,14 +43,15 @@ LOCAL_SOURCES = ("cli", "local", "tui")
 RUN_MODULE = re.compile(r"""run_module\(\s*['"]hermes_cli\.main['"][^)]*\)""")
 # 不是交互会话的子命令（网关、ACP、仪表盘这些）；0.23 的 CLI 会自己起一个「--profile default gateway run」子进程
 NOT_CHAT = ("gateway", "acp", "dashboard", "setup", "doctor", "update", "cron", "kanban", "desktop", "mcp", "web")
-READ_ONLY = (("Windows 上从手机操作 Hermes 还没实测，暂未开放，只能查看；请在电脑上回复和确认", "Controlling Hermes on Windows from your phone isn't tested yet, so it isn't available and this session is view-only. Reply and confirm on your computer.")
+READ_ONLY = (("连不上这个 Hermes 会话所在的终端窗口，只能查看", "Couldn't reach the terminal window this Hermes session runs in, so it's view-only.")
              if os.name == "nt" else
              ("Hermes 不在 tmux 中运行，只能查看；在 tmux 中启动 hermes，或在 Kiteline 新建任务时选择 Hermes（由 Kiteline 在后台运行）后即可从手机回复和确认",
               "Hermes isn't running in tmux, so this session is view-only. Start hermes in tmux, or choose Hermes when creating a task in Kiteline (it runs in the background), to reply and confirm from your phone."))
 # 确认框里的选项：方向键往下几格再回车
-OPTIONS = ({"key": "deny", "label": "拒绝", "labelEn": "Deny", "style": "destructive"},
-           {"key": "once", "label": "允许", "labelEn": "Allow", "style": "primary"},
-           {"key": "session", "label": "允许，且本会话不再询问", "labelEn": "Allow for this session", "style": "normal"})
+# 按钮的键名只用电脑端老版本也放行的几个（enter / esc / 1~4 / shift+tab）：Mac 3.49.63、电脑端 1.0.66 及以前，手机点的键不在这张表里会被直接拦下（12-01 查出），插件里再换成自己的说法：4 = 拒绝、1 = 允许、2 = 本会话不再询问
+OPTIONS = ({"key": "4", "label": "拒绝", "labelEn": "Deny", "style": "destructive"},
+           {"key": "1", "label": "允许", "labelEn": "Allow", "style": "primary"},
+           {"key": "2", "label": "允许，且本会话不再询问", "labelEn": "Allow for this session", "style": "normal"})
 APPROVAL_DOWNS = {"once": 0, "1": 0, "session": 1, "2": 1, "deny": 3, "4": 3}
 USAGE_KEEP_MS = 92 * 86400000
 # 自检：hermes 进程在跑、却持续这么久认不出它的会话 → 多半是 Hermes 改了格式，经中台的出错弹窗提示用户报告（每个版本只提示一次）
@@ -70,7 +71,7 @@ def create(kl):
     # 终端：中台的通用终端层（tmux、Windows 控制台同一套，HOST_CAPS term.any）；老中台没有时只认 tmux
     _term_pane = getattr(kl, "term_pane", None) or kl.find_tmux_pane
     # Windows 控制台上的回复、确认、中断：在 Win11 真机实测过才开放（11-05：没测过的不放出来）
-    WINDOWS_TESTED = False
+    WINDOWS_TESTED = True   # 12-01 Win11 控制台实测：发消息、允许、拒绝、多问、中断、忙时排队、关闭都通过
 
     def term_pane(pid):
         pane = _term_pane(pid)
@@ -237,6 +238,8 @@ def create(kl):
     _cmds = {}    # pid → 命令行（自检时从里面找安装目录、读 Hermes 的版本）
 
     def process_cwd(pid):
+        if hasattr(kl, "process_cwd"):   # 中台的跨平台版（HOST_CAPS proc.cwd，Windows 读 PEB；12-01 Win11 实测之前 Windows 上一直拿不到）
+            return kl.process_cwd(pid)
         try:
             return os.readlink("/proc/%d/cwd" % pid)
         except OSError:
@@ -262,6 +265,14 @@ def create(kl):
         script = next((a for a in argv[:3] if re.split(r"[\\/]", a.strip('"'))[-1].lower()
                        in ("hermes", "hermes-agent", "hermes.exe", "hermes-agent.exe")), None)
         return argv[argv.index(script) + 1:] if script else None
+
+    def launcher_rank(pid, cwd, command):
+        """同一条命令的几层进程里谁是真正干活的：外层启动器的工作目录是临时目录、程序在 venv 的 Scripts 下（12-01 Win11 实测），排后面"""
+        temp = os.path.normcase(os.path.abspath(os.environ.get("TEMP") or os.environ.get("TMP") or "\\nonexistent"))
+        in_temp = bool(cwd) and os.path.normcase(os.path.abspath(cwd)).startswith(temp)
+        exe = command.strip().split('"')[1] if command.strip().startswith('"') else (command.split() or [""])[0]
+        in_scripts = os.path.basename(os.path.dirname(exe)).lower() == "scripts"
+        return (not in_temp, not in_scripts, pid)
 
     def hermes_processes():
         """交互的 hermes 进程（Python 跑的 …/bin/hermes；网关、ACP、仪表盘不算）→ 工作目录"""
@@ -294,6 +305,18 @@ def create(kl):
                 _cwds[pid] = process_cwd(pid)
             procs[pid] = _cwds[pid]
             _cmds[pid] = parts[1]
+        if os.name == "nt":
+            # Windows 的 venv 启动器（venv\Scripts\python.exe）会再起一个真正的 python，两个进程命令行里都有 hermes_cli.main（12-01 Win11 实测）：
+            # 同样参数、同一秒起来的只留里层那个，外层的工作目录是临时目录，留着会被当成认不出会话的 hermes、触发自检提示
+            starts = {p["pid"]: int(p.get("start") or 0) for p in kl.process_list()} if hasattr(kl, "process_list") else {}
+            best = {}
+            for pid in procs:
+                key = (" ".join(chat_args(_cmds[pid]) or []), starts.get(pid))
+                rank = launcher_rank(pid, procs[pid], _cmds[pid])
+                if key not in best or rank > best[key][0]:
+                    best[key] = (rank, pid)
+            keep = {pid for _, pid in best.values()}
+            procs = {pid: cwd for pid, cwd in procs.items() if pid in keep}
         for pid in list(_cwds):
             if pid not in procs:
                 _cwds.pop(pid, None)
@@ -513,7 +536,8 @@ def create(kl):
                     pending_tool, pending_id = "AskUserQuestion", open_call.get("toolId") if open_call else None
                     activity, reason, waiting = "waiting", "等待回答提问", "等待你回答"
                     questions = ((open_call or {}).get("input") or {}).get("questions") or [{}]
-                    self.questions[sid] = [o.get("label") for o in questions[0].get("options") or []]
+                    # 一次最多 5 题（clarify_batch）：每题的题目和选项都记下，回答时逐题选
+                    self.questions[sid] = [(q.get("question"), [o.get("label") for o in q.get("options") or []]) for q in questions]
                 elif state == "busy":
                     activity, reason = "busy", "正在工作"
                 else:
@@ -616,19 +640,28 @@ def create(kl):
             pid, pane = self._pane(sid)
             if pane_state(pane) != "question":
                 raise RuntimeError("这个 Hermes 会话现在没有待回答的提问")
-            labels = self.questions.get(sid) or []
-            picked = kl._answer_for(answers, None, 0)
-            choice = next((p for p in picked if p in labels), None)
-            if choice is not None:
-                kl.tmux_send(pid, "", ["down"] * labels.index(choice) + ["enter"], False)
-                return "已回答"
-            custom = next((p for p in picked if p), None)
-            if not custom:
-                raise RuntimeError("没有选择答案")
-            # 最后一项「Other」自己填：选中后输入文字再回车
-            kl.tmux_send(pid, "", ["down"] * len(labels) + ["enter"], False)
-            time.sleep(0.4)
-            kl.tmux_send(pid, custom, [], True)
+            questions = self.questions.get(sid) or [(None, [])]
+            # 先把每题的答案都对好，缺了就不动（别答了一半停在中间）
+            plan = []
+            for index, (question, labels) in enumerate(questions):
+                picked = kl._answer_for(answers, question, index)
+                choice = next((p for p in picked if p in labels), None)
+                custom = None if choice is not None else next((p for p in picked if p), None)
+                if choice is None and not custom:
+                    raise RuntimeError("没有选择答案" if len(questions) == 1 else "第 %d 个问题还没有选择答案" % (index + 1))
+                plan.append((labels, choice, custom))
+            # 一题一题来：方向键选、回车锁定（Hermes 自动跳到下一题）；最后一项「Other」自己填：选中后输入文字再回车
+            for index, (labels, choice, custom) in enumerate(plan):
+                if index:
+                    time.sleep(0.8)
+                    if pane_state(pane) != "question":
+                        break
+                if choice is not None:
+                    kl.tmux_send(pid, "", ["down"] * labels.index(choice) + ["enter"], False)
+                else:
+                    kl.tmux_send(pid, "", ["down"] * len(labels) + ["enter"], False)
+                    time.sleep(0.4)
+                    kl.tmux_send(pid, custom, [], True)
             return "已回答"
 
         def close(self, sid):

@@ -33,7 +33,7 @@ TAIL_BYTES = 256 * 1024
 # 终端界面忙的时候底下有「(… · esc to cancel)」；中断（Esc）不写进对话记录，只能看界面
 BUSY_MARKS = ("esc to cancel", "esc 取消", "Esc 取消")
 # 只读时手机输入框里的说明和英文版（1.0.1 起；Kiteline 3.49.1 / 电脑端 1.0.8 以前的客户端不认这两个字段，照旧显示「仅可查看」）
-READ_ONLY = (("Windows 上没有 tmux，Qwen Code 的会话只能查看", "Windows has no tmux, so Qwen Code sessions are view-only.")
+READ_ONLY = (("连不上这个 Qwen Code 会话所在的终端窗口，只能查看", "Couldn't reach the terminal window this Qwen Code session runs in, so it's view-only.")
              if os.name == "nt" else
              ("Qwen Code 不在 tmux 中运行，只能查看；在 tmux 中启动 Qwen Code，或在 Kiteline 新建任务时选择 Qwen Code（由 Kiteline 在后台运行）后即可从手机回复和确认",
               "Qwen Code isn't running in tmux, so this session is view-only. Start Qwen Code in tmux, or choose Qwen Code when creating a task in Kiteline (it runs in the background), to reply and confirm from your phone."))
@@ -57,12 +57,23 @@ def create(kl):
         check = getattr(kl, "pid_alive_since", None)
         return check(pid, since) if check else kl.pid_alive(pid)
 
+    # Windows 控制台上的回复、确认、中断：在 Win11 真机实测过才开放（11-05：没测过的不放出来）
+    WINDOWS_TESTED = True   # 12-01 Win11 实测：查看、发消息、允许、中断、关闭都通过
+
     def term_pane(pid):
-        """能操作的终端：tmux 窗格，或 Kiteline 自己的后台伪终端（hosted:…，中台 term_pane，2.37 起）；
-        Windows 控制台没实测，不算。老中台没有 term_pane 就只认 tmux"""
+        """能操作的终端：tmux 窗格、Kiteline 自己的后台伪终端（hosted:…，中台 term_pane，2.37 起），实测过以后还有 Windows 控制台。
+        老中台没有 term_pane 就只认 tmux"""
         finder = getattr(kl, "term_pane", None) or kl.find_tmux_pane
         pane = finder(pid)
-        return None if not pane or str(pane).startswith("console:") else pane
+        return None if not pane or (str(pane).startswith("console:") and not WINDOWS_TESTED) else pane
+
+    def clear_input(pid):
+        """清空输入框（Ctrl+U）：走中台的通用终端层（tmux、后台伪终端、Windows 控制台都认 C-u；tmux_send 在 Windows 控制台不认组合键）"""
+        pane = term_pane(pid)
+        if pane and hasattr(kl, "term_keys"):
+            kl.term_keys(pane, "C-u")
+        elif pane:
+            kl.tmux_send(pid, "", ["C-u"], False)
 
     def screen_busy(pane):
         """界面现在忙不忙（底下有「esc to cancel」）；看不了返回 None"""
@@ -304,7 +315,13 @@ def create(kl):
 
         def key(self, sid, key):
             # Qwen 的确认菜单：1 允许一次、Esc 拒绝；没有待确认时 Esc 中断这一轮
-            kl.tmux_send(self._pid(sid), "", [key], False)
+            pid = self._pid(sid)
+            interrupt = key in ("esc", "escape") and sid not in self.waiting
+            kl.tmux_send(pid, "", [key], False)
+            if interrupt:
+                # 0.29 起 Esc 中断后会把被中断的那句放回输入框：清掉，不然下一句（或关闭时的 /quit）会接在它后面一起发出去（12-01 Win11 实测）
+                time.sleep(0.6)
+                clear_input(pid)
             return "已选择" if key not in ("esc", "escape") else "已发送 Esc"
 
         def close(self, sid):
@@ -314,6 +331,8 @@ def create(kl):
             if sid in self.waiting:
                 raise RuntimeError("Qwen Code 正在等你确认。终端中的会话需输入 /quit 并按回车才能关闭，此时回车会替你选中确认菜单中的选项，"
                                    "因此会话未关闭。请先在确认卡片中作出选择，再关闭会话")
+            clear_input(pid)   # 输入框里可能有中断后放回的半句，先清掉再输 /quit
+            time.sleep(0.3)
             kl.tmux_send(pid, "/quit", [], True)
             return "已关闭会话"
 

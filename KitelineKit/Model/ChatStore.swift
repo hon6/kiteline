@@ -45,17 +45,25 @@ final class ChatStore: KLObservable {
     @Tracked var quickRepliesShown = false
     /// 目标面板开着（输入框下面的「目标」、目标条、会话菜单都能打开，对话页统一弹）
     @Tracked var goalSheet = false
+    /// iPhone 对话页输入框下面的选项浮层在（竖屏）：目标在浮层里开，不再弹面板
+    @Tracked var chipHostActive = false
     /// 刚在这台设备上调过排队消息（上移 / 下移 / 改 / 删）：电脑的新队列传回来之前按调过的显示，别让列表跳回去
     @Tracked var queueDraft: (items: [QueuedItem], at: Date)?
     /// 排队列表收起了
     @Tracked var queueCollapsed = false
+    /// 电脑说已经不在它队列里的（交给 Claude 了 / 在别处删了，/api/queue 回 gone）：这台设备手里的队列可能还没跟上，
+    /// 先不显示这几条，免得删也删不掉、强插也插不进（12-01）。2 分钟后作废，以电脑传来的为准
+    @Tracked var queueGone: [String: Date] = [:]
     @Tracked private(set) var revision = 0
     /// 正在生成的那一块（电脑推的 live，见 watcher 的 LiveTap）：画在对话最后、一个字一个字长出来。
     /// 对话记录要等一整块说完才写，以前长回复要等很久才一下子出来，终端里却早就逐字出了（11-24）
     @Tracked private(set) var live: ChatItem?
     private var liveN = 0
-    /// 电脑说这一块说完了：记录里那条（几乎同时到）到了再撤，免得中间空一下；3 秒还没到也撤
-    private var liveEnding = false
+    /// 说完了、还在等记录的几块（id = live~块）：Claude Code 攒一批才把记录写下去，11-29 实测比「说完了」晚 8 秒多，
+    /// 以前 3 秒就撤，这句话显示出来又消失、过一会儿才跟着后面的工具一起出来。记录里同样的文字到了再撤，最多留 60 秒
+    @Tracked private(set) var held: [ChatItem] = []
+    /// 记录里已经有了的块：电脑隔一会儿补发的整段别再把它画出来
+    private var doneBlocks: Set<String> = []
 
     /// 输入框上方排队列表的一行：电脑队列里的（能改）或这台设备刚发、还没在队列里出现的
     struct QueueRow: Identifiable, Hashable {
@@ -69,15 +77,20 @@ final class ChatStore: KLObservable {
 
     /// 排队列表：电脑给了队列就按它（加上刚发、还没出现在里面的）；老版本（没有队列）列这台设备记下的排队消息
     func queueRows(_ session: SessionInfo?) -> [QueueRow] {
-        let mine = pending.filter(\.inQueueStrip)
+        let now = Date()
+        let gone = Set(queueGone.filter { now.timeIntervalSince($0.value) < 120 }.keys)
+        let mine = pending.filter { $0.inQueueStrip && !gone.contains($0.qid ?? $0.id) }
+        // 纯图片还在上传时文字是空的，这一行只剩个转圈：写上「[图片]」
+        func label(_ p: PendingSend) -> String { p.text.isEmpty && !p.previews.isEmpty ? L("[图片]") : p.text }
         guard let session, var queue = session.queue else {
-            return mine.map { QueueRow(id: $0.qid ?? $0.id, text: $0.text, editable: false, sending: $0.state == .sending) }
+            return mine.map { QueueRow(id: $0.qid ?? $0.id, text: label($0), editable: false, sending: $0.state == .sending) }
         }
-        if let draft = queueDraft, Date().timeIntervalSince(draft.at) < 4 { queue = draft.items }
+        if let draft = queueDraft, now.timeIntervalSince(draft.at) < 4 { queue = draft.items }
+        queue.removeAll { gone.contains($0.id) }
         let known = Set(queue.map(\.id))
         return queue.map { QueueRow(id: $0.id, text: $0.text, editable: true) }
             + mine.filter { !$0.seen && !known.contains($0.qid ?? "") }
-                .map { QueueRow(id: $0.qid ?? $0.id, text: $0.text, editable: false, sending: $0.state == .sending) }
+                .map { QueueRow(id: $0.qid ?? $0.id, text: label($0), editable: false, sending: $0.state == .sending) }
     }
 
     init(key: String) { self.key = key }
@@ -92,33 +105,43 @@ final class ChatStore: KLObservable {
             if item.t == "event", item.goal != nil { goalNoted = true }
             items[item.id] = item
         }
+        placeQueued(new)
         if !users.isEmpty, !pending.isEmpty { settle(users) }
-        if liveEnding, new.contains(where: { $0.t == "text" || $0.t == "thinking" || $0.t == "tool" }) {
+        if !held.isEmpty { held = LiveHold.settle(held, new) }
+        // 记录先到、clear 还没来（Claude Code 说完最后一块时两者几乎同时）：正在长的那块也撤，不然同一段话出现两遍（11-30）
+        if let current = live, LiveHold.recorded(current, in: new) {
+            if let block = current.detail { doneBlocks.insert(block) }
             live = nil
-            liveEnding = false
         }
         // 发的 /goal：对话里出了「已设定目标」这类提示就算到了（Codex 的目标不当成一句话回显）
         if goalNoted { pending.removeAll { !$0.isFailed && $0.text.hasPrefix("/goal") } }
         revision += 1
     }
 
+    /// Claude 忙时插进来的话（记录里是 queued_command，watcher 标 queued）：时间是你发出的时刻，记录里却写在 Claude 读到它的位置。
+    /// 按时间排会跳到它读到之前做的那些步骤上面（一条命令跑了几分钟，你的话就插回几分钟前）。挪到记录里它前面那一行之后，
+    /// 和 Claude 读到它的先后一致（12-01 反馈：连续发时内容在我发的消息上面一直更新）
+    private func placeQueued(_ new: [ChatItem]) {
+        for item in new where item.t == "user" && item.queued == true && !item.id.hasPrefix("o") {
+            guard let ts = item.ts else { continue }
+            let before = items.values.lazy.filter { !$0.id.hasPrefix("o") && $0.offset < item.offset }.compactMap(\.ts).max()
+            if let before, before > ts { items[item.id]?.ts = before }
+        }
+    }
+
     /// 电脑推来的 live 事件：text 是整段（新的一块、或隔一会儿补一次），append 是接在后面的（n 接不上就等下一次整段）
     func applyLive(_ event: LiveEvent) {
         if event.clear == true {
-            guard let current = live, !liveEnding else { return }
-            liveEnding = true
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(seconds: 3)
-                guard let self, self.liveEnding, self.live?.detail == current.detail else { return }
-                self.live = nil
-                self.liveEnding = false
-            }
+            if let current = live { hold(current) }
             return
         }
-        guard let block = event.id, let kind = event.kind, let n = event.n else { return }
+        guard let block = event.id, let kind = event.kind, let n = event.n, !doneBlocks.contains(block) else { return }
         if let text = event.text {
+            // 换了一块（中间没收到 clear）：上一块也留着等记录
+            if let current = live, current.detail != block { hold(current) }
             // 排在已有内容后面：用电脑上这一块开始的时刻（和记录同一个钟），不早于已有的最后一条
-            let ts = live?.detail == block ? live?.ts : max(event.at ?? 0, (items.values.compactMap(\.ts).max() ?? 0) + 1)
+            let last = (items.values.compactMap(\.ts) + held.compactMap(\.ts)).max() ?? 0
+            let ts = live?.detail == block ? live?.ts : max(event.at ?? 0, last + 1)
             live = ChatItem(t: kind, id: "live", ts: ts, text: text, detail: block)
         } else if let append = event.append, var current = live, current.detail == block, n == liveN + 1 {
             current.text = (current.text ?? "") + append
@@ -127,13 +150,28 @@ final class ChatStore: KLObservable {
             return
         }
         liveN = n
-        liveEnding = false
+    }
+
+    private func hold(_ item: ChatItem) {
+        live = nil
+        guard !(item.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        // 记录里已经有这段了（记录比 clear 先到）：不用再留，留着就是重复的一条、要等 60 秒才消失
+        if LiveHold.recorded(item, in: Array(items.values)) { return }
+        var copy = item
+        copy.id = "live~" + (item.detail ?? "")
+        held.append(copy)
+        let id = copy.id
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(seconds: 60)
+            self?.held.removeAll { $0.id == id }
+        }
     }
 
     func reset() {
         items = [:]
         live = nil
-        liveEnding = false
+        held = []
+        doneBlocks = []
         results = [:]
         hasMore = true
         loaded = false
@@ -143,16 +181,27 @@ final class ChatStore: KLObservable {
     /// 发出去的消息在对话记录里回显了，撤掉本地的「发送中」。
     /// 只认这条发出之后才有的用户消息（电脑和手机的钟可能差一点，放宽两分钟）：以前只比文字，网络不好重连、重新加载历史时，
     /// 早先发过的同样的话（「继续」「好的」）被当成回显，还没送到的这条就被悄悄撤掉、也不再重发（11-20 反馈「消息没了」）
+    /// 一条回显只撤一条（最早发的那条），用过的记下来、再对一遍时不再拿它撤别的。
+    /// 以前一条回显能撤掉所有对得上的：纯图片的文字是空的、只看回显带不带图，第一张图一回显，
+    /// 还在上传、还在排队的别的图片也跟着没了，排队列表上少了一条（12-01 反馈：连发两张图，强插第一张后第二张对不上了）
+    private var echoed: Set<String> = []
+
     private func settle(_ users: [ChatItem]) {
-        pending.removeAll { p in
-            if case .failed = p.state { return false }
-            if p.voice != nil, p.text.isEmpty { return false }   // 语音还没转写完，认不出是哪条
-            let head = String(p.text.prefix(24))
-            return users.contains { u in
-                guard (u.ts ?? .infinity) >= p.at - 120_000 else { return false }
+        var settled: Set<String> = []
+        for u in users.sorted(by: { ($0.ts ?? 0) < ($1.ts ?? 0) }) where !echoed.contains(u.id) {
+            let match = pending.filter { p in
+                if case .failed = p.state { return false }
+                if p.voice != nil, p.text.isEmpty { return false }   // 语音还没转写完，认不出是哪条
+                guard !settled.contains(p.id), (u.ts ?? .infinity) >= p.at - 120_000 else { return false }
+                let head = String(p.text.prefix(24))
                 return head.isEmpty ? !(u.images ?? []).isEmpty : (u.text ?? "").contains(head)
+            }.min { $0.at < $1.at }
+            if let match {
+                settled.insert(match.id)
+                echoed.insert(u.id)
             }
         }
+        if !settled.isEmpty { pending.removeAll { settled.contains($0.id) } }
     }
 
     /// 语音的转写刚回来：回显可能已经先到了，再对一遍
@@ -189,7 +238,37 @@ final class ChatStore: KLObservable {
     func rows(activity: String?) -> [ChatRow] {
         var items = items
         if let live { items[live.id] = live }
+        for item in held { items[item.id] = item }
         return ChatLayout.build(items: items, results: results, pending: pending, activity: activity, expanded: expanded, newSince: newSince)
+    }
+}
+
+/// 说完了、还在等记录的几块什么时候撤（见 ChatStore.held）
+enum LiveHold {
+    /// 这块文字记录里已经有了：同样开头、时间不早于这块开始前两分钟（防止撞上以前说过的同一句话）
+    static func recorded(_ item: ChatItem, in list: [ChatItem]) -> Bool {
+        guard item.t == "text" else { return false }
+        let head = String((item.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(40))
+        guard !head.isEmpty else { return false }
+        let since = (item.ts ?? 0) - 120_000
+        return list.contains { $0.t == "text" && ($0.ts ?? .infinity) >= since
+            && ($0.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(head) }
+    }
+
+    /// 记录里出现同样开头的文字就算到了；记录按顺序写，后面那块到了，它前面留着的（思考等）也一起撤。
+    /// 最前面留着的思考：记录里的思考常常没有文字（对不上），来了思考 / 文字 / 工具就撤
+    static func settle(_ held: [ChatItem], _ new: [ChatItem]) -> [ChatItem] {
+        let texts = new.filter { $0.t == "text" }.map { ($0.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+        var cut = -1
+        for (index, item) in held.enumerated() where item.t == "text" {
+            let head = String((item.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(40))
+            if texts.contains(where: { $0.hasPrefix(head) }) { cut = index }
+        }
+        var rest = Array(held.dropFirst(cut + 1))
+        if new.contains(where: { $0.t == "text" || $0.t == "thinking" || $0.t == "tool" }) {
+            while rest.first?.t == "thinking" { rest.removeFirst() }
+        }
+        return rest
     }
 }
 

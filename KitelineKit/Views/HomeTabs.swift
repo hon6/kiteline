@@ -10,8 +10,10 @@ import UIKit
 //   我：原来的设置（头像、就绪检查、收藏、通知记录、订阅、外观……）
 // iPad、横着的 iPhone、iPhone Duo 是左右分栏，不用 Tab 栏（左栏照旧）。远程配置 homeTabs 关掉时回到一页式首页。
 
+/// 11-29 改版：会话 / 项目 / 中间深色「+」（新建会话，不是页面）/ 待办收藏 / 概览；「我」不再是页签，改成会话页左上角头像拉出的左侧抽屉
+/// （me 还留着：调试遥控、截图版 tab me 打开抽屉）
 enum HomeTab: String, Hashable {
-    case sessions, projects, todos, overview, me
+    case sessions, projects, create, todos, overview, me
 }
 
 extension EnvironmentValues {
@@ -23,6 +25,11 @@ extension EnvironmentValues {
 /// （已在清单里的未完成待办，进页签就看得到，不另挂角标）。「会话」不挂数字（11-13），有事的会话行上有小点
 struct TabBadges: Equatable {
     var todos = 0
+
+    /// 「待办」格的角标：Agent 提醒你做、还没决定加不加的件数
+    @MainActor static func todoBadge(_ model: AppModel) -> Int { model.todos.suggestions.reduce(0) { $0 + $1.asks.count } }
+    /// 「收藏」格的角标：收藏没有要处理的状态，先是 0（以后有了在这里算，页签上自动加进去）
+    @MainActor static func favoriteBadge(_ model: AppModel) -> Int { 0 }
 }
 
 /// 读待办算角标，数变了才写回 MainView（MainView 自己读模型的话，任何数据一变整个主界面都要重算）
@@ -31,7 +38,8 @@ struct TabBadgeProbe: KLView {
     @Binding var badges: TabBadges
 
     var klBody: some View {
-        let now = TabBadges(todos: model.todos.suggestions.reduce(0) { $0 + $1.asks.count })
+        // 「待办收藏」页签上的数 = 待办格 + 收藏格的角标
+        let now = TabBadges(todos: TabBadges.todoBadge(model) + TabBadges.favoriteBadge(model))
         Color.clear.klOnChange(of: now, initial: true) { _, value in
             if badges != value { badges = value }
         }
@@ -43,7 +51,15 @@ final class TabBarScroll: KLObservable {
     let _klRegistrar = KLRegistrar.make()
     /// 收起方式临时是 .never（系统随即把收起的 Tab 栏展开）
     @Tracked var expand = false
+    /// iOS 26 以前自己画的悬浮 Tab 栏（LegacyTabBar）收成了左下角圆钮
+    @Tracked var collapsed = false
     private var pulse = 0
+
+    /// 自己画的 Tab 栏收起 / 展开（只左右收，不回弹不上下抖，同小程序）
+    func setCollapsed(_ value: Bool) {
+        guard collapsed != value else { return }
+        withAnimation(LegacyTabBar.fold) { collapsed = value }
+    }
 
     /// 往回滑了：展开 Tab 栏。只临时换一下收起方式就换回来：一直留着 .never 的话，
     /// 下次往下翻到一半才换回 .onScrollDown，系统接不上、那一下不收起
@@ -196,7 +212,7 @@ struct TabBarScrollWatch: KLViewModifier {
     }
 
     func klBody(content: Content) -> some View {
-        if #available(iOS 26.0, *), let bar {
+        if let bar {
             content
                 .onScrollGeometryChange(for: Spot.self) { geo in
                     let top = -geo.contentInsets.top
@@ -210,7 +226,14 @@ struct TabBarScrollWatch: KLViewModifier {
                     // 换了方向从零算
                     if (delta > 0) != (travel > 0) { travel = 0; fired = false }
                     travel += delta
-                    if travel < -12, !fired { fired = true; bar.expandNow() }
+                    if #available(iOS 26.0, *), !LegacyTabBar.active {
+                        if travel < -12, !fired { fired = true; bar.expandNow() }
+                    } else {
+                        // 自己画的 Tab 栏：往下翻过 24 点收成圆钮（离顶部不到 40 点不收），往回滑 12 点、回到顶部就展开
+                        if to <= new.top + 4 { bar.setCollapsed(false) }
+                        else if travel < -12, !fired { fired = true; bar.setCollapsed(false) }
+                        else if travel > 24, to > new.top + 40, !fired { fired = true; bar.setCollapsed(true) }
+                    }
                 }
         } else {
             content
@@ -231,46 +254,65 @@ struct DashboardView: KLView {
 
     private struct Cover: Identifiable { let id: String }
 
+    /// 今天的动态（同「今日动态」页那份，直接排在这页里，11-29 用户）
+    @State private var digest: DigestPayload?
+
+    // 11-29 反馈：整页液态玻璃（同项目页）；顺序 今日用量 → 全景视图 → 今日战绩 → 今日动态。
+    // 今日动态四个数收成一行，点进去那页的会话动态直接排在下面，样子像朋友圈
     var klBody: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                HomeTiles(entries: false, onTile: false)
-                if let today = model.home.today {
-                    VStack(alignment: .leading, spacing: 8) {
-                        SectionLabel(text: L("今日动态"))
-                        Button { open(.today) } label: {
-                            StatGrid(cards: [
-                                StatCard(value: "\(today.prompts)", label: L("条指令", plural: "%lld 条指令", count: today.prompts), sub: L("%lld 个会话", count: today.sessions)),
-                                StatCard(value: "\(today.replies)", label: L("次回复", plural: "%lld 次回复", count: today.replies), sub: L("输出 %@", "\(Money.compact(Double(today.outputTokens)))")),
-                                StatCard(value: "\(today.files)", label: L("个文件", plural: "%lld 个文件", count: today.files), sub: L("%lld 个项目", count: today.projects)),
-                                StatCard(value: "\(today.testRuns)", label: L("次测试", plural: "测试 %lld 次", count: today.testRuns),
-                                         sub: today.testFailed > 0 ? L("失败 %@ 次", "\(today.testFailed)") : L("全部通过"),
-                                         tone: today.testFailed > 0 ? .bad : .plain),
-                            ], columns: 2)
-                        }
-                        .buttonStyle(PressableStyle())
-                    }
-                }
+            VStack(alignment: .leading, spacing: 20) {
+                HomeTiles(entries: false, onTile: false, glass: true, brag: false)
                 VStack(alignment: .leading, spacing: 8) {
                     SectionLabel(text: L("全景视图"))
-                    HStack(spacing: 12) {
+                    HStack(spacing: 10) {
                         Button { cover = Cover(id: "world") } label: {
-                            SceneCard(title: L("世界"), detail: L("像素园区里看各会话")) { WorldGlobeIcon() }
+                            SceneCard(title: L("世界"), detail: L("像素园区")) { WorldGlobeIcon() }
                         }
                         Button { cover = Cover(id: "flow") } label: {
-                            SceneCard(title: L("数据流"), detail: L("读了什么、改了什么")) {
+                            SceneCard(title: L("数据流"), detail: L("读写全貌")) {
                                 Image(systemName: "point.3.connected.trianglepath.dotted").font(.app(size: 20)).foregroundStyle(.secondary)
+                            }
+                        }
+                        // AR 模式（11-22：手机上也要，也用摄像头）：摄像头画面做背景，会话漂在周围，转动手机环顾
+                        Button { cover = Cover(id: "ar") } label: {
+                            SceneCard(title: L("AR 模式"), detail: L("会话漂在空中")) {
+                                Image(systemName: "cube.transparent").font(.app(size: 20)).foregroundStyle(.secondary)
                             }
                         }
                     }
                     .buttonStyle(PressableStyle())
-                    // AR 模式（11-22：手机上也要，也用摄像头）：摄像头画面做背景，会话漂在周围，转动手机环顾
-                    Button { cover = Cover(id: "ar") } label: {
-                        SceneCard(title: L("AR 模式"), detail: L("用摄像头看周围，会话漂在空中")) {
-                            Image(systemName: "cube.transparent").font(.app(size: 20)).foregroundStyle(.secondary)
+                }
+                if model.hostFeatures.contains("brag") { BragStrip(range: .today, glass: true) }
+                if let today = model.home.today {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            SectionLabel(text: L("今日动态"))
+                            Spacer()
+                            Button { open(.today) } label: {
+                                HStack(spacing: 2) { Text("昨天、近 7 天"); Image(systemName: "chevron.right") }
+                                    .font(.ui(.caption)).foregroundStyle(.secondary)
+                            }
+                        }
+                        Button { open(.today) } label: {
+                            HStack(spacing: 0) {
+                                miniStat("\(today.prompts)", L("指令"))
+                                miniStat("\(today.replies)", L("回复"))
+                                miniStat("\(today.files)", L("文件"))
+                                miniStat("\(today.testRuns)", today.testFailed > 0 ? L("失败 %@ 次", "\(today.testFailed)") : L("测试"), bad: today.testFailed > 0)
+                            }
+                            .padding(.vertical, 12)
+                            .cardGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        }
+                        .buttonStyle(PressableStyle())
+                        if let digest {
+                            if digest.sessions.isEmpty {
+                                PageNote(text: L("此期间暂无 Claude Code 动态。"))
+                            } else {
+                                MomentFeed(sessions: digest.sessions)
+                            }
                         }
                     }
-                    .buttonStyle(PressableStyle())
                 }
             }
             .padding(.horizontal, 16)
@@ -279,20 +321,190 @@ struct DashboardView: KLView {
         }
         .tabBarScrollWatch()
         .background(Theme.pageBackground)
-        .navigationTitle("概览")
-        .navigationBarTitleDisplayMode(.inline)
+        .tabTitleBar(L("概览"))
         // 数据启动时就从手机上的缓存填好了（HomeStats.restore），这里取新的时右上角「更新中」
         .updating(model.home.refreshing)
         .refreshable {
             await model.refresh()
             await model.home.refresh(model.api, force: true)
             await model.home.refreshLimits(model.api, fresh: true)
+            await loadDigest()
         }
         .task(id: model.connected) {
+            // 先显示上次存的今天动态，再静默取新的
+            if digest == nil { digest = model.api.cached(DigestPayload.self, "/api/digest", Self.todayQuery) }
             guard model.connected else { return }
             await model.home.refresh(model.api)
+            await loadDigest()
         }
         .fullScreenCover(item: $cover) { cover in WorldScreen(page: cover.id).environment(\.appModelSlot, model) }
+    }
+    private static var todayQuery: [String: String] { ["since": HomeStats.dayStart(0)] }
+
+    private func loadDigest() async {
+        if let fresh = try? await model.api.getCaching(DigestPayload.self, "/api/digest", Self.todayQuery) { digest = fresh }
+    }
+
+    private func miniStat(_ value: String, _ label: String, bad: Bool = false) -> some View {
+        VStack(spacing: 2) {
+            Text(value).font(.ui(.title3).weight(.bold).monospacedDigit()).lineLimit(1).minimumScaleFactor(0.6)
+                .foregroundStyle(bad ? Theme.removed : .primary)
+            Text(label).font(.ui(.caption)).foregroundStyle(bad ? Theme.removed : .secondary).lineLimit(1).minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+/// 今日动态排成时间轴（11-29 反馈：液态玻璃的时间轴）：左边一条从品牌色渐隐的细线，每个会话一个玻璃小圆点做节点
+/// （进行中绿色呼吸、待确认品牌色、结束灰），上面标时间；右边一张玻璃卡片：标题、状态、结论（长的收起「全文」）、
+/// 截图一排缩略图（点开全屏看，左右滑看上下一张）、几轮 / 文件 / 测试，最下面设备 · 项目和「查看对话」
+struct MomentFeed: KLView {
+    @EnvModel private var model
+    let sessions: [DigestSession]
+    @State private var viewing: ShotViewing?
+
+    struct ShotViewing: Identifiable {
+        let session: DigestSession
+        let index: Int
+        var id: String { session.id + "#\(index)" }
+    }
+
+    var klBody: some View {
+        VStack(spacing: 0) {
+            ForEach(Array(sessions.enumerated()), id: \.element.id) { i, s in
+                TimelineEntry(session: s, first: i == 0, last: i == sessions.count - 1) { index in
+                    viewing = ShotViewing(session: s, index: index)
+                }
+            }
+        }
+        .fullScreenCover(item: $viewing) { v in
+            ImageViewer(key: v.session.id, images: v.session.shots.map { ChatImage(ref: $0.ref) }, index: v.index,
+                        path: "/api/digest/media", params: ["source": v.session.sourceId, "sid": v.session.sessionId])
+                .environment(\.appModelSlot, model)
+        }
+    }
+}
+
+private struct TimelineEntry: KLView {
+    let session: DigestSession
+    let first: Bool
+    let last: Bool
+    let openShot: (Int) -> Void
+    @State private var expanded = false
+
+    private var tone: Color {
+        guard session.live else { return Color.secondary }
+        switch session.activity {
+        case "waiting": return Theme.claude
+        case "busy": return Theme.added
+        default: return Theme.claude.opacity(0.75)
+        }
+    }
+
+    var klBody: some View {
+        let s = session
+        HStack(alignment: .top, spacing: 10) {
+            // 时间轴：时间、玻璃节点、上下两段线（第一条上面不画、最后一条下面不画）
+            VStack(spacing: 0) {
+                Rectangle().fill(first ? Color.clear : Theme.claude.opacity(0.28)).frame(width: 1.5, height: 14)
+                ZStack {
+                    Circle().fill(.clear).frame(width: 22, height: 22).pageGlass(in: Circle())
+                    Circle().fill(tone).frame(width: 8, height: 8)
+                        .shadow(color: tone.opacity(0.6), radius: 4)   // 11-29 反馈：节点别跳（原来进行中的会呼吸，带着位置一起晃）
+                }
+                Text(s.lastAt.map { Format.clock($0) } ?? "")
+                    .font(.app(size: 10.5, weight: .medium).monospacedDigit()).foregroundStyle(.secondary)
+                    .padding(.top, 4)
+                Rectangle()
+                    .fill(LinearGradient(colors: [Theme.claude.opacity(0.28), Theme.claude.opacity(last ? 0 : 0.28)], startPoint: .top, endPoint: .bottom))
+                    .frame(width: 1.5)
+                    .frame(maxHeight: .infinity)
+                    .padding(.top, 4)
+            }
+            .frame(width: 40)
+            card(s).padding(.bottom, last ? 0 : 12)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func card(_ s: DigestSession) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(s.title).font(.ui(.subheadline).weight(.semibold)).lineLimit(1)
+                Spacer(minLength: 4)
+                Text(statusText(s)).font(.ui(.caption2).weight(.semibold)).foregroundStyle(tone)
+                    .padding(.horizontal, 7).padding(.vertical, 2)
+                    .background(tone.opacity(0.12), in: Capsule())
+            }
+            if let raw = s.conclusion, case let note = Self.prose(raw), !note.isEmpty {
+                let plain = (try? AttributedString(markdown: note, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(note)
+                Text(plain).font(.ui(.footnote)).foregroundStyle(.primary.opacity(0.85))
+                    .lineLimit(expanded ? nil : 4)
+                    .fixedSize(horizontal: false, vertical: true)
+                if note.count > 100 {
+                    Button(expanded ? L("收起") : L("全文")) { withAnimation(.klSnappy) { expanded.toggle() } }
+                        .font(.ui(.footnote).weight(.medium)).foregroundStyle(Theme.claude).buttonStyle(.plain)
+                }
+            }
+            if !s.shots.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(Array(s.shots.enumerated()), id: \.element.ref) { i, shot in
+                            Button { openShot(i) } label: {
+                                RemoteImage(path: "/api/digest/media", query: ["source": s.sourceId, "sid": s.sessionId, "ref": shot.ref], variant: .thumb)
+                                    .frame(width: 64, height: 96)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.white.opacity(0.35), lineWidth: 0.5))
+                            }
+                            .buttonStyle(PressableStyle())
+                            .accessibilityLabel(L("截图 %lld", count: i + 1))
+                        }
+                    }
+                }
+                .frame(minWidth: 0, idealWidth: 0, maxWidth: .infinity)
+            }
+            Text(facts(s)).font(.ui(.caption)).foregroundStyle(.secondary).lineLimit(1)
+            HStack(spacing: 6) {
+                Text([Optional(s.sourceName), Optional(s.projectLabel)].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(.ui(.caption)).foregroundStyle(.tertiary).lineLimit(1)
+                Spacer(minLength: 4)
+                NavigationLink(value: Route.chat(s.id)) {
+                    Text(s.live ? "打开对话" : "查看对话").font(.ui(.caption).weight(.medium)).foregroundStyle(Theme.claude)
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .background(Theme.claude.opacity(0.12), in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(12)
+        .cardGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    /// 卡片里只放成段的文字：表格行、代码块、标题符号去掉（原样显示是一堆「|」和「```」）
+    static func prose(_ text: String) -> String {
+        var inCode = false
+        var out: [String] = []
+        for line in text.components(separatedBy: "\n") {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if t.hasPrefix("```") { inCode.toggle(); continue }
+            if inCode || t.hasPrefix("|") { continue }
+            out.append(t.hasPrefix("#") ? String(t.drop { $0 == "#" }).trimmingCharacters(in: .whitespaces) : line)
+        }
+        return out.joined(separator: "\n").replacingOccurrences(of: "\n\n\n", with: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func statusText(_ s: DigestSession) -> String {
+        guard s.live else { return L("已结束") }
+        return ["waiting": L("待确认"), "busy": L("进行中")][s.activity ?? ""] ?? L("空闲")
+    }
+
+    private func facts(_ s: DigestSession) -> String {
+        var out = [L("%lld 轮", count: s.prompts)]
+        if s.fileCount > 0 { out.append(L("%lld 个文件", count: s.fileCount)) }
+        if s.testRuns > 0 { out.append(s.testFailed > 0 ? L("测试 %@ 次 · %@ 失败", "\(s.testRuns)", "\(s.testFailed)") : L("测试 %@ 次通过", "\(s.testRuns)")) }
+        if s.images > 0 { out.append(L("%lld 张截图", count: s.images)) }
+        if s.outputTokens > 0 { out.append(L("%@ token", Money.compact(Double(s.outputTokens)))) }
+        return out.joined(separator: " · ")
     }
 }
 
@@ -377,10 +589,202 @@ private struct SceneCard<Icon: View>: KLView {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(14)
+        .cardGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
+}
+// MARK: - iOS 26 以前的悬浮 Tab 栏
+
+extension EnvironmentValues {
+    /// 底部是自己画的悬浮 Tab 栏（iOS 26 以前）：各页签第一层藏起系统 Tab 栏、底下给悬浮栏留出位置
+    @Entry var legacyTabBar = false
+}
+
+/// iOS 18～25 的系统 Tab 栏是贴底的一整条，和 iOS 26 的悬浮液态玻璃差得远（11-30：低版本效果没变化，至少要和小程序一样）。
+/// 这里照 iOS 26 / 小程序画一条：离屏幕两边 16、底下贴着 Home 横条悬浮的玻璃胶囊，高 60；选中的那格底下一块浅色，
+/// 换页签时流过去略带回弹，图标弹一下；往下翻收成左下角圆钮（只左右收，高度不动），往回滑、回到顶部、点圆钮展开。
+/// 推进去的页面（对话等）不显示，同系统 Tab 栏
+struct LegacyTabBar: KLView {
+    let selected: HomeTab
+    let badge: Int
+    /// 当前页签停在第一层
+    let shown: Bool
+    let scroll: TabBarScroll
+    let pick: (HomeTab) -> Void
+    @Environment(\.colorScheme) private var scheme
+
+    /// 收起 / 展开：同小程序 cubic-bezier(0.32, 0.72, 0, 1) 0.36 秒，不回弹
+    static let fold = Animation.timingCurve(0.32, 0.72, 0, 1, duration: 0.36)
+    static let height: CGFloat = 60
+    /// 页签第一层的列表底下留多少（悬浮栏高出安全区底边的部分 + 一点空隙）
+    static let reserve: CGFloat = 56
+
+    /// iOS 26 起用系统的液态玻璃 Tab 栏；调试版、截图版可以用 KITELINE_LEGACY_TABBAR=1 在新系统上也换成这条（对照用）
+    static let active: Bool = {
+        #if DEBUG || SNAPSHOT
+        if ProcessInfo.processInfo.environment["KITELINE_LEGACY_TABBAR"] == "1" { return true }
+        #endif
+        if #available(iOS 26.0, *) { return false }
+        return true
+    }()
+
+    private struct Item {
+        let tab: HomeTab
+        let title: String
+        let icon: String
+        let on: String
+    }
+
+    private static let items: [Item] = [
+        Item(tab: .sessions, title: "会话", icon: "bubble.left.and.bubble.right", on: "bubble.left.and.bubble.right.fill"),
+        Item(tab: .projects, title: "项目", icon: "folder", on: "folder.fill"),
+        Item(tab: .create, title: "", icon: "plus", on: "plus"),
+        Item(tab: .todos, title: "待办收藏", icon: "checklist", on: "checklist"),
+        Item(tab: .overview, title: "概览", icon: "chart.bar", on: "chart.bar.fill"),
+    ]
+
+    private var dark: Bool { scheme == .dark }
+    private static let ink = Color(red: 0.067, green: 0.067, blue: 0.075)
+
+    var klBody: some View {
+        let index = Self.items.firstIndex { $0.tab == selected } ?? 0
+        let mini = scroll.collapsed
+        GeometryReader { geo in
+            let full = geo.size.width
+            let cell = (full - 8) / CGFloat(Self.items.count)
+            ZStack(alignment: .topLeading) {
+                // 选中的那块浅色底：一块，滑过去（不是每格各自变色）
+                Capsule()
+                    .fill(dark ? Color.white.opacity(0.12) : Color(red: 120 / 255, green: 120 / 255, blue: 128 / 255).opacity(0.14))
+                    .frame(width: cell, height: Self.height - 8)
+                    .offset(x: CGFloat(index) * cell)
+                    .opacity(mini ? 0 : 1)
+                    .animation(Liquid.flow, value: index)
+                HStack(spacing: 0) {
+                    ForEach(Array(Self.items.enumerated()), id: \.offset) { i, item in
+                        cellView(item, on: i == index, mini: mini)
+                            .frame(width: cell, height: Self.height - 8)
+                    }
+                }
+            }
+            // 收起时一排整体平移，让当前那格落在圆钮正中
+            .offset(x: 4 + (mini ? Self.height / 2 - 4 - (CGFloat(index) + 0.5) * cell : 0), y: 4)
+            .frame(width: mini ? Self.height : full, height: Self.height, alignment: .topLeading)
+            .background { glass }
+            .clipShape(Capsule())
+            .overlay {
+                // 收起时整个圆钮点了展开（同 iOS 26）
+                if mini {
+                    Capsule().fill(Color.white.opacity(0.001))
+                        .onTapGesture { Haptics.tap(); scroll.setCollapsed(false) }
+                }
+            }
+            .shadow(color: .black.opacity(dark ? 0.55 : 0.12), radius: 12, y: 6)
+        }
+        .frame(height: Self.height)
+        .padding(.horizontal, 16)
+        // 底下贴着 Home 横条：安全区往下压 14（没有 Home 横条的机型留 8），同小程序
+        .padding(.bottom, max(8, bottomInset - 14))
+        .offset(y: shown ? 0 : Self.height + 40)
+        .opacity(shown ? 1 : 0)
+        .animation(.spring(response: 0.38, dampingFraction: 0.9), value: shown)
+        .allowsHitTesting(shown)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .ignoresSafeArea(.all, edges: .bottom)
+        .ignoresSafeArea(.keyboard)
+    }
+
+    private var bottomInset: CGFloat {
+        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+        return (windows.first(where: \.isKeyWindow) ?? windows.first)?.safeAreaInsets.bottom ?? 0
+    }
+
+    /// 玻璃底：磨砂 + 半透明底色 + 细边 + 顶上一道高光（iOS 26 液态玻璃的边缘）
+    private var glass: some View {
+        ZStack {
+            Capsule().fill(.regularMaterial)
+            Capsule().fill(dark ? Color(red: 30 / 255, green: 30 / 255, blue: 32 / 255).opacity(0.6) : Color(red: 249 / 255, green: 249 / 255, blue: 251 / 255).opacity(0.6))
+        }
+        .overlay(Capsule().strokeBorder(dark ? Color.white.opacity(0.10) : Color.black.opacity(0.08), lineWidth: 0.5))
+        .overlay(
+            Capsule().strokeBorder(
+                LinearGradient(colors: [Color.white.opacity(dark ? 0.18 : 0.7), .clear], startPoint: .top, endPoint: .center),
+                lineWidth: 1)
+        )
+    }
+
+    @ViewBuilder
+    private func cellView(_ item: Item, on: Bool, mini: Bool) -> some View {
+        if item.tab == .create {
+            // 中间深色「+」：新建会话（深色模式反过来：浅色圆、深色加号）
+            Button { pick(.create) } label: {
+                Circle().fill(dark ? Color(white: 0.95) : Self.ink)
+                    .frame(width: 44, height: 44)
+                    .overlay(Image(systemName: "plus").font(.system(size: 19, weight: .semibold)).foregroundStyle(dark ? Self.ink : .white))
+                    .shadow(color: .black.opacity(0.25), radius: 6, y: 4)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(LiquidPressStyle(scale: 0.82))
+            .accessibilityLabel(Text("新建会话"))
+            .opacity(mini ? 0 : 1)
+            .allowsHitTesting(!mini)
+        } else {
+            Button { pick(item.tab) } label: {
+                VStack(spacing: 2) {
+                    Image(systemName: on ? item.on : item.icon)
+                        .font(.system(size: 19, weight: on ? .semibold : .regular))
+                        .frame(height: 24)
+                        .symbolEffect(.bounce, value: on)
+                        .overlay(alignment: .topTrailing) {
+                            if item.tab == .todos, badge > 0 {
+                                Text(badge > 99 ? "99+" : "\(badge)")
+                                    .font(.system(size: 11, weight: .bold)).foregroundStyle(.white)
+                                    .padding(.horizontal, 5).frame(minWidth: 18, minHeight: 18)
+                                    .background(Capsule().fill(Color(red: 1, green: 59 / 255, blue: 48 / 255)))
+                                    .offset(x: 12, y: -4)
+                            }
+                        }
+                        // 收起时字淡出，图标挪到圆钮正中
+                        .offset(y: mini && on ? 7.5 : 0)
+                    Text(LocalizedStringKey(item.title))
+                        .font(.system(size: 10, weight: on ? .semibold : .medium))
+                        .lineLimit(1)
+                        .opacity(mini ? 0 : 1)
+                }
+                .foregroundStyle(on ? Theme.claude : (dark ? Color.white.opacity(0.92) : Color(red: 28 / 255, green: 28 / 255, blue: 30 / 255)))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(LiquidPressStyle(scale: 0.88))
+            .accessibilityLabel(Text(LocalizedStringKey(item.title)))
+            .accessibilityAddTraits(on ? .isSelected : [])
+            .opacity(mini && !on ? 0 : 1)
+            .allowsHitTesting(!mini)
+        }
+    }
+}
+
+/// 页签第一层挂这个：用自己画的 Tab 栏时藏起系统 Tab 栏、底下给悬浮栏留位置（推进去的页面不挂，系统那边本来就藏着）
+struct LegacyTabRoot: ViewModifier {
+    @Environment(\.legacyTabBar) private var on
+
+    func body(content: Content) -> some View {
+        if on {
+            content
+                .toolbar(.hidden, for: .tabBar)
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    Color.clear.frame(height: LegacyTabBar.reserve).allowsHitTesting(false)
+                }
+        } else {
+            content
+        }
+    }
+}
+
+extension View {
+    func legacyTabRoot() -> some View { modifier(LegacyTabRoot()) }
 }
 #else
 import SwiftUI
@@ -388,5 +792,6 @@ import SwiftUI
 // Mac 版也编待办、项目页（共用代码），但没有底部 Tab 栏
 extension View {
     func tabBarScrollWatch() -> some View { self }
+    func legacyTabRoot() -> some View { self }
 }
 #endif

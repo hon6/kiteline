@@ -35,7 +35,7 @@ from urllib.parse import quote
 from urllib.request import pathname2url
 
 TAIL_BYTES = 512 * 1024
-READ_ONLY = (("Windows 上从手机操作 CodeBuddy Code 还没实测，暂未开放，只能查看；请在电脑上回复和确认", "Controlling CodeBuddy Code on Windows from your phone isn't tested yet, so it isn't available and this session is view-only. Reply and confirm on your computer.")
+READ_ONLY = (("连不上这个 CodeBuddy Code 会话所在的终端窗口，只能查看", "Couldn't reach the terminal window this CodeBuddy Code session runs in, so it's view-only.")
              if os.name == "nt" else
              ("不在 tmux 中运行（或在 WorkBuddy 桌面版中），只能查看；在 tmux 中启动 codebuddy，或在 Kiteline 新建任务时选择 CodeBuddy Code（由 Kiteline 在后台运行）后即可从手机回复和确认",
               "Not running in tmux (or running in the WorkBuddy desktop app), so this session is view-only. "
@@ -63,8 +63,8 @@ DESKTOP_BUSY = ("running", "in_progress", "processing", "streaming", "busy", "wo
 def create(kl):
     # 终端：中台的通用终端层（tmux、Windows 控制台同一套，HOST_CAPS term.any）；老中台没有时只认 tmux
     _term_pane = getattr(kl, "term_pane", None) or kl.find_tmux_pane
-    # Windows 控制台上的回复、确认、中断：在 Win11 真机实测过才开放（11-05：没测过的不放出来）
-    WINDOWS_TESTED = False
+    # Windows 控制台上的回复、确认、中断：在 Win11 真机实测过才开放（11-05：没测过的不放出来）；12-01 CodeBuddy Code 2.188.0 实测通过
+    WINDOWS_TESTED = True
 
     def alive_since(pid, since):
         """pid 活着、且不是重启后被别的进程复用的（登记时间 / 登记文件早于进程启动就不算）；旧版中台没有这个能力时退回 pid_alive"""
@@ -527,7 +527,7 @@ def create(kl):
                 raise RuntimeError(DESKTOP_READ_ONLY[0])
             pane = term_pane(pid) if pid else None
             if not pane:
-                raise RuntimeError("这个会话不在 tmux 里运行，只能查看；在 tmux 中启动 codebuddy，或在 Kiteline 新建任务时选择 CodeBuddy Code（由 Kiteline 在后台运行）后，就可以从手机回复和确认")
+                raise RuntimeError(READ_ONLY[0] if os.name == "nt" else "这个会话不在 tmux 里运行，只能查看；在 tmux 中启动 codebuddy，或在 Kiteline 新建任务时选择 CodeBuddy Code（由 Kiteline 在后台运行）后，就可以从手机回复和确认")
             return pid, pane
 
         def send(self, sid, text, images):
@@ -562,7 +562,11 @@ def create(kl):
                 picked = kl._answer_for(answers, item.get("question"), index)
                 choice = next((p for p in picked if p in labels), None)
                 if choice is not None:
-                    kl.tmux_send(pid, "", ["down"] * labels.index(choice) + ["enter"], False)
+                    # 下移和回车分两次发：Windows 控制台里和下移一起到的回车会被它的选择框吞掉（12-01 Win11 实测）
+                    if labels.index(choice):
+                        kl.tmux_send(pid, "", ["down"] * labels.index(choice), False)
+                        time.sleep(0.3)
+                    kl.tmux_send(pid, "", ["enter"], False)
                 else:
                     custom = next((p for p in picked if p), None)
                     if not custom:

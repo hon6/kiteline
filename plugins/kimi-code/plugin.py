@@ -25,6 +25,7 @@ import ssl
 import subprocess
 import time
 import urllib.request
+import uuid
 
 TAIL_BYTES = 512 * 1024
 # Kimi 的工具 → 手机认得的工具（参数名也对上：path → file_path）
@@ -32,11 +33,32 @@ TOOLS = {"Read": "Read", "Write": "Write", "Edit": "Edit", "Bash": "Bash", "Glob
          "TodoList": "TodoWrite", "FetchURL": "WebFetch", "AskUserQuestion": "AskUserQuestion", "ExitPlanMode": "ExitPlanMode",
          "Agent": "Agent"}
 TODO_STATUS = {"pending": "pending", "in_progress": "in_progress", "done": "completed"}
-READ_ONLY = (("Windows 上从手机操作 Kimi Code 还没实测，暂未开放，只能查看；请在电脑上回复和确认", "Controlling Kimi Code on Windows from your phone isn't tested yet, so it isn't available and this session is view-only. Reply and confirm on your computer.")
+READ_ONLY = (("连不上这个 Kimi Code 会话所在的终端窗口，只能查看", "Couldn't reach the terminal window this Kimi Code session runs in, so it's view-only.")
              if os.name == "nt" else
              ("Kimi Code 不在 tmux 中运行（或在桌面版、VS Code 中），只能查看；在 tmux 中启动 kimi，或在 Kiteline 新建任务时选择 Kimi Code（由 Kiteline 在后台运行）后即可从手机回复和确认",
               "Kimi Code isn't running in tmux (or runs in the desktop app or VS Code), so this session is view-only. "
               "Start kimi in tmux, or choose Kimi Code when creating a task in Kiteline (it runs in the background), to reply and confirm from your phone."))
+# 锁文件里的 clientIdentity → 入口形态。VS Code 扩展 0.6 起把 SDK 跑在 VS Code 的扩展进程里（不再起 kimi 进程），
+# 会话一打开就在 locks/sessions 下登记扩展进程的 pid，所以靠锁文件认得出来，只是只能查看
+CLIENT_FORMS = {"kimi_code_cli": "cli", "kimi_code_vscode": "vscode", "kimi_code_desktop": "desktop"}
+READ_ONLY_FORM = {
+    "vscode": ("这个会话在 VS Code 的 Kimi Code 扩展中运行，目前只能查看：Kiteline 已为 VS Code 装好配套扩展，重启 VS Code 后即可从手机发消息"
+               "（确认和中断仍需在电脑上操作）；或在 Kiteline 新建任务时选择 Kimi Code（由 Kiteline 在后台运行）",
+               "This session runs in the Kimi Code extension for VS Code and is view-only for now. Kiteline has installed its companion extension "
+               "for VS Code; restart VS Code to send messages from your phone (confirming and stopping still happen on your computer). "
+               "Or choose Kimi Code when creating a task in Kiteline (it runs in the background)."),
+    "desktop": ("这个会话在 Kimi Code 桌面版中运行，桌面版没有对外的操作接口，只能查看；在 Kiteline 新建任务时选择 Kimi Code（由 Kiteline 在后台运行），即可从手机回复和确认",
+                "This session runs in the Kimi Code desktop app, which offers no external control, so it's view-only. "
+                "Choose Kimi Code when creating a task in Kiteline (it runs in the background) to reply and confirm from your phone."),
+}
+# VS Code 里的 Kimi 面板：经配套扩展 assets/kimi-link（Kiteline for Kimi Code）从手机发消息。确认、中断只有鼠标按钮，做不了
+EXTENSION_ID = "kiteline.kiteline-kimi-link"
+KIMI_EXTENSION = "moonshot-ai.kimi-code"
+HERE = os.path.dirname(os.path.abspath(__file__))
+BEAT_FRESH = 20   # 扩展每 5 秒写一次心跳，20 秒没写就当窗口关了
+VSCODE_LOCAL = ("这个会话在 VS Code 的 Kimi Code 扩展中运行。可以从手机发消息；确认和中断在 Kimi 面板里只有鼠标按钮，请在电脑上操作",
+                "This session runs in the Kimi Code extension for VS Code. You can send messages from your phone; "
+                "confirming and stopping are mouse-only buttons in the Kimi panel, so do them on your computer.")
 # 等审批时的按钮：Kimi 终端界面的审批菜单 1 允许一次 / 2 本会话都允许 / 3 拒绝
 OPTIONS = ({"key": "3", "label": "拒绝", "labelEn": "Deny", "style": "destructive"},
            {"key": "1", "label": "允许", "labelEn": "Allow", "style": "primary"},
@@ -64,7 +86,7 @@ def create(kl):
     # 终端：中台的通用终端层（tmux、Windows 控制台同一套，HOST_CAPS term.any）；老中台没有时只认 tmux
     _term_pane = getattr(kl, "term_pane", None) or kl.find_tmux_pane
     # Windows 控制台上的回复、确认、中断：在 Win11 真机实测过才开放（11-05：没测过的不放出来）
-    WINDOWS_TESTED = False
+    WINDOWS_TESTED = True   # 12-01 Win11 实测：查看、允许、发消息、中断、关闭都通过
 
     def term_pane(pid):
         pane = _term_pane(pid)
@@ -88,6 +110,142 @@ def create(kl):
             term_keys(pane, name)
 
     KIMI_HOME = os.environ.get("KIMI_CODE_HOME") or os.path.join(kl.HOME, ".kimi-code")
+    BOX = os.path.join(kl.DATA_DIR, "kimi-code", "vscode")
+    # 装了 Kimi Code 扩展的 VS Code（正式版、Insiders）：配套扩展装到同一个扩展目录
+    EXT_ROOTS = [os.path.join(kl.HOME, folder, "extensions") for folder in (".vscode", ".vscode-insiders")]
+
+    def write_json(path, data):
+        tmp = path + ".kl%d.tmp" % os.getpid()
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, ensure_ascii=False)
+        os.replace(tmp, path)
+
+    def copy_if_changed(source, target):
+        with open(source, "rb") as handle:
+            data = handle.read()
+        try:
+            with open(target, "rb") as handle:
+                if handle.read() == data:
+                    return False
+        except OSError:
+            pass
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target + ".tmp", "wb") as handle:
+            handle.write(data)
+        os.replace(target + ".tmp", target)
+        return True
+
+    def link_version():
+        try:
+            with open(os.path.join(HERE, "assets", "kimi-link", "package.json"), encoding="utf-8") as handle:
+                return str(json.load(handle).get("version") or "0")
+        except (OSError, ValueError):
+            return "0"
+
+    def install_link(root):
+        """把 Kiteline for Kimi Code 装进这个 VS Code 扩展目录（文件 + extensions.json 登记一条），同 Cursor 插件的做法；重启 VS Code 后生效"""
+        version = link_version()
+        source = os.path.join(HERE, "assets", "kimi-link")
+        # 插件目录正被换成新版本时扩展文件可能读不全：这轮先不装，免得把正在用的扩展当旧版本删掉（同 Cursor 插件，12-01）
+        if version == "0" or not all(os.path.isfile(os.path.join(source, f)) for f in ("package.json", "extension.js")):
+            return
+        name = "%s-%s" % (EXTENSION_ID, version)
+        folder = os.path.join(root, name)
+        changed = False
+        for file in ("package.json", "extension.js"):
+            changed = copy_if_changed(os.path.join(HERE, "assets", "kimi-link", file), os.path.join(folder, file)) or changed
+        if read_json(os.path.join(folder, "kiteline.json")) != {"dir": BOX}:
+            write_json(os.path.join(folder, "kiteline.json"), {"dir": BOX})
+        for old in glob.glob(os.path.join(root, EXTENSION_ID + "-*")):
+            if os.path.basename(old) != name:
+                shutil.rmtree(old, ignore_errors=True)
+        registry = os.path.join(root, "extensions.json")
+        entries = read_json(registry) if os.path.exists(registry) else []
+        if not isinstance(entries, list):
+            return
+        mine = [e for e in entries if isinstance(e, dict) and (e.get("identifier") or {}).get("id") == EXTENSION_ID]
+        if len(mine) == 1 and mine[0].get("version") == version:
+            return
+        posix = folder.replace("\\", "/")
+        uri = "file://" + ("/" + posix if not posix.startswith("/") else posix)
+        entries = [e for e in entries if e not in mine] + [{
+            "identifier": {"id": EXTENSION_ID}, "version": version,
+            "location": {"$mid": 1, "fsPath": folder, "external": uri, "path": posix if posix.startswith("/") else "/" + posix, "scheme": "file"},
+            "relativeLocation": name,
+            "metadata": {"installedTimestamp": int(time.time() * 1000), "source": "vsix", "pinned": True}}]
+        write_json(registry, entries)
+        kl.log("Kimi Code 插件：已在 %s 装 Kiteline for Kimi Code 扩展 %s（重启 VS Code 后生效）" % (root, version))
+
+    def remove_link():
+        for root in EXT_ROOTS:
+            for old in glob.glob(os.path.join(root, EXTENSION_ID + "-*")):
+                shutil.rmtree(old, ignore_errors=True)
+            registry = os.path.join(root, "extensions.json")
+            entries = read_json(registry)
+            if isinstance(entries, list):
+                kept = [e for e in entries if not (isinstance(e, dict) and (e.get("identifier") or {}).get("id") == EXTENSION_ID)]
+                if len(kept) != len(entries):
+                    write_json(registry, kept)
+
+    def same_path(path):
+        """比较目录用：Windows 上 Kimi 记成 c:/Users/…、VS Code 报 c:\\Users\\…，统一斜杠和大小写"""
+        return os.path.normcase(os.path.normpath(path)) if isinstance(path, str) and path else ""
+
+    def beats():
+        """装了配套扩展、开着的 VS Code 窗口（扩展进程号 → 心跳）。扩展进程就是 Kimi 扩展所在的进程（同一个扩展进程）"""
+        out = {}
+        for path in glob.glob(os.path.join(BOX, "win-*.json")):
+            data = read_json(path)
+            if isinstance(data, dict) and time.time() * 1000 - (data.get("ts") or 0) < BEAT_FRESH * 1000:
+                out[int(data.get("pid") or 0)] = data
+        return out
+
+    def box_call(cmd, pids, **extra):
+        """经配套扩展在这些窗口里执行，等回执（6 秒）"""
+        os.makedirs(BOX, exist_ok=True)
+        rid = uuid.uuid4().hex[:12]
+        write_json(os.path.join(BOX, "req-%s.json" % rid), dict(extra, id=rid, cmd=cmd, pids=list(pids), ts=int(time.time() * 1000)))
+        ack, deadline = None, time.time() + 6
+        try:
+            while time.time() < deadline and ack is None:
+                for path in glob.glob(os.path.join(BOX, "ack-%s-*.json" % rid)):
+                    data = read_json(path)
+                    if isinstance(data, dict):
+                        ack = data
+                time.sleep(0.1)
+        finally:
+            for path in glob.glob(os.path.join(BOX, "*-%s*.json" % rid)):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+        if ack is None:
+            raise RuntimeError("VS Code 没有响应：请确认 VS Code 已在安装插件后重启过")
+        if not ack.get("ok"):
+            raise RuntimeError("未能填入 VS Code 的 Kimi 输入框：%s" % (ack.get("error") or "未知原因"))
+
+    def vscode_current(beat, exclude):
+        """这个 VS Code 窗口的 Kimi 面板里当前那个对话：VS Code 建的（state.json 有 custom.vscode_legacy_approval）、
+        在这个窗口打开的项目里、本窗口启动以后更新过的最新一个。VS Code 重启后 Kimi 面板是新的空对话，启动前的对话不算
+        （它们空闲时不持锁，手机上发消息走后台续聊）"""
+        since = int(beat.get("started") or 0)
+        folders = {same_path(f) for f in beat.get("folders") or [] if isinstance(f, str)}
+        try:
+            with open(os.path.join(KIMI_HOME, "session_index.jsonl"), "rb") as handle:
+                rows = [json.loads(raw) for raw in handle if raw.strip()]
+        except (OSError, ValueError):
+            rows = []
+        best = None
+        for row in rows:
+            if not isinstance(row, dict) or same_path(row.get("workDir")) not in folders or row.get("sessionId") in exclude:
+                continue
+            state = read_json(os.path.join(row.get("sessionDir") or "", "state.json")) or {}
+            if state.get("archived") or "vscode_legacy_approval" not in (state.get("custom") or {}):
+                continue
+            stamp = int(state.get("updatedAt") or 0)
+            if stamp >= since and (best is None or stamp > best[0]):
+                best = (stamp, row["sessionId"])
+        return best[1] if best else None
 
     def read_json(path):
         try:
@@ -234,6 +392,11 @@ def create(kl):
             kind = entry.get("type")
             if isinstance(entry.get("time"), (int, float)):
                 note["last"] = int(entry["time"])
+            # 2.8 起不再写 llm.request：真实模型名在每轮结束的 turn.ended.replyModel；还没结束过一轮时先用配置里的模型别名
+            if kind == "turn.ended" and isinstance(entry.get("replyModel"), dict) and entry["replyModel"].get("model"):
+                note["model"] = entry["replyModel"]["model"]
+            elif kind in ("usage.record", "profile.bind") and not note["model"] and (entry.get("model") or entry.get("modelAlias")):
+                note["model"] = entry.get("model") or entry.get("modelAlias")
             if kind == "turn.prompt":
                 parts = entry.get("input") if isinstance(entry.get("input"), list) else []
                 text = " ".join(p.get("text") for p in parts if isinstance(p, dict) and isinstance(p.get("text"), str)).strip()
@@ -304,7 +467,9 @@ def create(kl):
         procs = {}
         for line in out.splitlines():
             parts = line.strip().split(None, 1)
-            if len(parts) == 2 and parts[1].strip() == "kimi-code" and parts[0].isdigit():
+            # Linux / Mac：Node 把进程名设成 kimi-code；Windows 改不了进程名，命令行是 node …\@moonshot-ai\kimi-code\dist\main.mjs（12-01 Win11 实测）
+            command = parts[1].strip().replace("\\", "/").lower() if len(parts) == 2 else ""
+            if len(parts) == 2 and parts[0].isdigit() and (command == "kimi-code" or ("@moonshot-ai/kimi-code/" in command and "main.mjs" in command)):
                 pid = int(parts[0])
                 if pid not in _cwds:
                     _cwds[pid] = process_cwd(pid)
@@ -383,6 +548,34 @@ def create(kl):
             self.pids = {}
             self.pending = {}     # 会话 id → 还没答的确认（interaction.request）
             self.limit_cache = (0, None)
+            self.forms = {}       # 会话 id → cli / vscode / desktop
+            self.pid_sids = {}    # kimi 进程 → 它持过锁的会话（一轮结束放锁后靠它认）
+            self.windows = {}     # 装了配套扩展、开着 Kimi 的 VS Code 窗口：扩展进程号 → 心跳
+            self.cwds = {}
+            self.fills = {}       # 会话 id → 等电脑端把 VS Code 切到前台再填的字
+            self.installed = 0
+
+        def ensure(self):
+            """装了 Kimi Code 扩展的 VS Code 里装配套扩展；每 10 分钟对一遍"""
+            if time.time() - self.installed < 600:
+                return
+            self.installed = time.time()
+            for root in EXT_ROOTS:
+                if glob.glob(os.path.join(root, KIMI_EXTENSION + "-*")):
+                    try:
+                        os.makedirs(BOX, exist_ok=True)
+                        install_link(root)
+                    except OSError as exc:
+                        kl.log("Kimi Code 插件：装 VS Code 配套扩展失败：%s" % exc)
+            for path in glob.glob(os.path.join(BOX, "req-*.json")) + glob.glob(os.path.join(BOX, "ack-*.json")):
+                try:
+                    if os.path.getmtime(path) < time.time() - 60:
+                        os.remove(path)
+                except OSError:
+                    pass
+
+        def disable(self):
+            remove_link()
 
         normalize = staticmethod(kimi_normalize)
 
@@ -416,25 +609,41 @@ def create(kl):
                 except (KeyError, TypeError, ValueError):
                     continue
                 if alive_since(pid, lock):
-                    found[os.path.basename(lock)[:-len(".lock")]] = (pid, record)
+                    sid = os.path.basename(lock)[:-len(".lock")]
+                    found[sid] = (pid, record)
                     taken.add(pid)
-            for pid, cwd in kimi_processes().items():
+                    self.pid_sids[pid] = sid
+            procs = kimi_processes()
+            for pid in [p for p in self.pid_sids if p not in procs and p not in taken]:
+                self.pid_sids.pop(pid, None)
+            for pid, cwd in procs.items():
                 if pid in taken:
                     continue
-                sid = None
+                # 一轮进行中持锁时记下的会话：2.8 新会话的欢迎框里没有会话号（第一句发出后才建），Windows 上又取不到进程的工作目录，
+                # 一轮结束、锁一放就认不回来了（12-01 Win11 实测）
+                sid = self.pid_sids.get(pid)
                 pane = term_pane(pid)
-                if pane:
+                if pane and not sid:
                     hits = SESSION_LINE.findall(term_screen(pane, 5000) or "")
                     sid = hits[-1] if hits else None
                 if not sid and cwd:
                     sid = newest_in(cwd, set(found))
                 if sid and sid not in found:
                     found[sid] = (pid, {})
+            # VS Code 的 Kimi 面板：一轮进行中才持锁，空闲时靠配套扩展的心跳认「面板里当前那个对话」
+            for pid, beat in beats().items():
+                if beat.get("remote") or not beat.get("kimi") or pid in taken:
+                    continue
+                sid = vscode_current(beat, set(found))
+                if sid:
+                    found[sid] = (pid, {"clientIdentity": "kimi_code_vscode", "startedAt": beat.get("started")})
             return found
 
         def sessions(self):
             out = []
             now = int(time.time() * 1000)
+            self.ensure()
+            self.windows = {pid: beat for pid, beat in beats().items() if beat.get("kimi") and not beat.get("remote")}
             for sid, (pid, record) in self.live().items():
                 folder = session_dir(sid)
                 if not folder:
@@ -444,6 +653,7 @@ def create(kl):
                 note = scan(wire) if os.path.isfile(wire) else scan("")
                 updated = int(os.path.getmtime(wire) * 1000) if os.path.isfile(wire) else int(state.get("updatedAt") or now)
                 cwd = state.get("cwd") or ""
+                self.cwds[sid] = cwd
                 tmux = term_pane(pid)
                 self.pids[sid] = pid
                 pending = note["pending"]
@@ -465,22 +675,29 @@ def create(kl):
                 title = state.get("title") if state.get("title") and state.get("titleKind") != "placeholder" else None
                 title = (title or note["first"] or state.get("lastPrompt") or sid[8:16])[:60]
                 client = record.get("clientIdentity") or "kimi_code_cli"
+                form = CLIENT_FORMS.get(client, "cli" if "cli" in client else client)
+                ro_text = READ_ONLY_FORM.get(form, READ_ONLY) if os.name != "nt" else READ_ONLY
+                self.forms[sid] = form
+                # VS Code 里、装了配套扩展的窗口：能从手机发消息（确认、中断只能在电脑上）
+                window = self.windows.get(pid) if form == "vscode" else None
+                sendable = bool(tmux) or bool(window)
                 out.append({
                     "pid": pid, "sessionId": sid, "name": title, "title": title, "cwd": cwd, "cwdShort": kl.display_cwd(cwd),
                     "status": activity, "waitingFor": waiting, "needs": None, "detail": None, "activity": activity, "reason": reason,
                     "activityText": None, "message": note["message"], "messageUuid": note["messageId"], "error": None, "effort": None,
                     "subagents": 0, "pendingTool": pending_tool, "pendingId": pending_id,
                     "startedAt": record.get("startedAt") or state.get("createdAt"), "statusUpdatedAt": None,
-                    "updatedAt": updated, "version": None, "entrypoint": "kimi-" + ("cli" if "cli" in client else client),
+                    "updatedAt": updated, "version": None, "entrypoint": "kimi-" + form,
                     "sessionKind": None, "tmuxPane": tmux, "usage": None, "transcriptPath": wire if os.path.isfile(wire) else None,
                     "transcriptUpdatedAt": updated, "agent": "kimi-code", "model": note["model"],
-                    "readOnly": not tmux, "readOnlyReason": None if tmux else READ_ONLY[0],
-                    "readOnlyReasonEn": None if tmux else READ_ONLY[1],
+                    "readOnly": not sendable, "readOnlyReason": None if tmux else (VSCODE_LOCAL[0] if window else ro_text[0]),
+                    "readOnlyReasonEn": None if tmux else (VSCODE_LOCAL[1] if window else ro_text[1]),
                 })
             return out
 
         def pending_options(self, snap):
-            if snap.get("readOnly") or snap.get("pendingTool") in ("AskUserQuestion", "ExitPlanMode"):
+            if snap.get("readOnly") or snap.get("pendingTool") in ("AskUserQuestion", "ExitPlanMode") \
+                    or self.forms.get(snap.get("sessionId")) == "vscode":
                 return None
             return OPTIONS
 
@@ -493,15 +710,50 @@ def create(kl):
         def send(self, sid, text, images):
             if images:
                 text = (text + "\n" + "\n".join("@" + p for p in images)).strip()
+            pid = self.pids.get(sid)
+            if self.forms.get(sid) == "vscode" and pid and not term_pane(pid):
+                return self.send_vscode(sid, pid, text)
             kl.tmux_send(self._pid(sid), text, [], True)
             return "已发送"
 
+        def send_vscode(self, sid, pid, text):
+            """VS Code 的 Kimi 面板：动作单交给电脑端——把这个 VS Code 窗口切到前台 → 回头请插件填字（配套扩展聚焦 Kimi 输入框、
+            文字放进剪贴板）→ 核对前台后按粘贴键（VS Code 的粘贴命令进不了 Kimi 的网页面板）→ 回车（Kimi 设成 Ctrl+回车发送时按 Ctrl/⌘+回车）。
+            Kimi 忙时发的会进它自己的排队；等确认时不发（回车不会替你确认，但确认卡片要先在电脑上点）"""
+            window = self.windows.get(pid)
+            if not window:
+                raise RuntimeError(READ_ONLY_FORM["vscode"][0])
+            if not text:
+                raise RuntimeError("消息是空的")
+            if self.pending.get(sid):
+                raise RuntimeError("Kimi Code 正在 VS Code 中等你确认，请先在电脑上作出选择")
+            if "keys" not in getattr(self, "host_ui", ()):
+                raise RuntimeError("电脑上的 Kiteline 版本较旧，不能往 VS Code 的 Kimi 面板发消息，请更新 Kiteline")
+            cwd = self.cwds.get(sid) or ""
+            folders = [f for f in window.get("folders") or [] if same_path(f) == same_path(cwd)] or list(window.get("folders") or [cwd])
+            self.fills[sid] = {"text": text, "pid": pid, "ts": time.time()}
+            return {"message": "已发送", "ui": [{"do": "focus", "app": "vscode", "folder": folders[0]},
+                                                {"do": "plugin", "step": "fill"}, {"do": "key", "name": "paste"},
+                                                {"do": "key", "name": "mod+enter" if window.get("ctrlEnter") else "enter"}]}
+
+        def ui_step(self, sid, step):
+            """动作单里的「填字」：电脑端已经把 VS Code 切到前台，配套扩展聚焦 Kimi 输入框、把文字放进剪贴板"""
+            fill = self.fills.pop(sid, None)
+            if step != "fill" or not fill or time.time() - fill["ts"] > 60:
+                raise RuntimeError("要发送的内容已过期，请重新发送")
+            box_call("fill", [fill["pid"]], text=fill["text"])
+            return "已填入"
+
         def key(self, sid, key):
+            if self.forms.get(sid) == "vscode" and not term_pane(self.pids.get(sid) or 0):
+                raise RuntimeError(VSCODE_LOCAL[0])
             # 等审批：1 / 2 / 3；没有待确认时 Esc 中断这一轮
             kl.tmux_send(self._pid(sid), "", [key], False)
             return "已选择" if key not in ("esc", "escape") else "已发送 Esc"
 
         def answer(self, sid, answers):
+            if self.forms.get(sid) == "vscode" and not term_pane(self.pids.get(sid) or 0):
+                raise RuntimeError(VSCODE_LOCAL[0])
             pid = self._pid(sid)
             pending = self.pending.get(sid)
             if not pending or pending.get("kind") != "question":

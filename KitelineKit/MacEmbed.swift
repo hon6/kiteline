@@ -472,6 +472,8 @@ extension KitelineKit {
     /// 新会话草稿标签（「@new:…」，同 VS Code 新开的对话标签）：标签里的界面、建一个草稿的 key、草稿写着开在哪，都由 Mac 主程序给
     public static let draftPrefix = "@new:"
     public static var newSessionDraftView: ((String) -> AnyView)?
+    /// 空白标签（「+」新开的、一分为二出来的）显示什么：新版界面选了项目时是该项目的历史会话 + 新会话输入框（11-29）；nil = 照旧「选择会话」
+    public static var emptyPaneView: (() -> AnyView?)?
     /// 参数：这块标签开「+」之前显示的那个（按它带项目、设备、agent）；回草稿的 key，没法建（一台电脑都没连上）回 nil
     public static var newSessionDraft: ((String?) -> String?)?
     public static var newSessionDraftLabel: ((String) -> String)?

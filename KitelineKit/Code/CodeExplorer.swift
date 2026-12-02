@@ -176,6 +176,7 @@ final class ExplorerStore: KLObservable {
 
 /// 文件树
 struct ExplorerTree: KLView {
+    @Environment(\.codeSearch) private var codeSearch
     @EnvModel private var model
     #if os(macOS)
     /// 在 Mac 新版界面的侧栏里（边距照 SideMetric）
@@ -260,7 +261,7 @@ struct ExplorerTree: KLView {
         .klContentMargins(.top, 0, for: .scrollContent)
         .listSectionSpacing(.compact)
         #endif
-        .panelSearch($explorer.query, prompt: L("按文件名搜索"))
+        .codePanelSearch($explorer.query, prompt: L("按文件名搜索"), external: codeSearch)
         .task(id: explorer.query) {
             try? await Task.sleep(milliseconds: 300)
             guard !Task.isCancelled else { return }

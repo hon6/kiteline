@@ -1,5 +1,29 @@
 # Kiteline for Windows and Linux — Release Notes
 
+## 1.0.66（2026-12-02）
+### New Features
+
+- **Send messages to Kimi Code in VS Code from your phone** (Windows, Linux): with the updated Kimi Code plugin, your phone shows the Kimi Code chat in VS Code, keeps it listed while idle, and lets you reply directly; confirming and stopping still happen on your computer.
+- **Control more agents on Windows from your phone** (Windows): Kimi Code, Grok Build CLI, Qwen Code and trae-agent running in a terminal can now be replied to, confirmed and interrupted from your phone (with the updated plugins).
+
+### Improvements
+
+- **The project list opens faster** (Windows, Linux): after reopening Kiteline, the Projects sidebar shows the previous list right away and updates in the background instead of making you wait. Projects on computers that are still connecting stay visible rather than briefly disappearing, and projects on network drives no longer slow down the whole list.
+
+### Bug Fixes
+
+- **Messages are no longer sent to Claude twice when the connection is unstable or the computer is busy** (Windows, Linux): When the link between your computer and the device running the session was unstable, or that device was under heavy load, a message that had already been delivered could be sent again, and the queue could show the same message twice. Kiteline now waits for a definite delivery result; if none arrives, it first checks whether the message has already entered the conversation or is still queued, does not resend a delivered message, and tells you plainly when delivery cannot be confirmed. Queued messages are no longer mislabelled as "This message did not appear in the conversation", and Resend checks first as well.
+- **The first message of a new task is no longer lost** (Windows, Linux): after a Claude Code update, a notice may appear when it starts. Previously, the first message of a task started in the background could fail to arrive because of it, leaving only later messages in the session. The message is now sent once the notice closes. If the notice stays open longer, the message appears in the queue above the input box, where you can edit, delete or send it right away, and it is sent automatically as soon as the notice closes. Kiteline also checks that the message actually reached the conversation and resends it once if it did not.
+- **Voice messages are no longer sent to Claude repeatedly when the network changes** (Windows, Linux): a voice message resent automatically during a network switch is now recognized as the same recording and is transcribed and sent only once.
+- **Messages sent while Claude is working now appear in the right place** (Windows, Linux): until Claude reads a message you sent while it was busy, the message is marked "Queued — Claude will read this after the current step". Once read, it appears after the steps Claude had already finished instead of above them, with the reply right below it.
+- **The queue no longer loses or keeps stale images when you send several in a row** (Windows, Linux): when Claude is busy and you send several images, the ones still uploading or queued no longer disappear from the queue after the first is delivered. If a message already handed to Claude is still listed, deleting it or sending it now removes the row instead of repeatedly saying "This message has already been sent to Claude". Image-only messages show as "[Image]" while uploading, and pressing Return in an empty input box sends only messages already in the queue, skipping ones still uploading.
+- **Updating plugins on a remote computer no longer occasionally shows a "Plugin error"** (Windows, Linux): plugins synced to a remote computer now have the new version put in place before the old one is removed, so the plugin still running no longer hits half-deleted files.
+- **Confirmation buttons for other agents no longer say "unsupported key" on your phone** (Windows, Linux): buttons such as Allow, Allow for this session and Add to allowlist shown for Hermes, Antigravity, the Cursor CLI and others are now passed straight to the matching plugin.
+- **Scroll button rows with a regular mouse** (Windows, Linux): when a horizontal row—the buttons below the input box, session tabs, file paths—doesn't fit, hover over it and turn the mouse wheel to scroll it sideways. Once the row reaches its end, the wheel scrolls the surrounding list again.
+- **Easier horizontal rows** (Windows, Linux): when a row doesn't fit, the side with more content fades out and shows a gently pulsing arrow you can click to page over. Hover over the row to show its scroll bar and a left-right drag pointer, then drag the content or the scroll bar to browse—dragging never triggers a button by accident. After you pick a device, project or status, the selected item scrolls to the middle of the row.
+- **Replies being written no longer flicker away** (Windows, Linux): when Claude finishes a passage and starts calling tools, the passage stays on screen instead of disappearing and reappearing a few seconds later along with the tool steps.
+- **Queued messages no longer vanish from the list early** (Windows, Linux): when you send several messages while Claude is busy, they are now handed to Claude one at a time after the current turn, each handled on its own. Messages waiting their turn stay in the queue above the input box, where you can still reorder, edit, or delete them. Previously only the first stayed visible when the turn ended and the rest briefly disappeared.
+
 ## 1.0.65（2026-11-28）
 
 ### New Features

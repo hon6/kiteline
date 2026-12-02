@@ -1,0 +1,13 @@
+{
+  "name": "kiteline-kimi-link",
+  "displayName": "Kiteline for Kimi Code",
+  "description": "Lets Kiteline send messages from your phone to the Kimi Code chat in VS Code.",
+  "version": "1.0.1",
+  "publisher": "kiteline",
+  "license": "UNLICENSED",
+  "engines": {"vscode": "^1.80.0"},
+  "extensionKind": ["ui"],
+  "activationEvents": ["onStartupFinished"],
+  "main": "./extension.js",
+  "capabilities": {"untrustedWorkspaces": {"supported": true}}
+}

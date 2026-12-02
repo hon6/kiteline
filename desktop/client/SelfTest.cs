@@ -52,6 +52,8 @@ static class SelfTest
                 // project:<项目名>（项目栏里选中它、分屏切到它那一套）/ project:off / project:file:<相对路径>（在分屏里开成文件标签）、popup:today|usage
                 case "layout": Model.Layout.Set(arg != "classic"); break;
                 case "sidetab": Model.Layout.SideTab = arg; break;
+                // 项目栏的缓存（自测不读偏好）：projectscache:<json 文件，一组项目> 当作上次存的，再读一次
+                case "projectscache": if (J.Parse(File.ReadAllBytes(arg)) is System.Text.Json.Nodes.JsonArray savedProjects) Model.ProjectList.SeedForTest(savedProjects); break;
                 case "project" when arg == "off": Model.Layout.OpenProject = ""; Model.ProjectSpaces.Switch(""); break;
                 case "project" when arg.StartsWith("file:"):
                     if (Model.ProjectList.Get(Model.Layout.OpenProject) is { } fp && Model.ProjectList.CodeKey(fp) is string ck) Model.CodeTabs.Open(ck, "file", arg[5..]);
@@ -162,6 +164,38 @@ static class SelfTest
                 case "todoedit": Views.TodoEditor.Open(Views.TodoEditor.Target.New()); break;
                 // send:<文字>：往选中的会话发一句（同在输入框里回车），测发送状态（排队、未出现、重新发送）
                 case "send": if (main.Selection is string sendKey) model.Send(sendKey, arg, []); break;
+                // pending：打印选中会话里还没回显的消息和状态（测排队、未出现、重新发送）
+                case "pending":
+                    if (main.Selection is string pendKey)
+                        Console.WriteLine("[capture] 未回显的消息：" + string.Join(" | ", model.Chat(pendKey).Pending.Select(p => $"{p.Text}={p.State}{(p.Qid is { } q ? "#" + q : "")}")));
+                    break;
+                // sendimg:<图片路径>：只发一张图（同输入框里只附图回车），测纯图片的排队与回显
+                case "sendimg":
+                    if (main.Selection is string imgKey)
+                    {
+                        var bytes = System.IO.File.ReadAllBytes(arg);
+                        model.Send(imgKey, "", [new ComposeAttachment(Guid.NewGuid().ToString("N"), System.IO.Path.GetFileName(arg), bytes, bytes)]);
+                    }
+                    break;
+                // composerenter：输入框空着时按回车（Composer.Send），测「强插排队的第一条」跳过还在发送中的
+                case "composerenter":
+                {
+                    var composer = window.GetVisualDescendants().OfType<Views.Composer>().FirstOrDefault(c => c.IsEffectivelyVisible);
+                    typeof(Views.Composer).GetMethod("Send", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)?.Invoke(composer, null);
+                    Console.WriteLine(composer is null ? "[capture] 没找到输入框" : "[capture] 空输入框回车");
+                    break;
+                }
+                // queue:<动作>:<第几行，从 0 起>：对排队列表的这一行做 delete / now（同点那一行的按钮，走 AppModel.QueueAction），打印列表
+                case "queue":
+                {
+                    var qa = arg.Split(':');
+                    if (main.Selection is string qKey && model.Chat(qKey).QueueRows(model.Sessions.FirstOrDefault(s => s.Key == qKey)) is { } qrows)
+                    {
+                        Console.WriteLine("[capture] 排队列表：" + string.Join(" | ", qrows.Select(r => $"{r.Id} {r.Text} editable={r.Editable} sending={r.Sending}")));
+                        if (qa.Length > 1 && int.TryParse(qa[1], out var qi) && qi < qrows.Count) _ = model.QueueAction(qKey, qrows[qi].Id, qa[0]);
+                    }
+                    break;
+                }
                 // 对话里的面板：action:files / changes / tests / agents / search / info / mode / model；openfile:<路径>；closedialog
                 case "action":
                     if (Enum.TryParse<SessionAction>(arg, true, out var act) && main.Selection is string current) ChatActions.Perform(current, act);
@@ -327,6 +361,71 @@ static class SelfTest
                     }
                     else Console.Error.WriteLine("[selftest] wheel：没有正在看的终端");
                     break;
+                // 普通鼠标上下滚轮在第几个横向条（放不下、只能横着滚的 ScrollViewer）上滚：hwheel:<第几个>,<格数，负 = 往下>；
+                // 走真的指针滚轮事件，日志写滚动前后的横向位置（11-30 鼠标没法横着滚）
+                // 横向一排的鼠标交互（11-30）：另开 300 宽的小窗放一排设备胶囊（点选后整排重建，同侧栏），依次截图：
+                // 初始（右箭头）、按住拖动后（两边箭头、没触发点击）、点右边一个（滚到正中间）、悬停（滚动条）。hscrollui:<截图目录>
+                case "hscrollui":
+                {
+                    var hsDir = arg.Length > 0 ? arg : Path.GetTempPath();
+                    var hsHost = new Avalonia.Controls.Panel { Width = 260, Margin = new Thickness(20, 16) };
+                    var hsWin = new Window { Width = 300, Height = 74, Content = hsHost };
+                    hsWin.Res(Window.BackgroundProperty, "Sidebar");
+                    var hsOptions = Enumerable.Range(1, 10).Select(i => ($"d{i}", $"设备 {i}", i)).ToList();
+                    void Rebuild(string sel)
+                    {
+                        Console.WriteLine($"[capture] hscrollui 选中变成 「{sel}」");
+                        hsHost.Children.Clear();
+                        hsHost.Children.Add(ScopeBar.Build("desktopcomputer", "全部设备", hsOptions, sel, Rebuild));
+                    }
+                    Rebuild("");
+                    hsWin.Show();
+                    Pump(0.6);
+                    ScrollViewer Strip() => hsWin.GetVisualDescendants().OfType<ScrollViewer>().First();
+                    void State(string tag) => Console.WriteLine($"[capture] hscrollui {tag}：{HScrollAssist.Describe(Strip())}");
+                    Point Mid(double x) => Strip().TranslatePoint(new Point(x, Strip().Bounds.Height / 2), hsWin) ?? default;
+                    State("初始"); Shot(hsWin, Path.Combine(hsDir, "hs-1-initial.png"));
+                    var hsStart = Mid(Strip().Bounds.Width / 2);
+                    hsWin.MouseMove(hsStart);
+                    hsWin.MouseDown(hsStart, Avalonia.Input.MouseButton.Left);
+                    for (var i = 1; i <= 12; i++) { hsWin.MouseMove(new Point(hsStart.X - i * 10, hsStart.Y), Avalonia.Input.RawInputModifiers.LeftMouseButton); Pump(0.016); }
+                    hsWin.MouseUp(new Point(hsStart.X - 120, hsStart.Y), Avalonia.Input.MouseButton.Left);
+                    Pump(0.5);
+                    State("拖动 120 后"); Shot(hsWin, Path.Combine(hsDir, "hs-2-dragged.png"));
+                    // 点右半边一个完整露出来的胶囊（对准它的中心，别点在两个胶囊的空隙里）
+                    var hsChip = Strip().GetVisualDescendants().OfType<ScopeChip>()
+                        .Select(c => (c, x: c.TranslatePoint(new Point(c.Bounds.Width / 2, c.Bounds.Height / 2), Strip())?.X ?? -1))
+                        .Where(t => t.x > Strip().Bounds.Width * 0.6 && t.x < Strip().Bounds.Width - 50).Select(t => t.c).FirstOrDefault();
+                    var hsClick = hsChip?.TranslatePoint(new Point(hsChip.Bounds.Width / 2, hsChip.Bounds.Height / 2), hsWin) ?? Mid(Strip().Bounds.Width - 70);
+                    hsWin.MouseMove(hsClick);
+                    Pump(0.1);
+                    var hsHit = Avalonia.Input.InputExtensions.InputHitTest(hsWin, hsClick) as Visual;
+                    Console.WriteLine($"[capture] hscrollui 点击处：{hsHit?.GetType().Name} / {hsHit?.FindAncestorOfType<Tap>()?.GetType().Name}，按钮悬停 {hsHit?.FindAncestorOfType<Tap>()?.IsPointerOver}");
+                    hsWin.MouseDown(hsClick, Avalonia.Input.MouseButton.Left);
+                    hsWin.MouseUp(hsClick, Avalonia.Input.MouseButton.Left);
+                    Pump(0.8);
+                    State("点右边一个之后"); Shot(hsWin, Path.Combine(hsDir, "hs-3-centered.png"));
+                    hsWin.MouseMove(Mid(Strip().Bounds.Width / 2));
+                    Pump(0.4);
+                    State("悬停"); Shot(hsWin, Path.Combine(hsDir, "hs-4-hover.png"));
+                    hsWin.Close();
+                    break;
+                }
+                case "hwheel":
+                    var hw = arg.Split(',');
+                    var strips = window.GetVisualDescendants().OfType<ScrollViewer>()
+                        .Where(v => v.IsEffectivelyVisible && v.VerticalScrollBarVisibility == Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled && v.Extent.Width > v.Viewport.Width + 1).ToList();
+                    Console.Error.WriteLine($"[selftest] 横向条 {strips.Count} 个：" + string.Join("；", strips.Select(v => $"{v.GetType().Name}({(v.Content as Control)?.GetType().Name}) 宽 {v.Viewport.Width:0}/{v.Extent.Width:0}")));
+                    var hwIndex = int.Parse(hw[0]);
+                    if (hwIndex < strips.Count && strips[hwIndex].TranslatePoint(new Avalonia.Point(strips[hwIndex].Bounds.Width / 2, strips[hwIndex].Bounds.Height / 2), window) is { } hwAt)
+                    {
+                        var before = strips[hwIndex].Offset.X;
+                        window.MouseMove(hwAt);
+                        window.MouseWheel(hwAt, new Avalonia.Vector(0, double.Parse(hw.Length > 1 ? hw[1] : "-1")));
+                        Pump(0.2);
+                        Console.Error.WriteLine($"[selftest] 鼠标滚轮 {(hw.Length > 1 ? hw[1] : "-1")}：{strips[hwIndex].GetType().Name} 横向位置 {before:0} → {strips[hwIndex].Offset.X:0}");
+                    }
+                    break;
                 case "tree": Tree(window, arg); break;
                 case "scrollpos":   // 对话区滚在哪：scrollpos:<标签>
                     foreach (var view in window.GetVisualDescendants().OfType<Views.ChatView>()) Console.Error.WriteLine($"[selftest] 滚动位置 {arg}：{view.SelfTestScroll()}");
@@ -358,7 +457,8 @@ static class SelfTest
                 case "tap":
                     // 点一下写着这段字的按钮（最上面的窗口先找）：tap:打开其他文件夹…
                     var tapped = Windows().Reverse().SelectMany(w => w.GetVisualDescendants().OfType<Tap>())
-                        .FirstOrDefault(t => t.IsEffectivelyVisible && t.GetVisualDescendants().OfType<TextBlock>().Any(b => b.Text == arg));
+                        .FirstOrDefault(t => t.IsEffectivelyVisible && t.GetVisualDescendants().OfType<TextBlock>().Any(b => b.Text == arg
+                            || (arg.StartsWith('~') && arg.Length > 1 && (b.Text ?? "").Contains(arg[1..]))));   // tap:~轻点重新发送 = 字里含这段就算
                     Console.WriteLine(tapped is null ? $"[capture] 没找到按钮「{arg}」" : $"[capture] 点了「{arg}」");
                     tapped?.Click?.Invoke();
                     break;

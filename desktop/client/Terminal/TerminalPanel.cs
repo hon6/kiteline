@@ -96,7 +96,7 @@ public sealed class TerminalPanel : Border
     double listWidth = Prefs.Number("terminalListWidth") ?? DefaultList;
     double? listDragFrom;
     double listDragStart;
-    readonly ScrollViewer tabStrip = new() { HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled };
+    readonly ScrollViewer tabStrip = Kiteline.Views.FilterBar.WheelScroll(new ScrollViewer { HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled });
     readonly TextBlock headerTitle = Ui.Text("", 12, FontWeight.SemiBold);
     bool compact;
     readonly Dictionary<string, TermView> views = new();

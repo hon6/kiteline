@@ -18,12 +18,18 @@ struct TodayView: KLView {
     var klBody: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                #if KITELINE_MAC
                 Picker("范围", selection: $range) {
                     Text("今天").tag("today")
                     Text("昨天").tag("yesterday")
                     Text("近 7 天").tag("week")
                 }
                 .pickerStyle(.segmented)
+                #else
+                // 手机上页签的选中统一用液态玻璃（11-29）
+                LiquidSegment(items: [.init(key: "today", title: L("今天")), .init(key: "yesterday", title: L("昨天")), .init(key: "week", title: L("近 7 天"))],
+                              selection: $range)
+                #endif
                 // 战绩条：跟着上面选的今天 / 昨天 / 近 7 天，数字一眼看到，点了生成分享图（电脑端支持才有）
                 if model.hostFeatures.contains("brag") {
                     BragStrip(range: range == "yesterday" ? .yesterday : range == "week" ? .week : .today)
@@ -254,12 +260,17 @@ struct UsageView: KLView {
                         .padding(14)
                         .background(Theme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                 }
+                #if KITELINE_MAC
                 Picker("范围", selection: $days) {
                     Text("今天").tag(1)
                     Text("7 天").tag(7)
                     Text("30 天").tag(30)
                 }
                 .pickerStyle(.segmented)
+                #else
+                LiquidSegment(items: [.init(key: 1, title: L("今天")), .init(key: 7, title: L("7 天")), .init(key: 30, title: L("30 天"))],
+                              selection: $days)
+                #endif
                 // 分享战绩：把用了多少 token、改了多少行画成图发微信（电脑端支持才有）
                 if model.hostFeatures.contains("brag") {
                     Button { showBrag = true } label: {
@@ -480,7 +491,7 @@ struct HistoryView: KLView {
                 Section {
                     filterRows(base)
                         .listRowBackground(Color.clear)
-                        .listRowInsets(EdgeInsets())
+                        .listRowInsets(EdgeInsets(top: 0, leading: GlassInset.side, bottom: 0, trailing: GlassInset.side))
                 }
             }
             ForEach(sections(shown), id: \.title) { day in
@@ -491,11 +502,21 @@ struct HistoryView: KLView {
                             // 搜到的：打开后跳到命中的那条
                             if !query.isEmpty, let hit = session.hits.first?.id { model.jumpRequests[session.key] = hit }
                             open(.chat(session.key))
-                        } label: { PastRow(session: session, searching: !query.isEmpty, query: query) }
-                        .buttonStyle(RowButtonStyle())
+                        } label: {
+                            // 11-29 反馈：和项目页一样的液态玻璃卡片（无头像）
+                            PastRow(session: session, searching: !query.isEmpty, query: query, card: true)
+                                .padding(.horizontal, 14).padding(.vertical, 10)
+                                .contentShape(Rectangle())
+                                .cardGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        }
+                        .buttonStyle(PressableStyle())
+                        .listRowInsets(GlassInset.row)
+                        .listRowBackground(Color.clear)
+                        .klListRowSeparator(.hidden)
                     }
                 } header: {
-                    Text(day.title).font(.sectionHeader)
+                    Text(day.title).font(.ui(.footnote)).foregroundStyle(.secondary).textCase(nil)
+                        .listRowInsets(EdgeInsets(top: 6, leading: 4, bottom: 2, trailing: 4))
                 }
             }
             if truncated { Text("结果过多，仅显示部分内容；请尝试更具体的关键词。").font(.ui(.footnote)).foregroundStyle(.secondary) }
@@ -505,7 +526,11 @@ struct HistoryView: KLView {
         .listStyle(.insetGrouped)
         // 筛选条是第一行：去掉分组列表给第一组留的那一大截上边距（和搜索框之间只留一点）
         .klContentMargins(.top, 4, for: .scrollContent)
+        .klContentMargins(.horizontal, GlassInset.listMargin, for: .scrollContent)
+        .listSectionSpacing(.custom(6))
         #endif
+        .klScrollContentBackground(.hidden)
+        .background(Theme.pageBackground)
         .overlay {
             if !loaded {
                 SkeletonPage(query.isEmpty ? "正在读取历史会话…" : "正在搜索…", style: query.isEmpty ? .history : .list(8)).background(Theme.pageBackground)
@@ -617,27 +642,44 @@ struct HistoryView: KLView {
     private func filterRows(_ base: [PastSession]) -> some View {
         let projects = projectOptions
         let bySource = sourceNames.count > 1 || activeSource != nil
-        return VStack(alignment: .leading, spacing: 8) {
+        // 11-29 反馈：同项目页——状态是一条玻璃概览条，设备、项目是玻璃胶囊
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                FilterBar(trailingBleed: 0) {
-                    ForEach(Self.statusOptions, id: \.0) { option in
-                        FilterChip(title: option.1, count: base.filter { matches($0, option.0) }.count, dot: option.2,
-                                   selected: statusFilter == option.0) {
-                            Haptics.tap()
-                            withAnimation(.klSnappy) { statusFilter = statusFilter == option.0 && option.0 != "all" ? "all" : option.0 }
-                        }
-                    }
+                ProjectOverview(cells: Self.statusOptions.map { option in
+                    .init(key: option.0, value: base.filter { matches($0, option.0) }.count, label: option.0 == "all" ? L("全部会话") : option.1)
+                }, selected: statusFilter) { key in
+                    Haptics.tap()
+                    withAnimation(.klSnappy) { statusFilter = statusFilter == key && key != "all" ? "all" : key }
                 }
                 if projectFilter.isEmpty { viewMenu }
             }
             // 不止一台设备、不止一个项目时才有（筛着的时候也留着，好点回全部）
             if bySource {
-                ScopeBar(symbol: "desktopcomputer", allTitle: L("全部设备"), options: sourceOptions, selection: $sourceFilter)
+                chipRow(symbol: "desktopcomputer", allTitle: L("全部设备"), options: sourceOptions, selection: $sourceFilter)
             }
             if projects.count > 1 || !projectFilter.isEmpty {
-                ScopeBar(symbol: "folder", allTitle: L("全部项目"), options: projects, selection: $projectFilter)
+                chipRow(symbol: "folder", allTitle: L("全部项目"), options: projects, selection: $projectFilter)
             }
         }
+        .padding(.vertical, 2)
+    }
+
+    private func chipRow(symbol: String, allTitle: String, options: [ScopeBar.Option], selection: Binding<String>) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                DeviceChip(symbol: "square.grid.2x2", name: allTitle, online: nil, selected: selection.wrappedValue.isEmpty) {
+                    withAnimation(.klSnappy) { selection.wrappedValue = "" }
+                }
+                ForEach(options) { option in
+                    DeviceChip(symbol: symbol, name: "\(option.title) \(option.count)", online: nil, selected: selection.wrappedValue == option.id) {
+                        Haptics.tap()
+                        withAnimation(.klSnappy) { selection.wrappedValue = selection.wrappedValue == option.id ? "" : option.id }
+                    }
+                }
+            }
+            .padding(.vertical, 3).padding(.horizontal, GlassInset.side)
+        }
+        .padding(.horizontal, -GlassInset.side)
     }
 
     /// 「显示方式」：分组放在一个菜单里，按钮上写着现在怎么分
@@ -737,10 +779,12 @@ struct PastRow: KLView {
     let session: PastSession
     let searching: Bool
     var query = ""
+    /// 玻璃卡片里（历史会话页）：不画首字头像（同项目页）
+    var card = false
 
     var klBody: some View {
         HStack(alignment: .top, spacing: 12) {
-            Avatar(text: Format.initials(session.title), size: 40)
+            if !card { Avatar(text: Format.initials(session.title), size: 40) }
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(session.title).font(.ui(.body)).lineLimit(1)
@@ -784,6 +828,8 @@ struct PastRow: KLView {
 
 // MARK: 项目
 
+/// 项目页（iPhone 底部「项目」页签）：顶上概览条（数字即筛选）、设备筛选、历史会话 / 定时任务入口，下面一张张玻璃卡片。
+/// 11-29 按用户要求改版：液态玻璃、清爽、不要项目头像，卡片上看得到设备、Agent、Git，项目能用的功能做成图标直接点。
 struct ProjectsView: KLView {
     @EnvModel private var model
     @Environment(\.openRoute) private var open
@@ -793,39 +839,80 @@ struct ProjectsView: KLView {
     @State private var errors: [String] = []
     /// 整个读失败（不是某台机器读失败）：显示「加载失败 · 重试」，不显示「0 个项目」
     @State private var failed: String?
+    /// 概览条选中的那一格：all / busy / waiting / dirty（改版前存的 active 等旧值当 all）
     @AppStorage("projectFilter") private var filter = "all"
+    /// 只看哪台设备的（sourceId；空 = 全部设备）
+    @AppStorage("projectSource") private var sourceFilter = ""
+    /// recent（待确认、进行中在前，再按最近活动）/ name / device
+    @AppStorage("projectSort") private var sort = "recent"
+    @State private var searching = false
+    @State private var query = ""
+    @FocusState private var queryFocused: Bool
     /// iPhone 底部「项目」页签的根页面：顶上放历史会话、定时任务两个入口（原来在首页的方格里）
     var tabRoot = false
     /// 后台在取新的（页面上先显示着上次存的）
     @State private var refreshing = false
+    /// 新建项目：在哪台电脑上选文件夹 / 让 Agent 新建项目的面板
+    @Environment(\.coveredByPush) private var coveredByPush
+    @State private var openingFolder: SourceInfo?
+    @State private var creatingProject = false
+
+    private static let filters: Set<String> = ["all", "busy", "waiting", "dirty"]
 
     var klBody: some View {
-        let shown = projects.filter { p in
-            filter == "all" || (filter == "active" && (lives(p).count > 0 || p.today > 0)) || (filter == "dirty" && p.dirty)
-        }
-        .sorted { (rank($0), $0.lastActive ?? 0) > (rank($1), $1.lastActive ?? 0) }
+        let live = Dictionary(grouping: model.sessions) { "\($0.sourceId)\n\($0.projectCwd ?? "")" }
+        let devices = deviceList
+        let source = devices.contains { $0.id == sourceFilter } ? sourceFilter : ""
+        let scoped = source.isEmpty ? projects : projects.filter { $0.sourceId == source }
+        let mode = Self.filters.contains(filter) ? filter : "all"
+        let q = query.trimmingCharacters(in: .whitespaces)
+        let shown = scoped
+            .filter { p in Self.matches(p, mode, live[p.id] ?? []) && (q.isEmpty || p.name.localizedCaseInsensitiveContains(q) || p.cwd.localizedCaseInsensitiveContains(q)) }
+            .sorted { order($0, $1, live) }
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
-                if tabRoot {
-                    EntryRows(entries: [
-                        EntryRows.Entry(symbol: "clock.arrow.circlepath", title: L("历史会话"), value: nil) { open(.history) },
-                        EntryRows.Entry(symbol: "calendar.badge.clock", title: L("定时任务"), value: nil) { open(.schedules) },
-                    ])
-                    .padding(.bottom, 12)
-                }
-                // 读到了才显示统计和筛选：还在读时「0 个项目 · 0 个运行中」像是真的没有
+                if searching { searchField }
+                // 读到了才显示概览：还在读时「0 个项目」像是真的没有
                 if loaded, failed == nil {
-                    Text(stats).font(.ui(.footnote)).foregroundStyle(.secondary).padding(.horizontal, 4)
-                    Picker("筛选", selection: $filter) {
-                        Text("全部").tag("all")
-                        Text("有活动").tag("active")
-                        Text("有改动").tag("dirty")
+                    ProjectOverview(cells: [
+                        .init(key: "all", value: scoped.count, label: L("全部项目")),
+                        .init(key: "busy", value: scoped.filter { live[$0.id]?.contains(where: \.isBusy) == true }.count, label: L("进行中")),
+                        .init(key: "waiting", value: scoped.filter { live[$0.id]?.contains(where: \.isWaiting) == true }.count, label: L("待确认"), hot: true),
+                        .init(key: "dirty", value: scoped.filter(\.dirty).count, label: L("有改动")),
+                    ], selected: mode) { key in withAnimation(.klSnappy) { filter = key == mode ? "all" : key } }
+                }
+                if devices.count > 1 {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            DeviceChip(symbol: "square.grid.2x2", name: L("全部设备"), online: nil, selected: source.isEmpty) { sourceFilter = "" }
+                            ForEach(devices) { d in
+                                DeviceChip(symbol: ProjectCard.deviceSymbol(d.kind), name: d.name, online: d.online, selected: source == d.id) {
+                                    withAnimation(.klSnappy) { sourceFilter = source == d.id ? "" : d.id }
+                                }
+                            }
+                        }
+                        // 玻璃胶囊的亮边、阴影别被滚动区两头切掉：内容往里让 4 点，滚动区往外伸 4 点
+                        .padding(.vertical, 3).padding(.horizontal, GlassInset.side)
                     }
-                    .pickerStyle(.segmented)
+                    .padding(.horizontal, -GlassInset.side)
+                }
+                if tabRoot {
+                    HStack(spacing: 10) {
+                        EntryPill(symbol: "clock.arrow.circlepath", title: L("历史会话")) { open(.history) }
+                        EntryPill(symbol: "calendar.badge.clock", title: L("定时任务")) { open(.schedules) }
+                    }
+                }
+                if loaded, failed == nil, !shown.isEmpty {
+                    HStack {
+                        Text(sortLabel)
+                        Spacer()
+                        Text(summary(scoped, live))
+                    }
+                    .font(.ui(.footnote)).foregroundStyle(.secondary)
+                    .padding(.horizontal, 4).padding(.top, 2)
                 }
                 ForEach(shown) { p in
-                    Button { open(.project(p)) } label: { ProjectCard(project: p, lives: lives(p), cost7: cost7[p.id] ?? 0) }
-                        .buttonStyle(PressableStyle())
+                    ProjectCard(project: p, lives: live[p.id] ?? [], cost7: cost7[p.id] ?? 0, source: model.sources.first { $0.id == p.sourceId })
                 }
                 if loaded, failed == nil, shown.isEmpty { PageNote(text: projects.isEmpty ? L("暂无使用过 Claude Code 的项目。") : L("无符合条件的项目。")) }
                 if let failed, projects.isEmpty { LoadFailed(error: failed) { await load() }.padding(.top, 40) }
@@ -835,11 +922,80 @@ struct ProjectsView: KLView {
         }
         .tabBarScrollWatch()
         .background(Theme.pageBackground)
-        .overlay { if !loaded { SkeletonPage("正在读取各机器上的项目…", style: .projects(7)).background(Theme.pageBackground) } }
+        .overlay { if !loaded { SkeletonPage("正在读取各机器上的项目…", style: .projectCards(4)).background(Theme.pageBackground) } }
         .animation(.skeletonFade, value: !loaded)   // 读回来时骨架淡出、内容淡入
+        #if KITELINE_MAC
         .navigationTitle("项目")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    withAnimation(.klSnappy) { searching.toggle() }
+                    if searching { queryFocused = true } else { query = "" }
+                } label: { Image(systemName: "magnifyingglass") }
+                    .accessibilityLabel(Text("搜索"))
+                Menu {
+                    Picker("排序", selection: $sort) {
+                        Label("最近活动", systemImage: "clock").tag("recent")
+                        Label("名称", systemImage: "textformat").tag("name")
+                        Label("设备", systemImage: "desktopcomputer").tag("device")
+                    }
+                } label: { Image(systemName: "arrow.up.arrow.down") }
+                    .accessibilityLabel(Text("排序"))
+            }
+        }
+        #else
+        // 11-29 反馈：顶栏同会话页——左边头像 + 大标题，右边搜索、筛选（同一个图标、同一套菜单写法），再加「新建项目」
+        .modifier(TabRootTitle(on: tabRoot, title: L("项目")))
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    withAnimation(.klSnappy) { searching.toggle() }
+                    if searching { queryFocused = true } else { query = "" }
+                } label: { Image(systemName: "magnifyingglass") }
+                    .accessibilityLabel(Text("搜索"))
+                    .fadeWhenCovered()
+                Menu {
+                    if devices.count > 1 {
+                        Menu {
+                            Picker("设备", selection: $sourceFilter.animation(.klSnappy)) {
+                                Text("全部设备").tag("")
+                                ForEach(devices) { d in Text(d.name).tag(d.id) }
+                            }
+                        } label: { Label("设备", systemImage: "desktopcomputer") }
+                    }
+                    Menu {
+                        Picker("排序", selection: $sort) {
+                            Label("最近活动", systemImage: "clock").tag("recent")
+                            Label("名称", systemImage: "textformat").tag("name")
+                            Label("设备", systemImage: "desktopcomputer").tag("device")
+                        }
+                    } label: { Label("排序", systemImage: "arrow.up.arrow.down") }
+                    if sort != "recent" || !source.isEmpty || mode != "all" {
+                        Section {
+                            Button {
+                                withAnimation(.klSnappy) { sort = "recent"; sourceFilter = ""; filter = "all" }
+                            } label: { Label("恢复默认", systemImage: "arrow.counterclockwise") }
+                        }
+                    }
+                } label: {
+                    Image(systemName: sort == "recent" && source.isEmpty && mode == "all" ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
+                }
+                .accessibilityLabel("筛选与排序")
+                .fadeWhenCovered()
+                if tabRoot { NewProjectMenu(browsing: $openingFolder, creating: $creatingProject).fadeWhenCovered() }
+            }.glassHidden(coveredByPush)
+        }
+        .navigationDestination(item: $openingFolder) { source in
+            OpenFolderPage(source: source, start: FolderStart.usual(projects.filter { $0.sourceId == source.id }.map(\.cwd))) { openingFolder = nil }
+        }
+        .sheet(isPresented: $creatingProject) {
+            NewProjectSheet(cwds: Dictionary(grouping: projects, by: \.sourceId).mapValues { $0.map(\.cwd) })
+                .environment(\.appModelSlot, model)
+                .environment(\.openRoute, open)
+        }
         #endif
         .updating(refreshing && loaded)
         .task {
@@ -849,23 +1005,85 @@ struct ProjectsView: KLView {
         .refreshable { await load() }
     }
 
-    private func lives(_ p: ProjectInfo) -> [SessionInfo] { model.sessions.filter { $0.sourceId == p.sourceId && $0.projectCwd == p.cwd } }
-
-    /// 有等你确认的排最前，然后是在干活的、开着会话的
-    private func rank(_ p: ProjectInfo) -> Int {
-        let l = lives(p)
-        if l.contains(where: \.isWaiting) { return 3 }
-        if l.contains(where: \.isBusy) { return 2 }
-        return l.isEmpty ? 0 : 1
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("搜索项目名称或路径", text: $query)
+                .textFieldStyle(.plain)
+                .focused($queryFocused)
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                #endif
+            if !query.isEmpty {
+                Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary) }
+                    .buttonStyle(.plain)
+            }
+        }
+        .font(.ui(.body))
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .pageGlass(in: Capsule())
+        .transition(.opacity.combined(with: .move(edge: .top)))
     }
 
-    private var stats: String {
-        let live = projects.filter { lives($0).contains(where: \.isBusy) }.count   // 只数在干活的（开着没干活的不算）
-        let waiting = projects.filter { lives($0).contains(where: \.isWaiting) }.count
-        let dirty = projects.filter { $0.changed + $0.untracked > 0 }.count
-        let unpushed = projects.filter { $0.ahead > 0 }.count
-        return [L("%lld 个项目", count: projects.count), L("%lld 个进行中", count: live), waiting > 0 ? L("%lld 个待确认", count: waiting) : nil,
-                dirty > 0 ? L("%lld 个有未提交改动", count: dirty) : nil, unpushed > 0 ? L("%lld 个未推送", count: unpushed) : nil].compactMap { $0 }.joined(separator: " · ")
+    private static func matches(_ p: ProjectInfo, _ mode: String, _ lives: [SessionInfo]) -> Bool {
+        switch mode {
+        case "busy": lives.contains(where: \.isBusy)
+        case "waiting": lives.contains(where: \.isWaiting)
+        case "dirty": p.dirty
+        default: true
+        }
+    }
+
+    /// 有等你确认的排最前，然后是在干活的、开着会话的
+    private static func rank(_ lives: [SessionInfo]?) -> Int {
+        guard let lives, !lives.isEmpty else { return 0 }
+        if lives.contains(where: \.isWaiting) { return 3 }
+        if lives.contains(where: \.isBusy) { return 2 }
+        return 1
+    }
+
+    private func order(_ a: ProjectInfo, _ b: ProjectInfo, _ live: [String: [SessionInfo]]) -> Bool {
+        let recent = (Self.rank(live[a.id]), a.lastActive ?? 0) > (Self.rank(live[b.id]), b.lastActive ?? 0)
+        switch sort {
+        case "name":
+            let c = a.name.localizedStandardCompare(b.name)
+            return c == .orderedSame ? recent : c == .orderedAscending
+        case "device":
+            let (x, y) = (deviceIndex(a.sourceId), deviceIndex(b.sourceId))
+            return x == y ? recent : x < y
+        default:
+            return recent
+        }
+    }
+
+    private func deviceIndex(_ id: String) -> Int { model.sources.firstIndex { $0.id == id } ?? Int.max }
+
+    private var sortLabel: String {
+        switch sort {
+        case "name": L("按名称")
+        case "device": L("按设备")
+        default: L("按最近活动")
+        }
+    }
+
+    /// 「3 台设备 · 2 种 Agent」：Agent 数 = 开着的会话用到的 + 有记录的算 Claude Code（项目历史只扫 Claude Code 的记录）
+    private func summary(_ list: [ProjectInfo], _ live: [String: [SessionInfo]]) -> String {
+        let devices = Set(list.map(\.sourceId)).count
+        var agents = Set(list.flatMap { live[$0.id] ?? [] }.map(\.agent))
+        if list.contains(where: { $0.sessions > 0 }) { agents.insert(Agents.defaultID) }
+        return [L("%lld 台设备", count: devices), agents.isEmpty ? nil : L("%lld 种 Agent", count: agents.count)].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// 项目所在的设备（按设置里电脑的顺序），连着几台时显示成一排筛选
+    private var deviceList: [ProjectDevice] {
+        var seen = Set<String>()
+        let ids = projects.map(\.sourceId).filter { seen.insert($0).inserted }
+        return ids.map { id in
+            let p = projects.first { $0.sourceId == id }
+            let s = model.sources.first { $0.id == id }
+            return ProjectDevice(id: id, name: s?.name ?? p?.sourceName ?? id, kind: s?.kind ?? p?.kind, online: s?.online ?? true)
+        }
+        .sorted { deviceIndex($0.id) < deviceIndex($1.id) }
     }
 
     /// 先显示上次存在手机上的项目和 7 天花费（进页面不是空白转圈），再静默取新的（11-13）
@@ -898,61 +1116,482 @@ struct ProjectsView: KLView {
     }
 }
 
-/// 项目卡片：头像、名字、目录、状态；git 一行；最近提交；今天几个会话、7 天花费
+struct ProjectDevice: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let kind: String?
+    let online: Bool
+}
+
+extension View {
+    /// 列表页的玻璃面：iPhone 上 iOS 26 起用系统液态玻璃，更早的系统用磨砂 + 细边。
+    /// Mac 包不编 Glass.swift（这份代码 Mac 也编），所以单写一份，Mac 上只用磨砂
+    @ViewBuilder
+    func pageGlass<S: InsettableShape>(in shape: S) -> some View {
+        #if os(iOS)
+        if #available(iOS 26.0, *) {
+            // 玻璃垫在后面单独一层（11-29）：直接挂在内容上，玻璃会把里面纯色的图形（Agent 标志等）渲染成半透明的灰
+            self.background { Color.clear.glassEffect(.regular, in: shape) }
+        } else {
+            self.background(.regularMaterial, in: shape)
+                .overlay(shape.strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
+        }
+        #else
+        self.background(.regularMaterial, in: shape)
+            .overlay(shape.strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
+        #endif
+    }
+}
+
+extension View {
+    /// 列表里的大卡片用的「玻璃」（11-29 反馈：App 明显卡）：系统液态玻璃每张卡片都要实时取景、模糊，一屏十几张滑动时很重。
+    /// 页面底色是纯色，取景本来也看不出东西：这里画成半透明白底 + 上亮下淡的细边 + 一点影子，样子和液态玻璃几乎一样，
+    /// 滑动时只是普通图层。按钮、胶囊、页签这些小东西照旧用真的液态玻璃（pageGlass）
+    func cardGlass<S: InsettableShape>(in shape: S) -> some View {
+        modifier(CardGlass(shape: shape))
+    }
+}
+
+private struct CardGlass<S: InsettableShape>: ViewModifier {
+    let shape: S
+    @Environment(\.colorScheme) private var scheme
+    func body(content: Content) -> some View {
+        let dark = scheme == .dark
+        content
+            .background {
+                shape.fill(dark ? Color.white.opacity(0.07) : Color.white.opacity(0.72))
+                    .overlay(shape.strokeBorder(LinearGradient(colors: [Color.white.opacity(dark ? 0.22 : 0.95), Color.white.opacity(dark ? 0.05 : 0.35)],
+                                                               startPoint: .top, endPoint: .bottom), lineWidth: 0.8))
+                    .shadow(color: .black.opacity(dark ? 0.3 : 0.06), radius: 8, y: 3)
+            }
+    }
+}
+
+extension View {
+    /// 卡片底：glass 时是液态玻璃（同项目页），否则实色
+    @ViewBuilder
+    func cardSurface<S: InsettableShape>(glass: Bool, _ fill: Color, in shape: S) -> some View {
+        if glass { cardGlass(in: shape) } else { background(fill, in: shape) }
+    }
+}
+
+/// 底部 Tab 栏各页（会话、待办收藏、概览）列表里的一行：一块液态玻璃卡片、卡片之间留缝，同项目页（11-29 反馈：所有块都用液态玻璃、和项目页一致）。
+/// 系统行底透明、不要分隔线；页面底色用 Theme.pageBackground（列表上挂 glassListPage）
+struct GlassListRow: KLViewModifier {
+    let on: Bool
+    func klBody(content: Content) -> some View {
+        if on {
+            content
+                .padding(.horizontal, 14)
+                .padding(.vertical, 2)
+                .cardGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .listRowInsets(GlassInset.row)
+                .listRowBackground(Color.clear)
+                .klListRowSeparator(.hidden)
+        } else {
+            content
+        }
+    }
+}
+
+extension View {
+    /// 配 GlassListRow：列表本身的底色换成页面浅灰底（玻璃块在灰底上才看得出一块一块）
+    @ViewBuilder
+    func glassListPage(_ on: Bool) -> some View {
+        if on {
+            klScrollContentBackground(.hidden).background(Theme.pageBackground)
+                .klContentMargins(.horizontal, GlassInset.listMargin, for: .scrollContent)
+        } else { self }
+    }
+}
+
+#if !KITELINE_MAC
+/// 页签根页面用共用顶栏（头像 + 大标题），推进来的照旧居中小标题
+struct TabRootTitle: ViewModifier {
+    let on: Bool
+    let title: String
+    func body(content: Content) -> some View {
+        if on { content.tabTitleBar(title) } else { content.navigationTitle(title).navigationBarTitleDisplayMode(.inline) }
+    }
+}
+#endif
+
+extension EnvironmentValues {
+    /// 页签根页面上面推进了别的页面（11-29 反馈：卡片展开转场时，根页面顶栏的头像标题、搜索筛选要等新页面完全打开才消失，叠在一起很怪）
+    @Entry var coveredByPush = false
+    /// 项目卡片 → 项目详情的展开转场（11-29 反馈：点了卡片，卡片升到上面变成详情的头，下面的内容再追上来）
+    @Entry var heroSpace: Namespace.ID? = nil
+}
+
+/// 转场的起点（项目卡片）：iPhone 上系统的 zoom 转场从这张卡片展开
+struct HeroSource: ViewModifier {
+    let id: String
+    @Environment(\.heroSpace) private var space
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        if let space { content.matchedTransitionSource(id: id, in: space) { $0.clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous)) } }
+        else { content }
+        #else
+        content
+        #endif
+    }
+}
+
+extension EnvironmentValues {
+    /// 会话卡片 → 对话页的展开转场（只在会话页签的导航栈上有；别处推进对话页不找卡片）
+    @Entry var chatHeroSpace: Namespace.ID? = nil
+}
+
+struct ChatHeroSource: ViewModifier {
+    let id: String
+    @Environment(\.chatHeroSpace) private var space
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        // 11-29：直接挂在列表里的卡片上，返回后那张卡片会停在转场时的尺寸（比别的宽一截、右边被裁掉）；
+        // 改挂在卡片后面一层同样大小的透明底上，卡片自己的排版不受转场影响
+        if let space {
+            content.background {
+                RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color.clear)
+                    .matchedTransitionSource(id: id, in: space) { $0.clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous)) }
+            }
+        } else { content }
+        #else
+        content
+        #endif
+    }
+}
+
+struct ChatHeroDestination: ViewModifier {
+    let id: String
+    @Environment(\.chatHeroSpace) private var space
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        if let space { content.navigationTransition(.zoom(sourceID: id, in: space)) } else { content }
+        #else
+        content
+        #endif
+    }
+}
+
+/// 转场的终点（项目详情页）
+struct HeroDestination: ViewModifier {
+    let id: String
+    @Environment(\.heroSpace) private var space
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        if let space { content.navigationTransition(.zoom(sourceID: id, in: space)) } else { content }
+        #else
+        content
+        #endif
+    }
+}
+
+/// 列表里的玻璃卡片别贴着单元格边：系统列表会把单元格外的东西裁掉，卡片的亮边、阴影贴边时两侧被切一刀（11-29 截图）。
+/// 卡片左右各让 side，列表边距相应收 side，卡片外沿仍和项目页（ScrollView 16 点）对齐
+enum GlassInset {
+    static let side: CGFloat = 4
+    static let listMargin: CGFloat = 16 - side
+    static let row = EdgeInsets(top: 5, leading: side, bottom: 5, trailing: side)
+}
+
+/// 概览条：四个数，轻点就只看那一类（再点一次回到全部）。11-29 反馈：太占地方 → 数字和名称排成一行；
+/// 选中的那格是一块会流动的淡品牌色底（matchedGeometryEffect + 弹簧，同原型的液态选中块），四周留白一致。会话页、项目页共用
+struct ProjectOverview: KLView {
+    struct Cell: Identifiable {
+        let key: String
+        let value: Int
+        let label: String
+        var hot = false
+        var id: String { key }
+    }
+    let cells: [Cell]
+    let selected: String
+    let pick: (String) -> Void
+    @Namespace private var space
+
+    var klBody: some View {
+        HStack(spacing: 4) {
+            ForEach(cells) { cell in
+                let on = cell.key == selected
+                let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+                Button { pick(cell.key) } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text("\(cell.value)").font(.ui(.headline).weight(.semibold).monospacedDigit())
+                            .foregroundStyle(cell.hot && cell.value > 0 ? Theme.claude : Color.primary)
+                        Text(cell.label).font(.ui(.caption)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.75)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 4).padding(.vertical, 8)
+                    .background {
+                        if on {
+                            SelectionGlass(shape: shape)
+                                .matchedGeometryEffect(id: "blob", in: space)
+                        }
+                    }
+                    .contentShape(shape)
+                }
+                .buttonStyle(PressableStyle())
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+        .padding(4)
+        .cardGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .animation(.spring(response: 0.48, dampingFraction: 0.72), value: selected)
+    }
+}
+
+/// 设备筛选胶囊：在线小绿点 + 设备图标 + 名称
+struct DeviceChip: KLView {
+    let symbol: String
+    let name: String
+    /// nil =「全部设备」，不画点
+    let online: Bool?
+    let selected: Bool
+    let action: () -> Void
+
+    var klBody: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                if let online { Circle().fill(online ? Theme.added : Color.secondary.opacity(0.5)).frame(width: 6, height: 6) }
+                Image(systemName: symbol).symbolRenderingMode(.hierarchical)
+                Text(name).lineLimit(1)
+            }
+            .font(.ui(.footnote))
+            .foregroundStyle(selected ? Color.primary : Color.secondary)
+            .padding(.horizontal, 12).padding(.vertical, 7)
+            .background { if selected { SelectionGlass(shape: Capsule()) } }
+            .pageGlass(in: Capsule())
+        }
+        .buttonStyle(PressableStyle())
+    }
+}
+
+/// 历史会话、定时任务：并排两个玻璃按钮
+struct EntryPill: KLView {
+    let symbol: String
+    let title: String
+    let action: () -> Void
+
+    var klBody: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: symbol).font(.app(size: 19)).symbolRenderingMode(.hierarchical)
+                Text(title).font(.ui(.subheadline).weight(.medium)).lineLimit(1)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right").font(.ui(.caption).weight(.semibold)).foregroundStyle(.tertiary)
+            }
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 12).padding(.vertical, 11)
+            .contentShape(Rectangle())
+            .cardGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(PressableStyle())
+    }
+}
+
+/// 项目卡片（玻璃，无头像）：名称、状态、时间；设备 · Agent；路径；Git 小标签、最近提交；功能图标；今天几个会话、7 天花费。
+/// 轻点卡片进项目详情，轻点功能图标直接进对应页面
 struct ProjectCard: KLView {
+    @Environment(\.openRoute) private var open
     let project: ProjectInfo
     let lives: [SessionInfo]
     let cost7: Double
+    var source: SourceInfo? = nil
+
+    static func deviceSymbol(_ kind: String?) -> String { kind == "ssh" ? "server.rack" : "desktopcomputer" }
 
     var klBody: some View {
         let p = project
         let waiting = lives.filter(\.isWaiting).count
         let busy = lives.filter(\.isBusy).count
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                Avatar(text: Format.initials(p.name), size: 40)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(p.name).font(.ui(.headline)).foregroundStyle(.primary).lineLimit(1)
-                    Text("\(p.sourceName) · \(Bytes.shortPath(p.cwd))").font(.ui(.caption)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
-                }
+        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                // 卡片整张靠点按手势进详情，读屏（和调试遥控的 tap）从名称进
+                Text(p.name).font(.ui(.headline)).foregroundStyle(.primary).lineLimit(1)
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { open(.project(p)) }
                 Spacer(minLength: 4)
-                VStack(alignment: .trailing, spacing: 3) {
-                    if waiting > 0 { Chip(text: waiting > 1 ? L("%lld 个待确认", count: waiting) : L("待确认"), color: .orange) }   // 整句给翻译，别拼
-                    else if busy > 0 { Chip(text: busy > 1 ? L("%lld 个进行中", count: busy) : L("进行中"), color: Theme.claude) }
-                    // 只开着、没在干活的不标（11-29 反馈：做完好几天的还显示「运行中」，像是还在跑）
-                    Text(Bytes.relative(p.lastActive)).font(.ui(.caption2)).foregroundStyle(.tertiary)
-                }
+                // 只开着、没在干活的不标（11-29 反馈：做完好几天的还显示「运行中」，像是还在跑）
+                if waiting > 0 { stateTag(waiting > 1 ? L("%lld 个待确认", count: waiting) : L("待确认"), hot: true) }   // 整句给翻译，别拼
+                else if busy > 0 { stateTag(busy > 1 ? L("%lld 个进行中", count: busy) : L("进行中"), hot: false) }
+                Text(Bytes.relative(p.lastActive)).font(.ui(.caption)).foregroundStyle(.tertiary)
             }
-            if p.gitTimeout {
-                Text(HostPlatform.isMac ? L("Git 状态读取超时 · 可能需要在电脑上允许 Kiteline 访问该文件夹") : L("Git 状态读取超时")).font(.ui(.caption)).foregroundStyle(.orange)
-            } else if p.hasGit {
-                gitLine.font(.ui(.caption))
-                if let commit = p.lastCommit {
-                    (Text((p.lastHash ?? "") + " ").font(.ui(.caption).monospaced()).klFontDesign(nil).foregroundColor(.secondary)
-                     + Text(commit).foregroundColor(.primary)
-                     + Text(p.lastCommitAt.map { "  \(Bytes.relative($0))" } ?? "").foregroundColor(.secondary))
-                        .font(.ui(.caption)).lineLimit(1)
-                }
-            } else if let title = p.title {
-                Text(title).font(.ui(.caption)).foregroundStyle(.secondary).lineLimit(1)
+            meta.padding(.top, 6)
+            Text(Bytes.shortPath(p.cwd)).font(.ui(.caption)).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.head).padding(.top, 3)
+            git
+            features
+            if !foot.isEmpty {
+                Text(foot.joined(separator: " · ")).font(.ui(.caption)).foregroundStyle(.tertiary).padding(.top, 10)
             }
-            let foot = [p.today > 0 ? L("今天 %@ 个会话", "\(p.today)") : nil, p.sessions > 0 ? L("共 %@ 个", "\(p.sessions)") : nil, cost7 > 0 ? L("7 天 %@", "\(Money.cost(cost7))") : nil].compactMap { $0 }
-            if !foot.isEmpty { Text(foot.joined(separator: " · ")).font(.ui(.caption2)).foregroundStyle(.tertiary) }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .contentShape(shape)
+        .pageGlass(in: shape)
+        .modifier(HeroSource(id: p.id))
+        .onTapGesture { open(.project(p)) }
+        .accessibilityAddTraits(.isButton)
     }
 
-    private var gitLine: Text {
+    private func stateTag(_ text: String, hot: Bool) -> some View {
+        HStack(spacing: 5) {
+            Circle().frame(width: 6, height: 6)
+            Text(text)
+        }
+        .font(.ui(.caption).weight(.medium))
+        .foregroundStyle(hot ? Theme.claude : Color.primary)
+        .padding(.horizontal, 8).padding(.vertical, 3)
+        .background(hot ? Theme.claude.opacity(0.12) : Color.primary.opacity(0.06), in: Capsule())
+    }
+
+    /// 设备（图标 + 名称，SSH 标出来）· 用到的 Agent（标志 + 名称；不写 ×N，11-29 用户看不懂）
+    private var meta: some View {
+        let list = agents
+        return HStack(spacing: 5) {
+            Image(systemName: Self.deviceSymbol(project.kind)).symbolRenderingMode(.hierarchical).accessibilityHidden(true)
+            Text(project.sourceName.isEmpty ? L("电脑") : project.sourceName).lineLimit(1)
+            if project.kind == "ssh" {
+                Text(verbatim: "SSH").font(.ui(.caption2).weight(.medium))
+                    .padding(.horizontal, 5).padding(.vertical, 1)
+                    .background(Color.primary.opacity(0.06), in: Capsule())
+            }
+            if !list.isEmpty { Text(verbatim: "·").foregroundStyle(.tertiary).accessibilityHidden(true) }
+            ForEach(Array(list.prefix(2))) { a in
+                HStack(spacing: 3) {
+                    AgentGlyph(a.id, size: 13).accessibilityHidden(true)
+                    Text(Agents.info(a.id).name).lineLimit(1)
+                }
+                .layoutPriority(1)
+            }
+            if list.count > 2 { Text(verbatim: "+\(list.count - 2)").foregroundStyle(.tertiary) }
+        }
+        .font(.ui(.footnote))
+        .foregroundStyle(.secondary)
+    }
+
+    /// 开着的会话按 Agent 数；项目有过记录、又没有开着的 Claude Code，补一个 Claude Code（项目历史只扫它的记录）
+    private struct AgentCount: Identifiable { let id: String; let count: Int }
+
+    private var agents: [AgentCount] {
+        var order: [String] = []
+        var counts: [String: Int] = [:]
+        for s in lives.sorted(by: { ($0.updatedAt ?? 0) > ($1.updatedAt ?? 0) }) {
+            if counts[s.agent] == nil { order.append(s.agent) }
+            counts[s.agent, default: 0] += 1
+        }
+        if project.sessions > 0, counts[Agents.defaultID] == nil { order.append(Agents.defaultID) }
+        return order.map { AgentCount(id: $0, count: counts[$0] ?? 0) }
+    }
+
+    @ViewBuilder private var git: some View {
         let p = project
-        var line = Text("⎇ \(p.branch ?? "(无分支)")").foregroundColor(.secondary)
-        if p.ahead > 0 { line = line + Text(" ↑\(p.ahead)").foregroundColor(Theme.claude) }
-        if p.behind > 0 { line = line + Text(" ↓\(p.behind)").foregroundColor(.orange) }
-        if p.changed > 0 { line = line + Text(" · \(p.changed) 个改动").foregroundColor(.orange) }
-        if p.untracked > 0 { line = line + Text(" · \(p.untracked) 个新文件").foregroundColor(.secondary) }
-        if p.changed + p.untracked == 0 { line = line + Text(" · 已全部提交").foregroundColor(Theme.added) }
-        return line
+        if p.gitTimeout {
+            Text(HostPlatform.isMac ? L("Git 状态读取超时 · 可能需要在电脑上允许 Kiteline 访问该文件夹") : L("Git 状态读取超时"))
+                .font(.ui(.caption)).foregroundStyle(.orange).padding(.top, 10)
+        } else if p.hasGit {
+            FlowLayout(spacing: 6) {
+                gitChip("arrow.triangle.branch", p.branch ?? L("(无分支)"))
+                if p.changed > 0 { gitChip("pencil.line", L("%lld 个改动", count: p.changed), tone: Theme.claude) }
+                if p.untracked > 0 { gitChip("doc.badge.plus", L("%lld 个新文件", count: p.untracked)) }
+                if p.ahead > 0 { gitChip("icloud.and.arrow.up", L("%lld 个未推送", count: p.ahead), tone: Theme.claude) }
+                if p.behind > 0 { gitChip("icloud.and.arrow.down", L("落后 %lld 个", count: p.behind)) }
+                if p.changed + p.untracked == 0 { gitChip("checkmark.circle", L("已全部提交"), tone: Theme.added, tinted: false) }
+            }
+            .padding(.top, 10)
+            if let commit = p.lastCommit {
+                (Text((p.lastHash ?? "") + "  ").font(.ui(.caption).monospaced()).klFontDesign(nil).foregroundColor(.secondary)
+                 + Text(commit).foregroundColor(.secondary))
+                    .font(.ui(.caption)).lineLimit(1).padding(.top, 8)
+            }
+        } else if let title = p.title {
+            Text(title).font(.ui(.caption)).foregroundStyle(.secondary).lineLimit(1).padding(.top, 8)
+        }
+    }
+
+    /// Git 小标签：要处理的（改动、未推送）品牌色淡底，其余中性灰底
+    private func gitChip(_ symbol: String, _ text: String, tone: Color? = nil, tinted: Bool = true) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: symbol).imageScale(.small)
+            Text(text).lineLimit(1)
+        }
+        .font(.ui(.caption).monospacedDigit())
+        .foregroundStyle(tone ?? Color.secondary)
+        .padding(.horizontal, 7).padding(.vertical, 4)
+        .background((tone != nil && tinted ? tone! : Color.primary).opacity(tone != nil && tinted ? 0.12 : 0.05),
+                    in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(text))
+    }
+
+    /// 功能图标：能用的才显示。前四个轻点直接进页面；后台运行、VS Code 是状态（亮绿点 = 正在用）
+    @ViewBuilder private var features: some View {
+        let p = project
+        // 和项目详情一样：取最近有动静的会话的目录看改动、文件；没有开着的就用最近一次的记录
+        let key = lives.max { ($0.updatedAt ?? 0) < ($1.updatedAt ?? 0) }?.key ?? p.sessionKey
+        let git = p.hasGit && !p.gitTimeout
+        let hosted = source?.hosted == "on"
+        if p.exists || p.open || hosted {
+            Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 0.5).padding(.top, 12)
+            HStack(spacing: 6) {
+                if p.exists { FeatureTile(symbol: "square.and.pencil", title: L("新建任务")) { open(.newTask(NewTaskSeed(preset: p))) } }
+                // 改动、文件、分支进同一个页面的不同页签（11-29 反馈：三个页面结构不一样、页签变来变去）
+                if let key, git { FeatureTile(symbol: "doc.text.magnifyingglass", title: L("改动"), badge: p.changed + p.untracked) { open(.code(key: key, start: .scm)) } }
+                if let key, p.exists { FeatureTile(symbol: "folder", title: L("文件")) { open(.code(key: key, start: .explorer(""))) } }
+                if let key, git { FeatureTile(symbol: "arrow.triangle.branch", title: L("分支")) { open(.code(key: key, start: .branches)) } }
+                // Claude Code 在哪运行只有一种（11-29 反馈：后台和 VS Code 只能二选一）：电脑设成后台运行就是「后台运行」，否则 VS Code 开着时是「VS Code」
+                if hosted { FeatureTile(symbol: "terminal", title: L("后台运行"), lit: true) }
+                else if p.open { FeatureTile(symbol: "macwindow", title: "VS Code", lit: true) }
+            }
+            .padding(.top, 11)
+        }
+    }
+
+    private var foot: [String] {
+        let p = project
+        // 今天没有会话时写全「共 N 个会话」（只写「共 N 个」看不出是什么）
+        return [p.today > 0 ? L("今天 %@ 个会话", "\(p.today)") : nil,
+                p.sessions > 0 ? (p.today > 0 ? L("共 %@ 个", "\(p.sessions)") : L("共 %@ 个会话", "\(p.sessions)")) : nil,
+                cost7 > 0 ? L("7 天 %@", "\(Money.cost(cost7))") : nil].compactMap { $0 }
+    }
+}
+
+/// 项目卡片上的一个功能：具象图标 + 小字；action 为空 = 只是状态（左上角绿点）
+struct FeatureTile: KLView {
+    let symbol: String
+    let title: String
+    var badge = 0
+    var lit = false
+    var action: (() -> Void)? = nil
+
+    var klBody: some View {
+        if let action {
+            Button(action: action) { face }.buttonStyle(PressableStyle())
+        } else {
+            face.accessibilityElement(children: .combine)
+        }
+    }
+
+    private var face: some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        return VStack(spacing: 3) {
+            Image(systemName: symbol).font(.app(size: 19)).symbolRenderingMode(.hierarchical)
+                .foregroundStyle(action == nil ? Color.secondary : Color.primary)
+                .frame(height: 24)
+            Text(title).font(.ui(.caption2)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.75)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 7)
+        .background(Color.primary.opacity(0.05), in: shape)
+        .overlay(alignment: .topTrailing) {
+            if badge > 0 {
+                Text("\(badge)").font(.ui(.caption2).weight(.semibold).monospacedDigit()).foregroundStyle(Theme.claude).padding(.top, 3).padding(.trailing, 6)
+            }
+        }
+        .overlay(alignment: .topLeading) {
+            if lit { Circle().fill(Theme.added).frame(width: 5, height: 5).padding(.top, 6).padding(.leading, 7) }
+        }
+        .contentShape(shape)
     }
 }
 
@@ -970,6 +1609,7 @@ struct StatCard: Hashable {
 struct StatGrid: KLView {
     let cards: [StatCard]
     var columns = 3
+    var glass = false
 
     var klBody: some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: columns), spacing: 10) {
@@ -983,7 +1623,7 @@ struct StatGrid: KLView {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12)
-                .background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .cardSurface(glass: glass, Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             }
         }
     }
@@ -1053,7 +1693,9 @@ struct UpdatingMark: KLViewModifier {
         HStack(spacing: 6) {
             ProgressView().controlSize(.small)
             Text("更新中").font(.ui(.caption)).foregroundStyle(.secondary)
+                .lineLimit(1).fixedSize()   // 11-29 反馈：顶栏挤的时候被折成两行
         }
+        .fixedSize()
         .padding(.horizontal, 6)
         .accessibilityElement(children: .combine)
     }
@@ -1283,5 +1925,32 @@ private struct DailyCostChart: KLView {
                 .help(Money.cost(day.cost))
             }
         }
+    }
+}
+
+
+/// 选中块（11-29 反馈：所有页签的选中样式都用液态玻璃，同概览条那块玻璃）：浮起来的一块亮玻璃 + 细亮边 + 淡投影，
+/// 不再是主题色淡底细边。概览条、设备胶囊、液态分段（待办 / 收藏、运行环境）共用；配 matchedGeometryEffect 滑过去
+struct SelectionGlass<S: InsettableShape>: View {
+    let shape: S
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let dark = scheme == .dark
+        Group {
+            #if os(iOS)
+            if #available(iOS 26.0, *) {
+                shape.fill(Theme.claude.opacity(dark ? 0.16 : 0.1))
+                    .glassEffect(.regular.tint(Theme.claude.opacity(dark ? 0.2 : 0.14)), in: shape)
+            } else {
+                shape.fill(.thickMaterial).overlay(shape.fill(Theme.claude.opacity(dark ? 0.18 : 0.12)))
+            }
+            #else
+            shape.fill(.thickMaterial).overlay(shape.fill(Theme.claude.opacity(dark ? 0.18 : 0.12)))
+            #endif
+        }
+        // 11-29 反馈：选中色要留着——玻璃上叠淡品牌色底 + 品牌色细边
+        .overlay(shape.strokeBorder(Theme.claude.opacity(dark ? 0.45 : 0.35), lineWidth: 0.75))
+        .shadow(color: .black.opacity(dark ? 0.35 : 0.1), radius: 6, y: 2)
     }
 }

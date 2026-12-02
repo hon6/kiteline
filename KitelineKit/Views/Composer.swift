@@ -22,6 +22,12 @@ struct Composer: KLView {
     var onTodos: () -> Void = {}
     /// 发到群里（群聊页）：没有停止键、权限模式那排；按住说话松开先转成文字再发到群里
     var group: ComposeGroup? = nil
+    /// 「+」面板自然高度（量出来的，展开时高度弹到它）
+    @State private var panelHeight: CGFloat = 0
+    /// 输入框下面那排按钮共用的浮层（11-29）：开着哪一项；换一项时内容左右滑（forward = 往右边那项走）
+    @State private var chipPanel: ChipPanel?
+    @State private var chipForward = true
+    @State private var chipPanelHeight: CGFloat = 0
     @State private var picks: [KLPhotoItem] = []
     @State private var attachments: [Attachment] = []
     @State private var showCamera = false
@@ -111,6 +117,8 @@ struct Composer: KLView {
                     RoundIcon(symbol: "stop.fill", label: L("中断 %@", "\(session.speaker)"), tint: Theme.removed, size: 12, action: onStop)
                         .transition(.scale.combined(with: .opacity))
                 }
+                // 右边「发送 / +」外面包一层：截屏缩略图浮在这上方（打着字也能弹）
+                ZStack {
                 if !empty, !talking {
                     Button(action: send) {
                         Text("发送").font(.app(size: 15, weight: .semibold)).foregroundStyle(.white)
@@ -134,17 +142,19 @@ struct Composer: KLView {
                         #endif
                     }
                     .disabled(!enabled)
-                    #if os(iOS)
-                    .overlay(alignment: .bottomTrailing) {
-                        if let recentShot {
-                            shotBubble(recentShot)
-                                .fixedSize()
-                                .offset(y: -(Bar.rowHeight + 6))
-                                .transition(.scale(scale: 0.85, anchor: .bottomTrailing).combined(with: .opacity))
-                        }
-                    }
-                    #endif
                 }
+                }
+                #if os(iOS)
+                .overlay(alignment: .bottomTrailing) {
+                    if let recentShot {
+                        shotBubble(recentShot)
+                            .fixedSize()
+                            .offset(y: -(Bar.rowHeight + 6))
+                            .transition(.scale(scale: 0.85, anchor: .bottomTrailing).combined(with: .opacity))
+                    }
+                }
+                .watchScreenshots($recentShot, enabled: enabled && canAttach && attachments.count < 6)
+                #endif
             }
             .padding(.horizontal, Bar.edge - Bar.iconInset)
             .padding(.vertical, verticalSize == .compact ? 4 : Bar.spacing)
@@ -152,7 +162,13 @@ struct Composer: KLView {
             .animation(.klSnappy, value: session?.isBusy)
             if let session, session.canReply {
                 if verticalSize != .compact {
+                    // 浮层悬浮在输入框上面、底边贴着这排按钮（11-29 反馈：左右不留边、只有顶上圆角，按钮那排让出来）
                     toolbar(session)
+                        .overlay(alignment: .top) {
+                            chipPanelView
+                                .alignmentGuide(.top) { $0[.bottom] }
+                        }
+                        .zIndex(1)
                 } else if band != nil {
                     bandRow(session)
                 } else if !focused, !keyboardUp, !chat.panelOpen, chat.quote == nil {
@@ -168,7 +184,19 @@ struct Composer: KLView {
                     .padding(.bottom, Bar.spacing)
             }
             if let quote = chat.quote { quoteBar(quote) }
-            if chat.panelOpen { panel.transition(.move(edge: .bottom).combined(with: .opacity)) }
+            // 「+」面板（11-29）：高度从 0 弹性长起来，里面的按钮稍晚一点从右边滑进来；收起时反过来。
+            // 面板一直在视图里（量好高度），收着时高度 0、点不到、读屏不念
+            panel
+                .opacity(chat.panelOpen ? 1 : 0)
+                .offset(x: chat.panelOpen ? 0 : 70)
+                .animation(chat.panelOpen ? .spring(response: 0.5, dampingFraction: 0.8).delay(0.05) : .easeOut(duration: 0.18), value: chat.panelOpen)
+                .fixedSize(horizontal: false, vertical: true)
+                .klOnGeometryChange(for: CGFloat.self) { $0.size.height } action: { panelHeight = $0 }
+                .frame(height: chat.panelOpen ? panelHeight : 0, alignment: .top)
+                .clipped()
+                .animation(.spring(response: 0.42, dampingFraction: 0.86), value: chat.panelOpen)
+                .allowsHitTesting(chat.panelOpen)
+                .accessibilityHidden(!chat.panelOpen)
         }
         // 最后一行是下面那排按钮时，往 Home 条上方的空白里挪一点，底下不留一大块（键盘弹出时不挪）；
         // 横着的 iPhone 那排挪进 Home 横条两边的空白里，整排沉到底
@@ -176,7 +204,7 @@ struct Composer: KLView {
         // 只要左右位置（高度变了不用重算）
         .klOnGeometryChange(for: CGRect.self) { let f = $0.frame(in: .global); return CGRect(x: f.minX, y: 0, width: f.width, height: 0) } action: { barFrame = $0 }
         .background(Theme.inputBar)
-        .overlay(alignment: .top) { Divider() }
+        .overlay(alignment: .top) { if activeChip == nil { Divider() } }   // 浮层开着时不画：这条线会横穿浮层
         .klOnChange(of: picks) { _, items in
             guard !items.isEmpty else { return }
             picks = []
@@ -232,6 +260,144 @@ struct Composer: KLView {
         attachments.append(Attachment(name: url.lastPathComponent, data: data, preview: Data(), isFile: true))
     }
 
+    // MARK: 选项浮层（模式、模型、上下文、目标、任务清单共用一块，11-29 用户）
+
+    enum ChipPanel: Int {
+        case mode, model, context, goal, todos, agents, terminal
+        var title: String {
+            switch self {
+            case .mode: L("权限模式")
+            case .model: L("模型和思考等级")
+            case .context: L("上下文构成")
+            case .goal: L("目标")
+            case .todos: ""   // 任务清单卡片自己带标题
+            case .agents: L("子 agent")
+            case .terminal: L("终端")
+            }
+        }
+        /// 自己定高度、自己滚的（子 agent 的页面、终端）：不放进浮层的滚动区
+        var fixedHeight: Bool { self == .agents || self == .terminal }
+    }
+
+    /// 现在浮层里是哪一项：终端开着就是终端（终端的开关在 ChatStore 里，别处也会开关它）
+    private var activeChip: ChipPanel? { chat.terminalOpen ? .terminal : chipPanel }
+
+    /// 点那排里的一项：没开就开、开着同一项就收起、开着别的就换过去（往右边的项换是内容往左滑）
+    private func toggleChip(_ next: ChipPanel) {
+        Haptics.tap()
+        if focused { focused = false }
+        if chat.panelOpen { chat.panelOpen = false }
+        let current = activeChip
+        if current == next { closeChip(); return }
+        chipForward = next.rawValue >= (current?.rawValue ?? -1)
+        withAnimation(.spring(response: 0.45, dampingFraction: 0.84)) {
+            chat.terminalOpen = next == .terminal
+            chipPanel = next == .terminal ? nil : next
+        }
+    }
+
+    private func closeChip() {
+        withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
+            chipPanel = nil
+            chat.terminalOpen = false
+        }
+    }
+
+    @ViewBuilder private func chipContent(_ kind: ChipPanel) -> some View {
+        switch kind {
+        case .mode: ModeSheet(key: key)
+        case .model: ModelSheet(key: key)
+        case .context: ContextSheet(key: key)
+        case .goal: GoalSheet(key: key)
+        case .todos: TodoCard(todos: chat.todos).frame(maxWidth: .infinity)
+        case .agents: AgentMapSheet(key: key).frame(height: 420)
+        case .terminal:
+            if let session { TerminalPanel(key: key, session: session, chat: chat, available: 460) }
+        }
+    }
+
+    /// 浮层：悬浮在输入框上面，底边贴着那排按钮、左右通到屏幕边，只有顶上圆角；液态玻璃；
+    /// 高度跟着内容弹性变（最高 420，再高能滚；子 agent、终端自己定高度）；换项时旧的滑出、新的滑进
+    private var chipPanelView: some View {
+        let kind = activeChip
+        let open = kind != nil
+        let shape = UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 0, bottomTrailingRadius: 0, topTrailingRadius: 24, style: .continuous)
+        let slide = AnyTransition.asymmetric(insertion: .move(edge: chipForward ? .trailing : .leading).combined(with: .opacity),
+                                             removal: .move(edge: chipForward ? .leading : .trailing).combined(with: .opacity))
+        return VStack(alignment: .leading, spacing: 0) {
+            if kind != .terminal {
+                HStack {
+                    Text(kind?.title ?? "").font(.ui(.subheadline).weight(.semibold))
+                        .id(kind).transition(.opacity)
+                    Spacer()
+                    Button { closeChip() } label: {
+                        Image(systemName: "xmark").font(.app(size: 12, weight: .bold)).foregroundStyle(.secondary)
+                            .frame(width: 26, height: 26).background(Color.primary.opacity(0.06), in: Circle())
+                    }
+                    .buttonStyle(PressableStyle())
+                    .accessibilityLabel("收起")
+                }
+                .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 6)
+            }
+            if let kind, kind.fixedHeight {
+                chipContent(kind)
+                    .environment(\.inlinePanel, true)
+                    .environment(\.closePanel, PanelCloser { closeChip() })
+                    .padding(.horizontal, kind == .terminal ? 0 : 12)
+                    .id(kind)
+                    .transition(slide)
+            } else {
+                ScrollView {
+                    ZStack(alignment: .top) {
+                        if let kind {
+                            chipContent(kind)
+                                .environment(\.inlinePanel, true)
+                                .environment(\.closePanel, PanelCloser { closeChip() })
+                                .padding(.horizontal, 12).padding(.bottom, 8)
+                                .id(kind)
+                                .transition(slide)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .top)
+                    .klOnGeometryChange(for: CGFloat.self) { $0.size.height } action: { chipPanelHeight = $0 }
+                }
+                .klScrollBounceBehavior(.basedOnSize)
+                .frame(height: min(chipPanelHeight, 420))
+                .clipped()
+            }
+        }
+        .frame(maxWidth: .infinity)
+        // 11-29 反馈：和下面那排按钮融成一块——同一个实色底（那排的底就是输入栏底色），不画玻璃的亮边，
+        // 只在顶上投一点影；看起来是那排按钮往上长出来的，不是另一块浮着的卡片
+        .background(Theme.inputBar, in: shape)
+        .clipShape(shape)
+        // 影子只往上投（半径不超过上移的距离）：往下溢出会在和那排按钮的交界处压出一条线
+        .shadow(color: .black.opacity(open ? 0.08 : 0), radius: 8, y: -8)
+        .frame(height: open ? nil : 0, alignment: .bottom)
+        .opacity(open ? 1 : 0)
+        .offset(y: open ? 0 : 24)
+        .allowsHitTesting(open)
+        .accessibilityHidden(!open)
+        .animation(.spring(response: 0.42, dampingFraction: 0.86), value: chipPanelHeight)
+        .animation(.spring(response: 0.42, dampingFraction: 0.86), value: open)
+        // 目标条、会话菜单打开目标也放进这块（ChatView 那边的目标面板只在 Mac 上弹）
+        .klOnChange(of: chat.goalSheet) { _, on in
+            guard on else { return }
+            chat.goalSheet = false
+            if activeChip != .goal { toggleChip(.goal) }
+        }
+        .klOnChange(of: chat.panelOpen) { _, on in if on, activeChip != nil { closeChip() } }
+        // 终端从别处打开（那排的终端按钮直接改 terminalOpen）：别的项让出来，按顺序定滑动方向
+        .klOnChange(of: chat.terminalOpen) { _, on in
+            if on {
+                chipForward = ChipPanel.terminal.rawValue >= (chipPanel?.rawValue ?? -1)
+                chipPanel = nil
+            }
+        }
+        .onAppear { chat.chipHostActive = true }
+        .onDisappear { chat.chipHostActive = false }
+    }
+
     /// 横着的 iPhone：模式、模型、上下文那排放进底部 Home 横条左边或右边（横条正中让开，10-27），哪边宽放哪边。
     /// 返回放哪边、能占多宽；打字、开着「+」面板、引用时不放；两边都太窄时也不放（照样能从「⋯」里改）
     private var band: (leading: Bool, width: CGFloat)? {
@@ -269,8 +435,10 @@ struct Composer: KLView {
     /// 输入框下面一排（同 VS Code 里输入框下面那排）：权限模式、模型和思考等级、上下文、任务清单进度、派过的子 agent
     private func toolbar(_ session: SessionInfo) -> some View {
         KiteHScroll {
-            SessionChips(key: key, session: session, chat: chat, onMode: onMode, onModel: onModel,
-                         onCompact: onCompact, onTodos: onTodos, onAgents: onAgents)
+            SessionChips(key: key, session: session, chat: chat, onMode: { toggleChip(.mode) }, onModel: { toggleChip(.model) },
+                         onCompact: onCompact, onTodos: { toggleChip(.todos) }, onAgents: { toggleChip(.agents) },
+                         onContext: { toggleChip(.context) })
+                .environment(\.activeChip, activeChip.map { "\($0)" })
                 .padding(.horizontal, Bar.edge)
                 .padding(.top, Bar.badgeRoom)
         }
@@ -301,8 +469,9 @@ struct Composer: KLView {
             .background(Theme.field, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             .disabled(!enabled)
             .klOnChange(of: draft) { old, new in
-                // 换行键 = 发送（同微信）：只认「在末尾多打了一个换行」，粘贴进来的多行文字不算
-                if new == old + "\n" {
+                // 换行键 = 发送（同微信）：只认「在末尾多打了一个换行」，粘贴进来的多行文字不算；
+                // 长按菜单里点「换行」插进来的不算（EditMenuNewline）
+                if new == old + "\n", !EditMenuNewline.justInserted {
                     model.setDraft(key, old)
                     send()
                 }
@@ -320,7 +489,7 @@ struct Composer: KLView {
                     } label: {
                         Text(phrase).font(.ui(.subheadline)).lineLimit(1)
                             .padding(.horizontal, 12).padding(.vertical, 7)
-                            .background(Theme.field, in: Capsule())
+                            .pageGlass(in: Capsule())
                     }
                     .buttonStyle(.steady(.plain))
                     .contextMenu {
@@ -499,7 +668,8 @@ struct Composer: KLView {
         var message = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !message.isEmpty || !attachments.isEmpty else {
             // 空着输入框按回车：有排队的消息就把最前面一条马上发出去（强插），再按再发下一条；没有排队的什么也不做
-            if group == nil, enabled, let first = chat.queueRows(session).first, !jumping {
+            // 还在发往电脑的那条（sending）跳过：它还没进电脑的队列，强插只会回「已发给 Claude」（12-01）
+            if group == nil, enabled, let first = chat.queueRows(session).first(where: { !$0.sending }), !jumping {
                 Haptics.tap()
                 jumping = true
                 Task {
@@ -611,14 +781,18 @@ enum ClipboardImage {
 extension EnvironmentValues {
     /// 输入框下面那排小按钮的高度：横着的 iPhone 放进底部横条两边时矮一点
     @Entry var chipHeight: CGFloat = 28
+    /// 输入框下面那排里，浮层正开着哪一项（mode / model / context / goal / todos / agents / terminal）：那颗按钮画成选中
+    @Entry var activeChip: String? = nil
     /// 对话页实际贴着的底部安全区（ChatView 量了往下传）：nil = 按整个窗口算（见 Bar.home）
     @Entry var homeBottom: CGFloat? = nil
 }
 
 struct ToolChip: KLView {
     @Environment(\.chipHeight) private var height
+    @Environment(\.activeChip) private var activeChip
     let symbol: String
     let text: String
+    var id: String? = nil
     let action: () -> Void
 
     var klBody: some View {
@@ -627,8 +801,8 @@ struct ToolChip: KLView {
                 Image(systemName: symbol).font(.app(size: 11, weight: .semibold))
                 Text(text).font(.chip).lineLimit(1)
             }
-            .foregroundStyle(.primary.opacity(0.75))
-            .chipFace(height: height)
+            .foregroundStyle(id != nil && activeChip == id ? Color.primary : .primary.opacity(0.75))
+            .chipFace(height: height, selected: id != nil && activeChip == id)
         }
         .buttonStyle(PressableStyle())
     }
@@ -639,6 +813,7 @@ struct ToolChip: KLView {
 struct SessionChips: KLView {
     @EnvModel private var model
     @Environment(\.chipHeight) private var height
+    @Environment(\.activeChip) private var activeChip
     let key: String
     let session: SessionInfo
     let chat: ChatStore
@@ -647,6 +822,8 @@ struct SessionChips: KLView {
     let onCompact: () -> Void
     let onTodos: () -> Void
     let onAgents: () -> Void
+    /// 给了就由外面打开上下文构成（iPhone 对话页的选项浮层），不弹自己的面板
+    var onContext: (() -> Void)? = nil
     /// 放不下时折行（Mac 上点开常用语时，11-21 反馈：显示不全的按钮也两行排开）；默认一行（外面横着滚）
     var wrap = false
     #if os(iOS)
@@ -685,7 +862,7 @@ struct SessionChips: KLView {
                 // 压缩上下文：电脑端说有才能点（caps）
                 Button {
                     // 电脑端能给上下文构成的：点开看被什么占着（压缩按钮在里面）；老版本电脑端照旧直接问要不要压缩
-                    if session.can("context") { showContext = true; return }
+                    if session.can("context") { if let onContext { onContext() } else { showContext = true }; return }
                     #if os(iOS)
                     confirmCompact = true
                     #else
@@ -697,7 +874,7 @@ struct SessionChips: KLView {
                         Text("\(percent)%").font(.chip.monospacedDigit())
                     }
                     .foregroundStyle(.secondary)
-                    .chipFace(height: height, hPad: 8)
+                    .chipFace(height: height, hPad: 8, selected: activeChip == "context")
                 }
                 .buttonStyle(PressableStyle())
                 .allowsHitTesting(session.can("compact") || session.can("context"))
@@ -716,7 +893,7 @@ struct SessionChips: KLView {
             if session.can("goal"), session.canReply { GoalChip(key: key, session: session) }
             TodoChip(todos: chat.todos, action: onTodos)
             if session.subagents > 0, session.can("subagents") {
-                ToolChip(symbol: "point.3.connected.trianglepath.dotted", text: L("子 agent %@", "\(session.subagents)"), action: onAgents)
+                ToolChip(symbol: "point.3.connected.trianglepath.dotted", text: L("子 agent %@", "\(session.subagents)"), id: "agents", action: onAgents)
             }
             // 会话里的终端（开在会话所在的电脑上）：点开从底下升起终端面板，角标是开着几个
             if session.can("term") { TerminalChip(session: session, chat: chat) }
@@ -738,7 +915,7 @@ struct SessionChips: KLView {
                 // 压缩上下文：电脑端说有才能点（caps）
                 Button {
                     // 电脑端能给上下文构成的：点开看被什么占着（压缩按钮在里面）；老版本电脑端照旧直接问要不要压缩
-                    if session.can("context") { showContext = true; return }
+                    if session.can("context") { if let onContext { onContext() } else { showContext = true }; return }
                     #if os(iOS)
                     confirmCompact = true
                     #else
@@ -750,7 +927,7 @@ struct SessionChips: KLView {
                         Text("\(percent)%").font(.chip.monospacedDigit())
                     }
                     .foregroundStyle(.secondary)
-                    .chipFace(height: height, hPad: 8)
+                    .chipFace(height: height, hPad: 8, selected: activeChip == "context")
                 }
                 .buttonStyle(PressableStyle())
                 .allowsHitTesting(session.can("compact") || session.can("context"))
@@ -782,7 +959,7 @@ struct SessionChips: KLView {
         let mode = model.permissionMode(key)
         let tune = ModelLabel.parts(model, key)
         if session.can("mode") {
-            ToolChip(symbol: mode?.symbol ?? "exclamationmark.shield", text: mode?.title ?? L("跳过确认"), action: onMode)
+            ToolChip(symbol: mode?.symbol ?? "exclamationmark.shield", text: mode?.title ?? L("跳过确认"), id: "mode", action: onMode)
         }
         if session.can("model") {
             Button(action: onModel) {
@@ -791,7 +968,7 @@ struct SessionChips: KLView {
                     if let effort = tune.effort { Text(effort).foregroundStyle(.secondary) }
                 }
                 .font(.chip).lineLimit(1)
-                .chipFace(height: height)
+                .chipFace(height: height, selected: activeChip == "model")
             }
             .buttonStyle(PressableStyle())
         }
@@ -845,7 +1022,13 @@ struct PanelTile: KLView {
 
     var klBody: some View {
         VStack(spacing: size < 40 ? 4 : 7) {
-            TarsIcon(symbol: symbol, size: size)
+            // 液态玻璃按钮（11-29 反馈：面板里的按钮都改液态玻璃，同首页各块）
+            Image(systemName: symbol)
+                .symbolRenderingMode(.hierarchical)
+                .font(.system(size: size * 0.44, weight: .semibold))
+                .foregroundStyle(Theme.claude)
+                .frame(width: size, height: size)
+                .pageGlass(in: RoundedRectangle(cornerRadius: size * 0.3, style: .continuous))
             Text(title).font(size < 40 ? .ui(.caption2) : .ui(.caption)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
         }
         .frame(maxWidth: .infinity)
@@ -1064,7 +1247,7 @@ struct TodoChip: KLView {
     var klBody: some View {
         let done = todos.filter { $0["status"]?.string == "completed" }.count
         if !todos.isEmpty, done < todos.count {
-            ToolChip(symbol: "checklist", text: L("任务 %@/%@", "\(done)", "\(todos.count)"), action: action)
+            ToolChip(symbol: "checklist", text: L("任务 %@/%@", "\(done)", "\(todos.count)"), id: "todos", action: action)
         }
     }
 }

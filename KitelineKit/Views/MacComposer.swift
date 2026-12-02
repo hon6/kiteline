@@ -195,7 +195,8 @@ struct MacComposer: KLView {
         guard enabled else { return }
         guard !text.isEmpty || !attachments.isEmpty else {
             // 空着输入框按回车：有排队的消息就把最前面一条马上发出去（强插），再按再发下一条；没有排队的什么也不做（同手机 Composer.send）
-            if group == nil, let first = chat.queueRows(session).first, !jumping {
+            // 还在发往电脑的那条（sending）跳过：它还没进电脑的队列，强插只会回「已发给 Claude」（12-01）
+            if group == nil, let first = chat.queueRows(session).first(where: { !$0.sending }), !jumping {
                 jumping = true
                 Task {
                     await model.queueAction(key, first.id, "now")

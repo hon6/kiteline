@@ -436,7 +436,7 @@ struct GlanceBoard: KLView {
             }
             .padding(large ? 18 : 14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .cardSurface(glass: large, surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
         .buttonStyle(PressableStyle())
@@ -457,7 +457,7 @@ struct GlanceBoard: KLView {
             cell("error", L("出错"), counts.error, dot: Theme.removed)
         }
         .padding(.vertical, 4)
-        .background(surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .cardSurface(glass: large, surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
     private var divider: some View {
@@ -499,11 +499,11 @@ struct GlanceBoard: KLView {
         return HStack(spacing: 8) {
             GlanceLink(symbol: "sun.max.fill", title: L("今日动态"),
                        value: today.map { $0.prompts > 0 ? "\($0.prompts)" : "" } ?? "",
-                       alert: (today?.testFailed ?? 0) > 0, surface: surface) { open(.today) }
+                       alert: (today?.testFailed ?? 0) > 0, surface: surface, glass: large) { open(.today) }
             GlanceLink(symbol: "folder.fill", title: L("项目"),
                        value: projects.isEmpty ? "" : "\(projects.count)",
-                       alert: false, surface: surface) { open(.projects) }
-            GlanceLink(symbol: "clock.arrow.circlepath", title: L("历史"), value: "", alert: false, surface: surface) { open(.history) }
+                       alert: false, surface: surface, glass: large) { open(.projects) }
+            GlanceLink(symbol: "clock.arrow.circlepath", title: L("历史"), value: "", alert: false, surface: surface, glass: large) { open(.history) }
         }
     }
 }
@@ -525,6 +525,7 @@ private struct GlanceLink: KLView {
     let value: String
     let alert: Bool
     var surface: Color = Theme.tile
+    var glass = false
     let action: () -> Void
 
     var klBody: some View {
@@ -538,7 +539,7 @@ private struct GlanceLink: KLView {
             }
             .padding(.horizontal, 10)
             .frame(maxWidth: .infinity, minHeight: 40)
-            .background(surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .cardSurface(glass: glass, surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(PressableStyle())
@@ -698,7 +699,7 @@ struct OverviewPage: KLView {
                             StatCard(value: "\(today.files)", label: L("个文件", plural: "%lld 个文件", count: today.files), sub: L("%lld 个项目", count: today.projects)),
                             StatCard(value: "\(today.testRuns)", label: L("次测试", plural: "测试 %lld 次", count: today.testRuns), sub: today.testFailed > 0 ? L("失败 %@ 次", "\(today.testFailed)") : L("全部通过"),
                                      tone: today.testFailed > 0 ? .bad : .plain),
-                        ], columns: 4)
+                        ], columns: 4, glass: true)
                     }
                     .buttonStyle(PressableStyle())
                 }
@@ -731,7 +732,7 @@ struct OverviewPage: KLView {
                         .buttonStyle(RowButtonStyle())
                 }
             }
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .cardGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous))   // 同项目页的液态玻璃块（11-29）
             .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
     }

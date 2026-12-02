@@ -187,6 +187,7 @@ class MobileServer:
         # 正在送的消息（「会话 + 消息 id」→ {done, response}）：手机 10 秒等不到回应会拿同一个 id 重发，这边可能还在送
         #（后台通道卡住时要十来秒）；只记「送完的」认不出来，同一条会被投两遍
         self._pending_sends = {}
+        self._unsure_sends = {}       # 送达结果不明的消息（「会话 + 消息 id」→ 第一次发出的时刻）：同一条再来时先核对到了没有（r_send）
         self._pending_lock = threading.Lock()
         self._last_state = ""
         # 上一份广播出去的完整状态和它的序号（同 Mac 版 MobileServer.lastState / stateSeq）：连接时带 patch=1 的客户端
@@ -999,12 +1000,28 @@ def r_send(s, request, *_):
     result = None
     try:
         # 登记之后的每一步都在这个 try 里：中途出什么错，等着同一条结果的重发请求都会被放行
-        log.write("手机发往「%s」：%s（图 %d 张）" % (record.snap.get("name"), str(text)[:60], len(attachments)))
-        outcome = delivery.send(text, attachments, record, source, submit, s.siblings(record))
+        # 这条以前发过、结果不明（上一次没等到回音，或客户端在「对话中未出现这条消息」上点了重新发送）：先看对话记录和排队列表，
+        # 已经到了就不再发，Claude 不会收到两遍（12-02：连接抖动时消息被误标成未出现，重发后排队列表里成了两份）
+        with s._pending_lock:
+            s._unsure_sends = {k: v for k, v in s._unsure_sends.items() if stamp - v < 1800}
+            before = s._unsure_sends.get(cid) if cid else None
+        if before is None and isinstance(body.get("recheck"), (int, float)) and not isinstance(body.get("recheck"), bool):
+            before = body["recheck"] / 1000.0
+        if before is not None and delivery.landed(str(text), before, record, source) is True:
+            log.write("手机重发的消息对话里已经有了（%s），不再投递" % str(text)[:40])
+            outcome = delivery.Outcome(True, True, "这条消息已经送达，没有重复发送")
+            outcome["landed"] = True   # 客户端据此撤掉这条的占位、提示没有重复发送
+        else:
+            log.write("手机发往「%s」：%s（图 %d 张）" % (record.snap.get("name"), str(text)[:60], len(attachments)))
+            outcome = delivery.send(text, attachments, record, source, submit, s.siblings(record))
         result = dict(outcome)
     finally:
         if cid:
             with s._pending_lock:
+                if result is not None and result.get("ok"):
+                    s._unsure_sends.pop(cid, None)
+                elif result is not None and result.get("unsure"):
+                    s._unsure_sends.setdefault(cid, stamp)
                 if result is not None and result.get("ok"):
                     s._recent_sends[cid] = (time.time(), dict(result))   # 先记「送过」再撤「在送」，中间没有空档
                 entry = s._pending_sends.pop(cid, None)
@@ -1096,7 +1113,10 @@ def r_queue(s, request, *_):
     log.write("手机调整「%s」的排队消息：%s" % (record.snap.get("name"), action))
     on = body.get("on") if isinstance(body.get("on"), bool) else None
     outcome = delivery.queue(action, qid, text, direction, record, source, s.siblings(record), on)
-    return Response.json({"ok": outcome.ok, "message": outcome["message"]}, 200 if outcome.ok else 409)
+    reply = {"ok": outcome.ok, "message": outcome["message"]}
+    if outcome.get("gone"):
+        reply["gone"] = True   # 这条已经不在电脑的队列里，客户端撤掉这一行
+    return Response.json(reply, 200 if outcome.ok else 409)
 
 
 def r_close(s, request, *_):
@@ -1163,6 +1183,46 @@ def r_voice(s, request, *_):
     record, source = s.resolve(request)
     if mode == "send" and not record:
         return Response.error("会话不存在或已结束", 404)
+    # 同 r_send：手机换网络时同一段录音会换路重发（12-01 一句「都可以」进了会话 5 遍），按消息 id 去重
+    cid = "%s|%s" % (record.key, body["cid"]) if mode == "send" and body.get("cid") else None
+    if not cid:
+        return _voice_work(s, record, source, mode, audio, mime, duration, attachments)
+    stamp = time.time()
+    with s._pending_lock:
+        s._recent_sends = {k: v for k, v in s._recent_sends.items() if stamp - v[0] < 600}
+        sent = s._recent_sends.get(cid)
+        first = None if sent else s._pending_sends.get(cid)
+        if not sent and first is None:
+            s._pending_sends[cid] = {"done": threading.Event(), "response": None}
+    if sent:
+        log.write("手机重发的语音已经送过（%s），不再投递" % cid[-12:])
+        return Response.json(dict(sent[1], duplicate=True))
+    if first is not None:
+        log.write("手机重发的语音还在转写或送达途中（%s），等那一次的结果，不再投递" % cid[-12:])
+        first["done"].wait(90)
+        payload = dict(first["response"] or {"ok": False, "submitted": False, "message": "消息仍在送达途中，请稍后在对话中确认"})
+        payload["duplicate"] = True
+        return Response.json(payload, 200 if payload.get("ok") else 409)
+    payload = None
+    try:
+        response = _voice_work(s, record, source, mode, audio, mime, duration, attachments)
+        try:
+            payload = json.loads(response.body)
+        except (ValueError, TypeError, AttributeError):
+            payload = None
+        return response
+    finally:
+        with s._pending_lock:
+            if isinstance(payload, dict) and payload.get("ok"):
+                s._recent_sends[cid] = (time.time(), dict(payload))
+            entry = s._pending_sends.pop(cid, None)
+        if entry:
+            entry["response"] = payload if isinstance(payload, dict) else None
+            entry["done"].set()
+
+
+def _voice_work(s, record, source, mode, audio, mime, duration, attachments):
+    """转写这段录音；mode send 时再发给会话"""
     path = s.app.voices.save_audio(audio, mime)
     try:
         text = s.app.transcribe(path)

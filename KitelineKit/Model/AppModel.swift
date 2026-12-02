@@ -1128,8 +1128,18 @@ final class AppModel: KLObservable {
 
     /// 「对话中未出现这条消息」时重新发送：换个请求编号（电脑那头按编号去重），发的时刻也重记（回显按这个时刻往后认）
     func resend(_ key: String, _ id: String) {
+        // 这条其实还排在电脑的队列里（连接抖了一下被误标成「未出现」）：不再发一遍，免得队列里出现两份（12-02），改回排队中
+        if let p = chat(key).pending.first(where: { $0.id == id }), let qid = p.qid,
+           session(key)?.queue?.contains(where: { $0.id == qid }) == true {
+            chat(key).update(id) { $0.state = .later; $0.seen = true }
+            trackQueued(key, id)
+            flash(L("这条消息仍在排队，Claude 完成当前这一步后会读到"))
+            return
+        }
         chat(key).update(id) {
             $0.attempt += 1
+            // 第一次发出的时刻带给电脑：它先核对对话记录，其实已经到了的不再发一遍
+            $0.recheck = $0.recheck ?? $0.at
             $0.at = Date().timeIntervalSince1970 * 1000
         }
         retry(key, id)
@@ -1144,7 +1154,7 @@ final class AppModel: KLObservable {
             if let audio = p.audio {
                 reply = try await api.post("/api/voice", ["key": key], body: [
                     "data": audio.base64EncodedString(), "mime": "audio/wav", "duration": p.voice ?? 0,
-                    "mode": "send", "images": p.payload, "files": p.filePayload,
+                    "mode": "send", "images": p.payload, "files": p.filePayload, "cid": p.cid,
                 ])
                 if let text = reply["text"] as? String {
                     chat.update(id) { $0.text = text }
@@ -1154,10 +1164,17 @@ final class AppModel: KLObservable {
                     chat.settleAgain()
                 }
             } else {
-                reply = try await api.post(live ? "/api/send" : "/api/resume", ["key": key],
-                                           body: ["text": p.text, "images": p.payload, "files": p.filePayload, "override": p.override, "cid": p.cid])
+                var body: [String: Any] = ["text": p.text, "images": p.payload, "files": p.filePayload, "override": p.override, "cid": p.cid]
+                if let recheck = p.recheck { body["recheck"] = recheck }
+                reply = try await api.post(live ? "/api/send" : "/api/resume", ["key": key], body: body)
             }
             queuedAttempts[id] = nil
+            // 重新发送时电脑核对出这条早已在对话里（没有再投递）：占位撤掉，说一声
+            if reply["landed"] as? Bool == true {
+                chat.pending.removeAll { $0.id == id }
+                flash(reply["message"] as? String ?? L("这条消息已经送达，没有重复发送"))
+                return
+            }
             let submitted = reply["submitted"] as? Bool ?? false
             let later = submitted && reply["later"] as? Bool ?? false
             chat.update(id) {
@@ -1195,10 +1212,16 @@ final class AppModel: KLObservable {
         Task { [weak self] in
             try? await Task.sleep(seconds: 120)
             var idle = 0
+            var missing = 0
             while true {
                 guard let self, let chat = self.chats[key], let p = chat.pending.first(where: { $0.id == id }),
                       !p.isFailed, p.state != .unconfirmed, p.state != .queued else { return }
-                let busy = self.session(key).map { $0.isBusy || $0.isWaiting } ?? false
+                // 会话暂时不在列表里（电脑和那台设备的连接断了、正在重连）不算空闲：以前这时也计数，连接抖两下占位就被撤掉、
+                // 排队的被标成「未出现」（同 trackQueued，12-02）。十分钟都没回来（会话结束了）才照空闲处理
+                let session = self.session(key)
+                missing = session == nil ? missing + 1 : 0
+                if session == nil, missing < 60 { idle = 0; try? await Task.sleep(seconds: 10); continue }
+                let busy = session.map { $0.isBusy || $0.isWaiting } ?? false
                 idle = busy ? 0 : idle + 1
                 if idle >= 2 {
                     if p.state == .later { chat.update(id) { $0.state = .unconfirmed } } else { chat.pending.removeAll { $0.id == id } }
@@ -1215,12 +1238,23 @@ final class AppModel: KLObservable {
         Task { [weak self] in
             var waited = 0.0
             var idle = 0
+            var missing = 0
             while true {
                 try? await Task.sleep(seconds: 2)
                 waited += 2
                 guard let self, let chat = self.chats[key], let p = chat.pending.first(where: { $0.id == id }), p.state == .later else { return }
-                let session = self.session(key)
-                if let queue = session?.queue {
+                // 会话暂时不在列表里（电脑和那台设备的连接断了、正在重连）：什么都判断不了，等它回来。
+                // 以前这时也算「空闲没回显」，而且计数从不清零，连接抖几下就把还在排队的消息标成「未出现」，用户点重新发送后队列里成了两份（12-02）
+                guard let session = self.session(key) else {
+                    idle = 0
+                    missing += 1
+                    // 十分钟都没回来（会话结束了）：标出来让用户决定，不一直挂着
+                    if missing >= 300 { chat.update(id) { $0.state = .unconfirmed }; return }
+                    continue
+                }
+                missing = 0
+                if let queue = session.queue {
+                    idle = 0
                     if queue.contains(where: { $0.id == p.qid }) {
                         if !p.seen { chat.update(id) { $0.seen = true } }
                     } else if p.seen || waited > 15 {
@@ -1229,7 +1263,7 @@ final class AppModel: KLObservable {
                     }
                     continue
                 }
-                let busy = session.map { $0.isBusy || $0.isWaiting } ?? false
+                let busy = session.isBusy || session.isWaiting
                 idle = busy ? 0 : idle + 1
                 if idle >= 10 {
                     chat.update(id) { $0.state = .unconfirmed }
@@ -1276,6 +1310,19 @@ final class AppModel: KLObservable {
                 }
                 flash(reply["message"] as? String ?? L("已中断当前这一步，排队的消息马上发送"))
             }
+            return true
+        } catch let error as APIError where error.data["gone"] as? Bool == true {
+            // 电脑那边这条已经不在队列里了（多半已交给 Claude，对话里会出现）：撤掉这一行，本机记下的那条改成已发送。
+            // 以前这台设备手里的队列没跟上时，这一行一直挂着，删除、强插都只回「已发给 Claude」（12-01）
+            chat.queueDraft = nil
+            let now = Date()
+            chat.queueGone = chat.queueGone.filter { now.timeIntervalSince($0.value) < 120 }
+            chat.queueGone[qid] = now
+            for p in chat.pending where p.state == .later && (p.qid ?? p.id) == qid {
+                chat.update(p.id) { $0.state = .sent }
+                expirePending(key, p.id)
+            }
+            flash(error.message)
             return true
         } catch {
             chat.queueDraft = nil

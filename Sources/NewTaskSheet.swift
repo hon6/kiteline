@@ -295,7 +295,7 @@ struct NewTaskSheet: KLView {
 
     /// 共享来的文件：一排小卡片，能移除
     private var fileChips: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        KiteHScroll {   // 鼠标滚轮也能横着滚（见 WheelToHorizontal）
             HStack(spacing: 8) {
                 ForEach(files) { file in
                     HStack(spacing: 6) {
