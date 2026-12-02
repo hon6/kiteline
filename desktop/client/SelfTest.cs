@@ -63,6 +63,23 @@ static class SelfTest
                     if (Model.ProjectList.Items.FirstOrDefault(x => x.Name == arg) is { } chosen) { Model.Layout.OpenProject = chosen.Id; Model.ProjectSpaces.Switch(chosen.Id); }
                     else Console.WriteLine("project：没有项目 " + arg + "（有 " + string.Join("、", Model.ProjectList.Items.Select(x => x.Name)) + "）");
                     break;
+                // 状态栏的悬浮额度面板：fakelimits[:fable] 把额度和今日用量换成样例（fable 带一条 Fable 单算的周额度）；
+                // limitshover 把面板开出来（离屏没有鼠标可移，走的是鼠标停上去时的同一个 ShowHover）
+                case "fakelimits":
+                {
+                    var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    string W(string kind, int percent, double hours) => $"{{\"kind\":\"{kind}\",\"percent\":{percent},\"resetsAt\":{now + (long)(hours * 3_600_000)}}}";
+                    var vm = arg == "fable" ? $"{W("seven_day", 33, 66)},{W("seven_day_overage_included", 82, 66)}" : $"{W("five_hour", 86, 1)},{W("seven_day", 57, 130)}";
+                    var json = $"{{\"devices\":[{{\"sourceId\":\"local\",\"name\":\"本机\",\"local\":true,\"agents\":["
+                        + $"{{\"agent\":\"claude-code\",\"at\":{now - 180_000},\"windows\":[{W("five_hour", 42, 2.5)},{W("seven_day", 68, 20)}]}},"
+                        + $"{{\"agent\":\"codex\",\"at\":{now - 1_500_000},\"plan\":\"plus\",\"windows\":[{W("five_hour", 18, 3.5)},{W("seven_day", 35, 90)}]}},"
+                        + $"{{\"agent\":\"deepseek-harness\",\"at\":{now - 300_000},\"windows\":[],\"balances\":[{{\"currency\":\"CNY\",\"amount\":\"18.52\",\"kind\":\"main\"}},{{\"currency\":\"CNY\",\"amount\":\"5\",\"kind\":\"bonus\"}}]}}]}},"
+                        + $"{{\"sourceId\":\"vm\",\"name\":\"虚拟机\",\"local\":false,\"agents\":[{{\"agent\":\"claude-code\",\"at\":{now - 60_000},\"plan\":\"{(arg == "fable" ? "max" : "")}\",\"windows\":[{vm}]}}]}}]}}";
+                    foreach (var bar in window.GetVisualDescendants().OfType<Views.StatusBar>().ToList())
+                        bar.SeedForTest(Views.LimitDevice.ParseAll(J.Parse(System.Text.Encoding.UTF8.GetBytes(json))), (83.84, 1_260_000, 356, 577_900_000));
+                    break;
+                }
+                case "limitshover": foreach (var bar in window.GetVisualDescendants().OfType<Views.StatusBar>().ToList()) bar.ShowHover(); break;
                 case "popup": Views.PagePopup.Show(arg == "usage" ? Model.MainModel.UsageId : Model.MainModel.TodayId); break;
                 case "tab": main.ListTab = arg; break;                                                          // 左边栏页签：sessions / groups / tabgroups
                 case "tabgroup": if (TabGroupState.Shared.Items.FirstOrDefault(x => x.Name == arg) is { } tg) TabGroupState.Shared.Activate(tg.Id); break;   // 切到这组（按名字）

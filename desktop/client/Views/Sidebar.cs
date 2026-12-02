@@ -939,8 +939,20 @@ public sealed class SidebarTilesModel
         Load();
     }
 
+    /// 自测用：额度和今日用量换成样例，之后不再问后台（不然下一次例行读取又换回去）
+    public void SeedForTest(List<LimitDevice> limits, (double Cost, double Output, double Requests, double Tokens) usage)
+    {
+        seeded = true;
+        Limits = limits;
+        Usage = usage;
+        Changed?.Invoke();
+    }
+
+    bool seeded;
+
     public async void Load()
     {
+        if (seeded) return;
         var api = AppModel.Shared.Api;
         try
         {
@@ -956,6 +968,7 @@ public sealed class SidebarTilesModel
 
     async void LoadLimits()
     {
+        if (seeded) return;
         await FetchLimits();
         Changed?.Invoke();
     }

@@ -1,6 +1,9 @@
 using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
@@ -242,6 +245,7 @@ public sealed class StatusBar : Border
         var phoneTimer = new DispatcherTimer(TimeSpan.FromSeconds(10), DispatcherPriority.Background, (_, _) => RefreshPhones());
         AttachedToVisualTree += (_, _) => { timer.Start(); phoneTimer.Start(); RefreshPhones(); Sample(); };
         DetachedFromVisualTree += (_, _) => { timer.Stop(); phoneTimer.Stop(); };
+        SetUpHover();
         tiles.Start();
         BuildLeft();
         BuildRight();
@@ -277,7 +281,7 @@ public sealed class StatusBar : Border
         catch { }
     }
 
-    static Tap Item(Control content, string tip, Action? action) =>
+    static Tap Item(Control content, string? tip, Action? action) =>
         (Tap)new Tap(content, action, 4) { Height = 20, Padding = new Thickness(6, 0), VerticalAlignment = VerticalAlignment.Center }.Keys("Transparent", "Fill08").Tip(tip);
 
     void BuildLeft()
@@ -301,24 +305,76 @@ public sealed class StatusBar : Border
         left.Content = row;
     }
 
+    /// 今天的 token 和各台电脑的额度那几段：鼠标停在上面浮出完整的额度面板（LimitsHover），所以各段不再出一行文字提示。
+    /// 这一层一直留着（读数到了只换里面那一排），不然面板开着的时候一刷新就被收掉
+    readonly Panel usageGroup = new();
+    readonly ContentControl usageRow = new();
+    Popup? hover;
+    DispatcherTimer? hoverDelay;
+
+    void SetUpHover()
+    {
+        hover = new Popup
+        {
+            PlacementTarget = usageGroup, Placement = PlacementMode.Top, VerticalOffset = LimitsHover.Margin - 6,
+            IsLightDismissEnabled = false, IsHitTestVisible = false, WindowManagerAddShadowHint = false,
+        };
+        usageGroup.Children.Add(usageRow);
+        usageGroup.Children.Add(hover);
+        hoverDelay = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+        hoverDelay.Tick += (_, _) => { hoverDelay.Stop(); if (usageGroup.IsPointerOver) ShowHover(); };
+        usageGroup.PointerEntered += (_, _) => hoverDelay.Start();
+        usageGroup.PointerExited += (_, _) => HideHover();
+        // 点了（打开用量页）就收；里面那一段自己接住了按下，所以在往下传的路上听
+        usageGroup.AddHandler(PointerPressedEvent, (_, _) => HideHover(), RoutingStrategies.Tunnel);
+        DetachedFromVisualTree += (_, _) => HideHover();
+    }
+
+    /// 浮出完整的额度面板（自测也直接调它：离屏没有鼠标可移）
+    public void ShowHover()
+    {
+        if (hover is null) return;
+        hover.Child = LimitsHover.Card(tiles.Limits, tiles.Usage);
+        hover.IsOpen = true;
+    }
+
+    void HideHover()
+    {
+        hoverDelay?.Stop();
+        if (hover is not null) hover.IsOpen = false;
+    }
+
+    /// 自测用：状态栏的额度和今日用量换成样例
+    public void SeedForTest(List<LimitDevice> limits, (double Cost, double Output, double Requests, double Tokens) usage) => tiles.SeedForTest(limits, usage);
+
     void BuildRight()
     {
         var row = Ui.H(2);
+        var usage = Ui.H(2);
         if (tiles.Usage is { Tokens: > 0 } u)
-            row.Children.Add(Item(Ui.Text(L("今日 %@ token", UsageFormat.Compact(u.Tokens)), 11, color: "Text2").Digits(), L("今日用量：点击查看"), () => PagePopup.Show(MainModel.UsageId)));
+            usage.Children.Add(Item(Ui.Text(L("今日 %@ token", UsageFormat.Compact(u.Tokens)), 11, color: "Text2").Digits(), null, () => PagePopup.Show(MainModel.UsageId)));
         foreach (var device in tiles.Limits)
         {
             var parts = new List<Control>();
             foreach (var agent in device.Agents)
-                foreach (var w in agent.Windows.Where(w => w.Kind is "five_hour" or "seven_day" or "day").Take(2))
+                // 按模型单算的周额度（Fable、Opus）也排上：它常常比「本周」先到顶
+                foreach (var w in agent.Windows.Where(w => w.Kind is "five_hour" or "seven_day" or "day" || LimitWindow.WeeklyModel(w.Kind) is not null).Take(3))
                 {
                     var pct = Math.Round(w.Percent);
                     parts.Add(Ui.Text($"{w.Label} {pct:0}%", 11, color: pct >= 80 ? "Red" : "Text2").Digits());
                 }
             if (parts.Count == 0) continue;
             var name = device.Local ? L("本机") : Lang.Machine(device.Name);
-            row.Children.Add(Item(Ui.H(5, [Ui.Text(name, 11, FontWeight.Medium, "Text2"), .. parts]), L("各台电脑的订阅额度：点击查看用量"), () => PagePopup.Show(MainModel.UsageId)));
+            usage.Children.Add(Item(Ui.H(5, [Ui.Text(name, 11, FontWeight.Medium, "Text2"), .. parts]), null, () => PagePopup.Show(MainModel.UsageId)));
         }
+        // 一段都没有（没连上、今天还没用量）时给一段「今日用量」，面板里说明什么时候有额度
+        if (usage.Children.Count == 0)
+            usage.Children.Add(Item(Ui.Text(L("今日用量"), 11, color: "Text2"), null, () => PagePopup.Show(MainModel.UsageId)));
+        usageRow.Content = usage;
+        if (usageGroup.Parent is Panel old) old.Children.Remove(usageGroup);
+        row.Children.Add(usageGroup);
+        // 面板开着的时候读数到了：当场换成新的
+        if (hover is { IsOpen: true }) hover.Child = LimitsHover.Card(tiles.Limits, tiles.Usage);
         row.Children.Add(Item(Ui.Sym("arrow.clockwise", 10.5, tiles.LimitsBusy ? "Accent" : "Text2"), L("刷新额度和今日用量"), tiles.RefreshLimits));
         right.Content = row;
     }

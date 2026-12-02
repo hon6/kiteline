@@ -239,6 +239,54 @@ public static class LimitsBoard
     }
 }
 
+/// 鼠标停在状态栏额度那几段上时浮出来的完整额度面板（同 Mac 版 TarsLimitsPanel，12-02 起）：顶上今天的 token 总数和花费，
+/// 下面每台电脑每家 agent 一格——各个额度窗口（含 Fable、Opus 单算的周额度）一根横条带重置时间，按量付费的给余额；
+/// 每格上面一条通栏细线。外面留一圈透明的放阴影（Margin）
+public static class LimitsHover
+{
+    public const double Width = 348;
+    const double Inset = 14;
+    /// 面板外面那圈透明的（阴影画在里面）
+    public const double Margin = 16;
+
+    public static Control Card(List<LimitDevice> devices, (double Cost, double Output, double Requests, double Tokens)? usage)
+    {
+        Control Line() => Ui.Rule().Margin(-Inset, 0, -Inset, 0);
+        var head = Ui.H(6,
+            Ui.Sym("chart.bar.fill", 11, "Accent"),
+            Ui.Text(L("今日用量"), 13, FontWeight.SemiBold),
+            new Spacer(8),
+            usage is { Tokens: > 0 } u ? Ui.Text(L("%@ token", UsageFormat.Compact(u.Tokens)), 13, FontWeight.SemiBold).Digits() : null);
+        var stack = Ui.VFill(12, Ui.VFill(3, head,
+            usage is { } d ? Ui.Text(L("%@ · %@ 输出 · %@ 次", UsageFormat.Money(d.Cost), UsageFormat.Compact(d.Output), (int)d.Requests), 11, color: "Text2").Digits() : null));
+        if (devices.Count == 0)
+        {
+            stack.Children.Add(Line());
+            stack.Children.Add(Ui.Text(L("Claude Code 回复后显示 5 小时与本周额度"), 11, color: "Text2").Wrap());
+        }
+        else
+            foreach (var block in LimitsBoard.Blocks(devices, compact: true))
+            {
+                stack.Children.Add(Line());
+                stack.Children.Add(block);
+            }
+        stack.Children.Add(Line());
+        stack.Children.Add(Ui.H(4,
+            Ui.Text(L("额度随每次回复更新"), 10.5, color: "Text3"),
+            new Spacer(8),
+            Ui.Text(L("点击查看用量报表"), 10.5, color: "Text3"),
+            Ui.Sym("chevron.right", 8, "Text3")).Margin(0, -2, 0, 0));
+        var card = new Border { CornerRadius = new CornerRadius(12), Padding = new Thickness(Inset), BorderThickness = new Thickness(1), Child = stack }
+            .Res(Border.BackgroundProperty, "Menu").Res(Border.BorderBrushProperty, "Separator");
+        // 阴影单独一层垫在后面：元素自己带 BoxShadow 时后画的子元素会被吞掉（见 BrowserViews）
+        var shadow = new Border { CornerRadius = new CornerRadius(12), Background = Brushes.Transparent, BoxShadow = BoxShadows.Parse("0 4 14 0 #2E000000") };
+        var panel = new Panel { Width = Width, Margin = new Thickness(Margin), IsHitTestVisible = false, Children = { shadow, card } };
+        // 弹出层是另一棵树，不跟主窗口的字体走：自己套上「设置 → 外观」里选的字体
+        Avalonia.Controls.Documents.TextElement.SetFontFamily(panel, Look.Family);
+        return panel;
+    }
+}
+
 /// 侧栏「今日用量」大卡片（同 Mac 版 SidebarLimitsTile，10-31）：右上角今天的 token 总数，下面各台电脑的额度条，花费这些明细点进去看；
 /// 还没有额度读数时退回一行今天的花费
 public sealed class SidebarLimitsTile : Tap

@@ -249,7 +249,7 @@ struct LimitsBoard: KLView {
             VStack(alignment: .leading, spacing: bleed > 0 ? 12 : 10) {
                 ForEach(Array(blocks.enumerated()), id: \.offset) { index, item in
                     if bleed > 0 {
-                        Rectangle().fill(Color.primary.opacity(0.1)).frame(height: 0.5).padding(.horizontal, -bleed)
+                        LimitsRule().padding(.horizontal, -bleed)
                     } else if index > 0 {
                         Divider().opacity(0.6)
                     }
@@ -294,6 +294,18 @@ struct LimitsBoard: KLView {
                 }
             }
         }
+    }
+}
+
+/// 额度面板里的通栏细线。iPhone 上半点（视网膜屏正好 1 像素）；Mac 上画 1 点、颜色减淡：半点的线落在半个像素上、
+/// 或者屏幕是 1x 的时候会整条不见（12-02 悬浮额度面板离屏渲染隔一条丢一条）
+struct LimitsRule: KLView {
+    var klBody: some View {
+        #if os(macOS)
+        Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 1)
+        #else
+        Rectangle().fill(Color.primary.opacity(0.1)).frame(height: 0.5)
+        #endif
     }
 }
 

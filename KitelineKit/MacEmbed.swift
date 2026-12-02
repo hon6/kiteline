@@ -294,6 +294,71 @@ public struct TarsLimitsStrip: KLView {
     }
 }
 
+/// 鼠标停在状态栏额度那一段上时浮出来的完整额度面板（Mac 新版界面，12-02 起）：顶上今天的 token 总数和花费，
+/// 下面每台电脑每家 agent 一格——5 小时 / 今日 / 本周 / 本月、按模型单算的周额度（Fable、Opus）各一根横条带重置时间，
+/// 按量付费的给余额；还没有读数的电脑写明原因。底（玻璃、圆角）由外面套
+public struct TarsLimitsPanel: KLView {
+    private let devices: [LimitDevice]
+    private let tokens: String
+    private let detail: String
+
+    /// 面板里内容到边的距离；额度条之间的分隔线按它画到边
+    public static let inset: CGFloat = 14
+    public static let width: CGFloat = 348
+
+    /// tokens：「577.9M token」，今天还没有用量给空；detail：「¥83.84 · 1.2M 输出 · 356 次」，没有给空
+    public init(json: Data?, tokens: String, detail: String) {
+        devices = json.flatMap { try? JSONDecoder().decode(LimitsPayload.self, from: $0) }?.devices ?? []
+        self.tokens = tokens
+        self.detail = detail
+    }
+
+    public var klBody: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: SideMetric.gap) {
+                    Image(systemName: "chart.bar.fill").font(.app(size: SideMetric.Text.caption)).foregroundStyle(Theme.claude)
+                    Text("今日用量").font(.app(size: SideMetric.Text.title, weight: .semibold))
+                    Spacer(minLength: 8)
+                    if !tokens.isEmpty {
+                        Text(tokens).font(.app(size: SideMetric.Text.title, weight: .semibold).monospacedDigit())
+                    }
+                }
+                if !detail.isEmpty {
+                    Text(detail).font(.app(size: SideMetric.Text.caption).monospacedDigit()).foregroundStyle(.secondary)
+                }
+            }
+            if devices.isEmpty {
+                line
+                Text("Claude Code 回复后显示 5 小时与本周额度")
+                    .font(.app(size: SideMetric.Text.caption)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                // bleed：每一格上面一条通栏细线（第一条正好把标题和额度分开）
+                LimitsBoard(devices: devices, compact: true, bleed: Self.inset)
+            }
+            line
+            HStack(spacing: 4) {
+                Text("额度随每次回复更新")
+                Spacer(minLength: 8)
+                Text("点击查看用量报表")
+                Image(systemName: "chevron.right").font(.app(size: 8, weight: .semibold))
+            }
+            .font(.app(size: SideMetric.Text.meta))
+            .foregroundStyle(.tertiary)
+            .padding(.top, -2)
+        }
+        .lineLimit(1)
+        .padding(Self.inset)
+        .frame(width: Self.width, alignment: .leading)
+        .tint(Theme.claude)
+    }
+
+    private var line: some View {
+        LimitsRule().padding(.horizontal, -Self.inset)
+    }
+}
+
 /// 左边栏「待办」页：和手机同一个页面；点来源 = 左边栏选中那个会话、滚到那条消息
 public struct TarsTodosView: KLView {
     public init() {}

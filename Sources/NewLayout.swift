@@ -252,7 +252,8 @@ struct StatusBar: KLView {
             }
             Spacer(minLength: 12)
             // 用量：今天的 token 总数、各台电脑各家 agent 的订阅额度；点了看用量报表
-            StatusItem(help: L("今日用量与订阅额度：点击查看用量报表")) { model.selection = KitelineModel.usageID } label: {
+            // 鼠标停上去浮出完整的额度面板（LimitsHover），所以不再出一行文字提示
+            StatusItem(help: L("今日用量与订阅额度：点击查看用量报表"), showsTip: false) { model.selection = KitelineModel.usageID } label: {
                 Image(systemName: "chart.bar")
                 if let usage = stats.usage, usage.tokens > 0 {
                     Text(L("今日 %@", L("%@ token", UsageInfo.compact(Int(usage.tokens))))).monospacedDigit()
@@ -261,6 +262,7 @@ struct StatusBar: KLView {
                 }
                 TarsLimitsStrip(json: stats.limits).padding(.leading, 6)
             }
+            .limitsHover(above: !top)
             .layoutPriority(-1)
             .tourAnchor("status.usage")
             StatusItem(help: L("刷新额度")) { stats.refresh() } label: {
@@ -290,11 +292,17 @@ struct StatusBar: KLView {
 /// 状态栏上的一段：能点的鼠标移上去有浅底
 private struct StatusItem<Content: View>: KLView {
     let help: String
+    /// 鼠标停上去出不出文字说明：自己另有悬浮面板的那一段（用量）不出，说明只留给旁白
+    var showsTip = true
     let action: () -> Void
     @ViewBuilder let label: Content
     @State private var hovering = false
 
     var klBody: some View {
+        if showsTip { button.hoverTip(help) } else { button.accessibilityHint(help) }
+    }
+
+    private var button: some View {
         Button(action: action) {
             HStack(spacing: 4) { label }
                 .padding(.horizontal, SideMetric.gap)
@@ -304,7 +312,6 @@ private struct StatusItem<Content: View>: KLView {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .hoverTip(help)
     }
 }
 
@@ -315,6 +322,12 @@ final class SidebarStats: ObservableObject {
     /// 各台电脑的订阅额度（Limits.collect 的 JSON，交给 KitelineKit 画）
     @Published private(set) var limits: Data?
     @Published private(set) var limitsBusy = false
+
+    /// 自测截图用：直接给样例（usage 的结构同 UsageReport.collect）
+    func inject(limits: [String: Any], usage: [String: Any]) {
+        self.limits = try? JSONSerialization.data(withJSONObject: limits)
+        setUsage(usage)
+    }
 
     func loadUsage() {
         UsageReport.collect(days: 1) { [weak self] in self?.setUsage($0) }

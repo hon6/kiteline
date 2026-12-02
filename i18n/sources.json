@@ -5405,6 +5405,7 @@
  "额度与用量": "HomeWidgets.swift",
  "额度已刷新": "LimitsBoard.swift",
  "额度插件": "ccpulse-watch.py",
+ "额度随每次回复更新": "KitelineKit/MacEmbed.swift",
  "额度：%@": "PluginStore.swift",
  "风筝线": "PeerViews.cs",
  "风筝线：流动的虚线连起最近 15 分钟有往来的会话": "SettingsWindow.cs",

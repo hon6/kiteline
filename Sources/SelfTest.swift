@@ -125,7 +125,7 @@ enum SelfTest {
     }
 
     /// 额度样例（结构同 Limits.collect）：两台电脑，一台 Claude Code + Codex，一台 Claude Code 快用完
-    static func fakeLimits() -> [String: Any] {
+    static func fakeLimits(fable: Bool = false) -> [String: Any] {
         let now = Date().timeIntervalSince1970 * 1000
         func window(_ kind: String, _ percent: Double, _ hours: Double) -> [String: Any] {
             ["kind": kind, "percent": percent, "resetsAt": now + hours * 3_600_000]
@@ -138,7 +138,10 @@ enum SelfTest {
                     ["currency": "CNY", "amount": "18.5200", "kind": "main"], ["currency": "CNY", "amount": "5", "kind": "bonus"]]],
             ]],
             ["sourceId": "vm", "name": "虚拟机", "local": false, "agents": [
-                ["agent": "claude-code", "at": now - 60_000, "windows": [window("five_hour", 86, 1), window("seven_day", 57, 130)]],
+                // fable：账号取消了 5 小时限额、只剩「本周」和 Fable 单算的周额度（同一时刻重置）
+                ["agent": "claude-code", "at": now - 60_000, "plan": fable ? "max" : "",
+                 "windows": fable ? [window("seven_day", 33, 66), window("seven_day_overage_included", 82, 66)]
+                    : [window("five_hour", 86, 1), window("seven_day", 57, 130)]],
             ]],
         ]]
     }
@@ -225,6 +228,14 @@ enum SelfTest {
             // TARS_RENDER_TIMING：打开时选中的时机（daily / weekdays / hourly / once），截定时任务那一行用
             if let timing = env["TARS_RENDER_TIMING"] { NewTaskSheet.initialTiming = timing }
             root = AnyView(NewTaskSheet(attach: images.compactMap { TarsTaskImage.make($0) }).background(Color(nsColor: .windowBackgroundColor)))
+        case "limitspanel":
+            // 状态栏的悬浮额度面板（内容）：TARS_RENDER_FABLE=1 带一条 Fable 单算的周额度；TARS_RENDER_EMPTY=1 还没有读数
+            let env = ProcessInfo.processInfo.environment
+            let limits: [String: Any] = env["TARS_RENDER_EMPTY"] != nil ? ["devices": [Any]()] : fakeLimits(fable: env["TARS_RENDER_FABLE"] != nil)
+            let data = try? JSONSerialization.data(withJSONObject: limits)
+            root = AnyView(TarsLimitsPanel(json: data, tokens: L("%@ token", "577.9M"), detail: L("%@ · %@ 输出 · %@ 次", "$83.84", "1.3M", "356"))
+                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(20).background(Color(nsColor: .windowBackgroundColor)))
         case "usage":
             Limits.inject(fakeLimits())
             UsageReportModel.shared.inject(fakeUsage())
@@ -1156,6 +1167,22 @@ extension SelfTest {
             KiteOverlay.shared.settleForCapture()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { MainActor.assumeIsolated { captureWithChildren(window, to: arg) } }
             delay = 1
+        case "fakelimits":
+            // 状态栏的额度和今日用量换成样例（fakelimits:fable 带一条 Fable 单算的周额度）；之后的例行刷新也给这份
+            let limits = fakeLimits(fable: arg == "fable")
+            Limits.inject(limits)
+            SidebarStats.shared.inject(limits: limits, usage: ["totals": ["cost": 83.84, "output": 1_260_000, "requests": 356, "input": 420_000, "cacheRead": 571_000_000, "cacheWrite": 5_200_000]])
+        case "limitshover":
+            // 状态栏「今日用量」的悬浮额度面板：对着那一段开出来（没有真鼠标，走同一个 show）、另存一张图，记下它和那一段、主窗口的位置
+            let panel = LimitsHoverPanel.showForCapture(above: !KitelineModel.shared.statusOnTop)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { MainActor.assumeIsolated {
+                guard let panel else { return Log.write("[capture] 额度面板没开出来（状态栏不在）") }
+                let anchor = LimitsHoverPanel.lastAnchor.flatMap { view in view.window?.convertToScreen(view.convert(view.bounds, to: nil)) }
+                Log.write("[capture] 额度面板 \(panel.frame.integral)，状态栏那一段 \(anchor?.integral ?? .zero)，主窗口 \(window.frame.integral)")
+                write(panel.contentView, to: arg)
+                composited(panel, to: arg.replacingOccurrences(of: ".png", with: "-live.png"))
+            } }
+            delay = 1.5
         case "hoverrow":
             // 左边栏标题是 arg 的会话卡片画成鼠标停在上面（看右上角的「×」）
             SessionRow.captureHover = arg

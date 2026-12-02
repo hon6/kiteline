@@ -1,5 +1,11 @@
 # Kiteline for Windows and Linux — Release Notes
 
+## 1.0.68（2026-12-02）
+
+### New Features
+
+- **Full plan limits from the status bar** (Windows, Linux, new layout): hover over the usage section of the status bar at the bottom of the window to see a full limits panel with today’s token usage and cost, plus every limit window, reset time, and balance for each agent on each computer. Clicking still opens the usage report.
+
 ## 1.0.67（2026-12-02）
 
 ### Improvements

@@ -1,5 +1,11 @@
 # Kiteline Release Notes
 
+## 3.49.65（2026-12-02）
+
+### New Features
+
+- **Full plan limits from the status bar** (Mac, new layout): hover over the usage section of the status bar at the bottom of the window to see a full limits panel with today’s token usage and cost, plus every limit window, reset time, and balance for each agent on each computer. Clicking still opens the usage report.
+
 ## 3.49.64（2026-12-02）
 
 ### Improvements
