@@ -622,6 +622,23 @@ static class SelfTest
                     var scrollArgs = arg.Split(',');
                     foreach (var view in window.GetVisualDescendants().OfType<Views.ChatView>()) view.SelfTestScrollTo(scrollArgs[0], scrollArgs.Contains("user"));
                     break;
+                case "offline": model.Stop(); break;    // 断开事件流（模拟断网），online 重连：重连时和断网恢复一样重新取开着的对话
+                case "online": model.Start(); break;
+                case "chatstate":   // 正看着的对话：已加载几条、记录里从哪行到哪行、还能不能往上翻（查对话中间缺一段，12-06）
+                    if (main.Selection is string stateKey)
+                    {
+                        var st = model.Chat(stateKey);
+                        Console.WriteLine($"[capture] chatstate items={st.Items.Count} range={st.OldestOffset}-{st.NewestOffset} hasMore={st.HasMore} loaded={st.Loaded}");
+                    }
+                    break;
+                case "older":       // 加载更早的消息（同点「查看更早的消息」）：older:<次数>
+                    if (main.Selection is string olderKey)
+                        for (var n = 0; n < (int.TryParse(arg, out var times) ? times : 1) && model.Chat(olderKey).HasMore; n++)
+                        {
+                            var task = model.LoadHistory(olderKey, true);
+                            while (!task.IsCompleted) Pump(0.1);
+                        }
+                    break;
                 case "sh":          // 跑一条测试命令（比如往合成会话里追加消息）
                     System.Diagnostics.Process.Start("/bin/sh", ["-c", arg])?.WaitForExit();
                     break;

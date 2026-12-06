@@ -80,7 +80,10 @@ public sealed record DeskTicket(string Id, string Title, string Kind, string Pla
         get
         {
             var tell = (Feedback?.Tell ?? "").Trim().Trim('。', '.', '；', ';', '，', ',', ' ');
-            return tell.Length == 0 ? "" : "：" + tell;
+            if (tell.Length == 0) return "";
+            // 处理结果是英文就用英文冒号（同 watcher desk_tell_text，12-07）
+            var cjk = tell.Any(c => (c >= '\u3000' && c <= '\u9fff') || (c >= '\uff00' && c <= '\uffef'));
+            return (cjk ? "：" : ": ") + tell;
         }
     }
 

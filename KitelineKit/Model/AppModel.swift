@@ -981,6 +981,8 @@ final class AppModel: KLObservable {
             if let offset = chat.oldestOffset { query["before"] = String(offset) }
             if let ts = chat.oldestTs { query["beforeTs"] = String(Int64(ts)) }
         }
+        // 手里已有的（离线缓存、断线前收到的）最新到哪一行：最新一页要是接不上它，中间那段得补
+        let known = older ? nil : chat.newestOffset
         do {
             let page = try await api.get(HistoryPage.self, "/api/history", query)
             if older || !chat.loaded { chat.hasMore = (page.hasMore ?? false) && !page.items.isEmpty }
@@ -989,6 +991,7 @@ final class AppModel: KLObservable {
             chat.failed = false
             historyTries[key] = nil
             chat.add(page.items)
+            if let known, page.hasMore == true { await fillGap(key, page.items, known: known) }
             Offline.saveChat(key, Array(chat.items.values))
             if !older { Task { await reachPending(key) } }
         } catch {
@@ -999,6 +1002,31 @@ final class AppModel: KLObservable {
             }
             show(error)
         }
+    }
+
+    /// 最新一页和手里已有的接不上（离开久了、断线期间 Claude 又做了很多步）：往前补到接上为止。
+    /// 以前只把最新一页拼在缓存后面，中间那段不显示、往上翻也翻不到（12-06 反馈：手机上缺了 20:26 到 01:52 的全部回复）。
+    /// 最多补 8 页（每页 200 行）；还接不上就丢掉更早的旧内容，往上翻时从这里接着取，不留空档
+    private func fillGap(_ key: String, _ latest: [ChatItem], known: Int) async {
+        let lines = latest.filter { !$0.id.hasPrefix("o") && $0.offset > 0 }
+        guard var cursor = lines.map(\.offset).min(), cursor > known else { return }
+        var cursorTs = latest.compactMap(\.ts).min()
+        let chat = chat(key)
+        for _ in 0..<8 {
+            var query = ["key": key, "limit": "200", "before": String(cursor)]
+            if let cursorTs { query["beforeTs"] = String(Int64(cursorTs)) }
+            guard let page = try? await api.get(HistoryPage.self, "/api/history", query) else { break }
+            chat.add(page.items)
+            let got = page.items.filter { !$0.id.hasPrefix("o") && $0.offset > 0 }
+            // 前面没有内容了（中间只隔着不显示的行）：本来就接得上
+            guard let oldest = got.map(\.offset).min() else { return }
+            guard oldest < cursor else { break }
+            if oldest <= known || page.hasMore != true { return }
+            cursor = oldest
+            cursorTs = page.items.compactMap(\.ts).min() ?? cursorTs
+        }
+        NetLog.note("history_gap_drop", ["known": known, "cursor": cursor])
+        chat.dropBefore(cursor)
     }
 
     /// 提前取好一个还没打开的会话的最新一页（Mac 空闲时把别的项目那套分屏提前建好，见 ProjectSpaces.schedulePrewarm）：
@@ -1042,7 +1070,8 @@ final class AppModel: KLObservable {
     func historyState(_ key: String) -> String {
         let chat = chat(key)
         return "loaded=\(chat.loaded) loading=\(chat.loading) retrying=\(chat.retrying) failed=\(chat.failed) items=\(chat.items.count) "
-            + "tries=\(historyTries[key] ?? 0) revivals=\(historyRevivals[key] ?? 0) open=\(isOpen(key)) listed=\(session(key) != nil)"
+            + "tries=\(historyTries[key] ?? 0) revivals=\(historyRevivals[key] ?? 0) open=\(isOpen(key)) listed=\(session(key) != nil) "
+            + "range=\(chat.oldestOffset ?? -1)-\(chat.newestOffset ?? -1) hasMore=\(chat.hasMore)"
     }
     #endif
 

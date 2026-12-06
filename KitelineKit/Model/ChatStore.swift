@@ -251,6 +251,18 @@ final class ChatStore: KLObservable {
     /// 往前翻页的位置
     var oldestOffset: Int? { items.values.filter { !$0.id.hasPrefix("o") }.map(\.offset).min() }
     var oldestTs: Double? { items.values.compactMap(\.ts).min() }
+    /// 手里记录里最新的一行（Claude 发的图 o… 不算）：拉最新一页时用来判断接不接得上
+    var newestOffset: Int? { items.values.filter { !$0.id.hasPrefix("o") && $0.offset > 0 }.map(\.offset).max() }
+
+    /// 手里的旧内容和最新一页之间缺了一段、补不齐：丢掉 offset 之前的，往上翻从这里接着取。
+    /// 不丢的话往上翻是从旧内容最早那条再往前取，中间那段永远看不到（12-06 反馈：手机上缺了好几个小时的回复）
+    func dropBefore(_ offset: Int) {
+        let kept = items.filter { $0.key.hasPrefix("o") || $0.value.offset >= offset }
+        let floor = kept.values.filter { !$0.id.hasPrefix("o") }.compactMap(\.ts).min() ?? 0
+        items = kept.filter { !$0.key.hasPrefix("o") || ($0.value.ts ?? 0) >= floor }
+        hasMore = true
+        revision += 1
+    }
 
     /// 本轮从哪开始算（最后一条用户消息的时间，和 Claude Code 计时一致）
     var turnStart: Double? { items.values.filter { $0.t == "user" }.compactMap(\.ts).max() }

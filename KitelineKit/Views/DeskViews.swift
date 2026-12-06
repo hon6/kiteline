@@ -3279,6 +3279,13 @@ struct DeskTicketDetail: KLView {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .task { await loadRules() }
+            #if os(iOS)
+            // 推进来的整页详情自己订阅工单更新：推进后下面的工单页 / 对话页已消失、不再刷新，
+            // 不登记的话处理会话交付了这里还停在「处理中」和旧的会话反馈（12-06 发版前 iPhone 实测发现）
+            .onAppear { if !panel { model.desk.watchers += 1 } }
+            .onDisappear { if !panel { model.desk.watchers = max(0, model.desk.watchers - 1) } }
+            .task { if !panel { await model.desk.refresh(model.api) } }
+            #endif
             // 标记完成的面板挂在整页上：完成后底栏换掉，面板不能跟着被拆掉
             .sheet(isPresented: Binding(get: { completingHere != nil }, set: { if !$0 { completingHere = nil } })) {
                 DeskCompletePanel(ids: completingHere ?? [], floating: false) { done in

@@ -326,6 +326,19 @@ public sealed partial class ChatStore : ObservableObject
     /// 往前翻页的位置
     public long? OldestOffset => items.Values.Where(i => !i.Id.StartsWith('o')).Select(i => (long?)i.Offset).Min();
     public double? OldestTs => items.Values.Select(i => i.Ts).Where(t => t is not null).Min();
+    /// 手里记录里最新的一行（Claude 发的图 o… 不算）：拉最新一页时用来判断接不接得上（同 iOS newestOffset）
+    public long? NewestOffset => items.Values.Where(i => !i.Id.StartsWith('o') && i.Offset > 0).Select(i => (long?)i.Offset).Max();
+
+    /// 旧内容和最新一页之间缺了一段、补不齐：丢掉 offset 之前的，往上翻从这里接着取。
+    /// 不丢的话往上翻是从旧内容最早那条再往前取，中间那段永远看不到（12-06 反馈：缺了好几个小时的回复，同 iOS）
+    public void DropBefore(long offset)
+    {
+        foreach (var id in items.Where(p => !p.Key.StartsWith('o') && p.Value.Offset < offset).Select(p => p.Key).ToList()) items.Remove(id);
+        var floor = items.Values.Where(i => !i.Id.StartsWith('o')).Select(i => i.Ts).Where(t => t is not null).Min() ?? 0;
+        foreach (var id in items.Where(p => p.Key.StartsWith('o') && (p.Value.Ts ?? 0) < floor).Select(p => p.Key).ToList()) items.Remove(id);
+        HasMore = true;
+        Revision++;
+    }
 
     /// 本轮从哪开始算（最后一条用户消息的时间）
     public double? TurnStart => items.Values.Where(i => i.T == "user").Select(i => i.Ts).Where(t => t is not null).Max();

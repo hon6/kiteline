@@ -28,7 +28,7 @@ import Translation
 ///   folder <路径> = 对话里这张文件卡片「打开所在文件夹」；media <n>:play|pause|rate=1.5|seek=10|turn|full|state = 对话里第 n 个音视频播放器
 ///   route <IP>...（以数字开头或带冒号）= 每个地址走哪张网卡、算不算直连 / 走隧道（记进 remote-notes.txt）；free on|off = 模拟免费版开 / 关
 ///   translated = 每条翻译的状态、试过的服务和失败原因、语言包状态记进 remote-notes.txt
-///   tap <按钮上的字> = 点一下这个按钮（同 VoiceOver 双击，走无障碍的「激活」；先找字完全一样的，没有再找以它开头的）；
+///   tap <按钮上的字>[#第几个] = 点一下这个按钮（同 VoiceOver 双击，走无障碍的「激活」；先找字完全一样的，没有再找以它开头的；同名的分区标题排在前面时写「订阅#2」）；
 ///   pair <配对链接> = 照扫码配对；mac = 现在连的电脑和同组的其他电脑记进 remote-notes.txt（电脑互联）
 ///   labels = 屏幕上能点的东西的字记进 remote-notes.txt（tap 找不到时看看叫什么）；type <文字> = 往第一个输入框里打字（筛选框、搜索框）
 ///   hit <x> <y> = 这一点上命中测试落到哪个视图（往上几层带位置）记进 remote-notes.txt：排查「按钮点不动、被透明层挡住」
@@ -221,9 +221,13 @@ enum DebugRemote {
         return out
     }
 
-    @MainActor private static func tap(_ label: String) {
+    @MainActor private static func tap(_ raw: String) {
         let nodes = accessibilityNodes()
-        guard let hit = nodes.first(where: { $0.accessibilityLabel == label }) ?? nodes.first(where: { $0.accessibilityLabel?.hasPrefix(label) == true }) else {
+        // 「订阅#2」= 字完全一样的第 2 个（同名的分区标题排在按钮前面时用）
+        var label = raw, nth = 1
+        if let mark = raw.lastIndex(of: "#"), let n = Int(raw[raw.index(after: mark)...]), n > 0 { label = String(raw[..<mark]); nth = n }
+        let exact = nodes.filter { $0.accessibilityLabel == label }
+        guard let hit = (exact.count >= nth ? exact[nth - 1] : nil) ?? (nth == 1 ? nodes.first(where: { $0.accessibilityLabel?.hasPrefix(label) == true }) : nil) else {
             note("tap \(label)：没找到")
             return
         }

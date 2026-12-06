@@ -108,6 +108,13 @@ public enum KitelineKit {
         return list.isEmpty ? "无" : list.joined(separator: "，")
     }
 
+    /// 自测用：这个对话已加载几条、记录里从哪行到哪行、还能不能往上翻（查对话中间缺一段，12-06）
+    public static func chatState(key: String) -> String {
+        guard let model else { return "-" }
+        let chat = model.chat(key)
+        return "items=\(chat.items.count) range=\(chat.oldestOffset ?? -1)-\(chat.newestOffset ?? -1) hasMore=\(chat.hasMore) loaded=\(chat.loaded)"
+    }
+
     /// 自测用：和在「模型和思考等级」里点某一档一样（level 是 auto / low / … / max）；返回现在显示的档位和发出去的 /effort 条数
     public static func setEffort(key: String, _ level: String) -> String {
         guard let model else { return "-" }

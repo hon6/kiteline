@@ -285,7 +285,10 @@ struct DeskTicket: Decodable, Identifiable, Hashable {
     /// 完成告知里的 {处理}：「：」+ 处理结果（去掉句末标点）；处理会话没写就空（同 watcher desk_tell_text）
     var tellText: String {
         let tell = (feedback?.tell ?? "").trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "。.；;，, "))
-        return tell.isEmpty ? "" : "：" + tell
+        if tell.isEmpty { return "" }
+        // 处理结果是英文就用英文冒号（同 watcher desk_tell_text，12-07）
+        let cjk = tell.unicodeScalars.contains { (0x3000...0x9FFF).contains($0.value) || (0xFF00...0xFFEF).contains($0.value) }
+        return (cjk ? "：" : ": ") + tell
     }
 
     var statusLabel: String {

@@ -463,6 +463,8 @@ public sealed partial class AppModel : ObservableObject
         if (chat.Loading || (older && !chat.HasMore)) return;
         chat.Quiet = !older && chat.Loaded;
         chat.Loading = true;
+        // 手里已有的（断线前收到的、上次打开时的）最新到哪一行：最新一页要是接不上它，中间那段得补
+        var known = older ? null : chat.NewestOffset;
         try
         {
             var query = new Dictionary<string, string> { ["key"] = key, ["limit"] = "60" };
@@ -479,6 +481,7 @@ public sealed partial class AppModel : ObservableObject
             chat.Failed = false;
             historyTries.Remove(key);
             chat.Add(items);
+            if (known is long have && (page.Bool("hasMore") ?? false)) await FillGap(key, items, have);
         }
         catch (Exception e)
         {
@@ -493,6 +496,37 @@ public sealed partial class AppModel : ObservableObject
         }
         finally { chat.Loading = false; }
         if (!older && chat.Loaded) await ReachPending(key);
+    }
+
+    /// 最新一页和手里已有的接不上（离开久了、断线期间 Claude 又做了很多步）：往前补到接上为止。以前中间那段不显示、往上翻也翻不到
+    /// （12-06 反馈：缺了好几个小时的回复，同 iOS fillGap）。最多补 8 页（每页 200 行），还接不上就丢掉更早的旧内容，往上翻从这里接着取
+    async Task FillGap(string key, List<ChatItem> latest, long known)
+    {
+        static List<long> Lines(IEnumerable<ChatItem> list) => list.Where(i => !i.Id.StartsWith('o') && i.Offset > 0).Select(i => i.Offset).ToList();
+        var first = Lines(latest);
+        if (first.Count == 0) return;
+        var cursor = first.Min();
+        if (cursor <= known) return;
+        var cursorTs = latest.Select(i => i.Ts).Where(t => t is not null).Min();
+        var chat = Chat(key);
+        for (var round = 0; round < 8; round++)
+        {
+            var query = new Dictionary<string, string> { ["key"] = key, ["limit"] = "200", ["before"] = cursor.ToString() };
+            if (cursorTs is double ts) query["beforeTs"] = ((long)ts).ToString();
+            JsonNode? page;
+            try { page = await Api.Get("/api/history", query); }
+            catch { break; }
+            var items = page.Arr("items").Items().Select(ChatItem.Parse).OfType<ChatItem>().ToList();
+            chat.Add(items);
+            var got = Lines(items);
+            if (got.Count == 0) return;   // 前面没有内容了（中间只隔着不显示的行）：本来就接得上
+            var oldest = got.Min();
+            if (oldest >= cursor) break;
+            if (oldest <= known || !(page.Bool("hasMore") ?? false)) return;
+            cursor = oldest;
+            cursorTs = items.Select(i => i.Ts).Where(t => t is not null).Min() ?? cursorTs;
+        }
+        chat.DropBefore(cursor);
     }
 
     /// 头一回读对话失败后已经自己重试过几次（读到了、重新打开就清掉）

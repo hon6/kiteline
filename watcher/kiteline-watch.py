@@ -25776,7 +25776,7 @@ def _desk_hex(count):
 
 DESK_VERSION = 1
 # 处理完告知提问人（12-05 反馈：工单只在内部流转，不跟对方提；结束时告诉他「您之前反馈的问题……我们已经处理 / 修复，请您再留意，有问题再反馈」）。
-# {问题} = 工单的 ask（对方的说法），{处理} = 「：」+ 处理会话交付时写的给提问人看的处理结果（ticket done --tell；没写就空），
+# {问题} = 工单的 ask（对方的说法），{处理} = 「：」（处理结果是英文时用 ": "）+ 处理会话交付时写的给提问人看的处理结果（ticket done --tell；没写就空），
 # {更新} = 「更新到最新版本即可。」（完成面板里可以去掉）。12-06 反馈：「可以吧怎么处理的，结果跟用户同步下」
 DESK_DONE_TEXT = "您之前反馈的「{问题}」，我们已经处理好了{处理}。{更新}请您再留意，有问题随时反馈。"
 DESK_OLD_DONE_TEXTS = ("您反馈的问题已处理。", "您之前反馈的「{问题}」，我们已经处理好了。{更新}请您再留意，有问题随时反馈。")
@@ -25796,7 +25796,17 @@ def desk_tell_text(tickets):
         tell = re.sub(r"\s+", " ", str(((ticket or {}).get("feedback") or {}).get("tell") or "")).strip().rstrip("。.；;，, ")
         if tell and tell not in tells:
             tells.append(tell)
-    return "：" + "；".join(tells) if tells else ""
+    if not tells:
+        return ""
+    # 处理结果是英文（英文团队、英文模板）就用英文标点，免得拼成「resolved：orders…」（12-07）
+    if desk_has_cjk("".join(tells)):
+        return "：" + "；".join(tells)
+    return ": " + "; ".join(tells)
+
+
+def desk_has_cjk(text):
+    """有没有中文（含全角标点）：完成告知按它选中文还是英文标点"""
+    return any("\u3000" <= ch <= "\u9fff" or "\uff00" <= ch <= "\uffef" for ch in str(text or ""))
 
 
 def desk_done_text(template, ticket, hint, tickets=None):
@@ -25808,9 +25818,12 @@ def desk_done_text(template, ticket, hint, tickets=None):
         ask = (one or {}).get("ask") or desk_ask_text((one or {}).get("title"))
         if ask and ask not in asks:
             asks.append(ask)
-    text = template.replace("{问题}", "」、「".join(asks) or "问题").replace("{处理}", desk_tell_text(group))
+    # 几个问题之间：中文按「A」、「B」接；英文的（模板写的是 “{问题}”）接成 “A”, “B”
+    joiner = "」、「" if desk_has_cjk("".join(asks)) else "”, “"
+    text = template.replace("{问题}", joiner.join(asks) or "问题").replace("{处理}", desk_tell_text(group))
     if "{更新}" in text:
-        return text.replace("{更新}", hint or "")
+        # 同各端完成面板的预览：中文句号后直接接下一句；英文句子后空一格（12-07）
+        return text.replace("{更新}", (hint + ("" if hint[-1] in "。！？；" else " ")) if hint else "")
     return text + (hint or "")
 
 

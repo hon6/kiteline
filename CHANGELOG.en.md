@@ -1,5 +1,12 @@
 # Kiteline Release Notes
 
+## 3.49.70（2026-12-07）
+
+### Bug Fixes
+
+- **No more missing messages mid-conversation** (Mac, iPhone, iPad, WeChat Mini Program): If you were away for a while, or the connection dropped while an agent kept working, reopening the conversation used to show only what was there before plus the newest messages; the replies in between were missing and could not be found by scrolling up. The missing messages are now filled in automatically; after a very long gap the newest part appears first, and scrolling up shows the complete history without gaps.
+- **Ticket completion notice punctuation** (experimental; Mac, iPhone, iPad, WeChat Mini Program): When the resolution is written in English, the completion notice now uses English punctuation.
+
 ## 3.49.69（2026-12-06）
 
 ### New Features

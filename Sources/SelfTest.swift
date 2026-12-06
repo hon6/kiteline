@@ -1525,6 +1525,7 @@ extension SelfTest {
                 Log.write("[capture] \(Int(n[0])),\(Int(n[1])) 的层：\(hits.suffix(8).joined(separator: " | "))")
             }
         case "send": KitelineKit.send(key: KitelineModel.shared.selection ?? "", arg)
+        case "chatstate": Log.write("[capture] chatstate \(KitelineKit.chatState(key: KitelineModel.shared.selection ?? ""))")   // 对话读到哪了（查中间缺一段）
         case "pending": Log.write("[capture] 未回显的消息：\(KitelineKit.pendingStates(key: KitelineModel.shared.selection ?? ""))")
         case "keyhold":
             // 投递期间截键（KeyHold）：截 0.4 秒，期间发一个不带标记的 F18（应截下）和一个带标记的（应放行），再放开、补发给前台程序。

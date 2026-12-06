@@ -1,5 +1,12 @@
 # Kiteline for Windows and Linux — Release Notes
 
+## 1.0.73（2026-12-07）
+
+### Bug Fixes
+
+- **No more missing messages mid-conversation** (Windows, Linux): If the connection dropped while an agent kept working, reconnecting used to show only what was there before plus the newest messages; the replies in between were missing and could not be found by scrolling up. The missing messages are now filled in automatically; after a very long gap the newest part appears first, and scrolling up shows the complete history without gaps.
+- **Ticket completion notice punctuation** (experimental; Windows, Linux): When the resolution is written in English, the completion notice now uses English punctuation.
+
 ## 1.0.72（2026-12-06）
 
 ### New Features
