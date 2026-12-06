@@ -533,7 +533,7 @@ struct HistoryView: KLView {
         .background(Theme.pageBackground)
         .overlay {
             if !loaded {
-                SkeletonPage(query.isEmpty ? "正在读取历史会话…" : "正在搜索…", style: query.isEmpty ? .history : .list(8)).background(Theme.pageBackground)
+                SkeletonPage(query.isEmpty ? "正在读取历史会话…" : "正在搜索…", style: query.isEmpty ? .history : .list(8)).background(Theme.pageBackground).allowsHitTesting(false)
             } else if sessions.isEmpty {
                 KLUnavailableView(query.isEmpty ? "暂无历史会话" : "未找到「\(query)」", systemImage: "clock.arrow.circlepath")
             } else if shown.isEmpty {
@@ -856,6 +856,14 @@ struct ProjectsView: KLView {
     @Environment(\.coveredByPush) private var coveredByPush
     @State private var openingFolder: SourceInfo?
     @State private var creatingProject = false
+    /// 电脑上隐藏了的项目（不显示会话、不提醒），最下面「已隐藏」一节，默认收起
+    @State private var hidden: [ProjectInfo] = []
+    @State private var hiddenOpen = ProjectsView.hiddenOpenAtStart
+    #if SNAPSHOT
+    private static var hiddenOpenAtStart: Bool { ProcessInfo.processInfo.environment["TARS_DEMO_HIDDEN_OPEN"] == "1" }   // 截图版看展开的样子
+    #else
+    private static let hiddenOpenAtStart = false
+    #endif
 
     private static let filters: Set<String> = ["all", "busy", "waiting", "dirty"]
 
@@ -913,16 +921,21 @@ struct ProjectsView: KLView {
                 }
                 ForEach(shown) { p in
                     ProjectCard(project: p, lives: live[p.id] ?? [], cost7: cost7[p.id] ?? 0, source: model.sources.first { $0.id == p.sourceId })
+                        // 几个人共用一台电脑时，把别人的项目藏起来：不显示会话、不提醒（隐藏记在电脑上）
+                        .contextMenu {
+                            Button { setHidden(p, true) } label: { Label("隐藏项目", systemImage: "eye.slash") }
+                        }
                 }
                 if loaded, failed == nil, shown.isEmpty { PageNote(text: projects.isEmpty ? L("暂无使用过 Claude Code 的项目。") : L("无符合条件的项目。")) }
                 if let failed, projects.isEmpty { LoadFailed(error: failed) { await load() }.padding(.top, 40) }
                 ForEach(errors, id: \.self) { PageNote(text: $0) }
+                if !hidden.isEmpty { hiddenSection }
             }
             .padding(16)
         }
         .tabBarScrollWatch()
         .background(Theme.pageBackground)
-        .overlay { if !loaded { SkeletonPage("正在读取各机器上的项目…", style: .projectCards(4)).background(Theme.pageBackground) } }
+        .overlay { if !loaded { SkeletonPage("正在读取各机器上的项目…", style: .projectCards(4)).background(Theme.pageBackground).allowsHitTesting(false) } }
         .animation(.skeletonFade, value: !loaded)   // 读回来时骨架淡出、内容淡入
         #if KITELINE_MAC
         .navigationTitle("项目")
@@ -1003,6 +1016,64 @@ struct ProjectsView: KLView {
             await load()
         }
         .refreshable { await load() }
+        .onReceive(NotificationCenter.default.publisher(for: .klProjectsHidden)) { _ in Task { await load() } }
+        .onReceive(NotificationCenter.default.publisher(for: .klProjectsGit)) { _ in Task { await load() } }
+    }
+
+    /// 「已隐藏 N」：点开列出隐藏的项目，每个一行「取消隐藏」
+    private var hiddenSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button { withAnimation(.klSnappy) { hiddenOpen.toggle() } } label: {
+                HStack(spacing: 6) {
+                    Text("已隐藏").font(.ui(.footnote).weight(.semibold))
+                    Text("\(hidden.count)").font(.ui(.footnote)).foregroundStyle(.tertiary)
+                    Image(systemName: "chevron.right").font(.system(size: 10, weight: .bold)).foregroundStyle(.tertiary)
+                        .rotationEffect(.degrees(hiddenOpen ? 90 : 0))
+                    Spacer(minLength: 0)
+                }
+                .foregroundStyle(.secondary)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 4).padding(.top, 8)
+            if hiddenOpen {
+                PageNote(text: L("隐藏的项目不显示会话，也不发提醒。"))
+                ForEach(hidden) { p in
+                    HStack(spacing: 10) {
+                        Image(systemName: "eye.slash").foregroundStyle(.tertiary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(p.name).font(.ui(.subheadline)).foregroundStyle(.secondary).lineLimit(1)
+                            Text("\(p.sourceName) · \(p.cwd)").font(.ui(.caption)).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
+                        }
+                        Spacer(minLength: 6)
+                        Button(L("取消隐藏")) { setHidden(p, false) }
+                            .font(.ui(.footnote).weight(.medium))
+                            .buttonStyle(.bordered).klButtonBorderShape(.capsule)
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 12)
+                    .pageGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                }
+            }
+        }
+    }
+
+    /// 隐藏 / 取消隐藏：先在页面上挪过去，再告诉电脑（电脑那边从此不列这个项目的会话、不提醒），回来重新读一次
+    private func setHidden(_ p: ProjectInfo, _ on: Bool) {
+        withAnimation(.klSnappy) {
+            if on {
+                projects.removeAll { $0.id == p.id }
+                if !hidden.contains(where: { $0.id == p.id }) { hidden.append(p) }
+            } else {
+                hidden.removeAll { $0.id == p.id }
+            }
+        }
+        Task {
+            do {
+                _ = try await model.api.post("/api/projects/hide", body: ["sourceId": p.sourceId, "cwd": p.cwd, "hidden": on])
+                model.flash(on ? L("已隐藏「%@」", p.name) : L("已取消隐藏「%@」", p.name))
+            } catch { model.show(error) }
+            await load()
+        }
     }
 
     private var searchField: some View {
@@ -1090,6 +1161,7 @@ struct ProjectsView: KLView {
     private func restore() {
         guard projects.isEmpty, let reply = model.api.cached(ProjectsReply.self, "/api/projects", ["detail": "1"]) else { return }
         projects = reply.projects.filter { $0.exists || $0.live > 0 }
+        hidden = reply.hidden
         loaded = true
         if let usage = model.api.cached(UsagePayload.self, "/api/usage", ["days": "7"]) {
             cost7 = Dictionary(usage.projects.map { ($0.key, $0.cost) }, uniquingKeysWith: +)
@@ -1102,6 +1174,7 @@ struct ProjectsView: KLView {
         do {
             let reply = try await model.api.getCaching(ProjectsReply.self, "/api/projects", ["detail": "1"])
             projects = reply.projects.filter { $0.exists || $0.live > 0 }
+            hidden = reply.hidden
             errors = reply.errors
             failed = nil
         } catch {
@@ -1393,6 +1466,8 @@ struct EntryPill: KLView {
 /// 轻点卡片进项目详情，轻点功能图标直接进对应页面
 struct ProjectCard: KLView {
     @Environment(\.openRoute) private var open
+    @EnvModel private var model
+    @State private var enablingGit = false
     let project: ProjectInfo
     let lives: [SessionInfo]
     let cost7: Double
@@ -1533,12 +1608,21 @@ struct ProjectCard: KLView {
         let hosted = source?.hosted == "on"
         if p.exists || p.open || hosted {
             Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 0.5).padding(.top, 12)
-            HStack(spacing: 6) {
+            // 固定五列（12-05 反馈：只有一两个时别拉满整行，按正常按钮宽度从左排）
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 5), spacing: 6) {
                 if p.exists { FeatureTile(symbol: "square.and.pencil", title: L("新建任务")) { open(.newTask(NewTaskSeed(preset: p))) } }
                 // 改动、文件、分支进同一个页面的不同页签（11-29 反馈：三个页面结构不一样、页签变来变去）
                 if let key, git { FeatureTile(symbol: "doc.text.magnifyingglass", title: L("改动"), badge: p.changed + p.untracked) { open(.code(key: key, start: .scm)) } }
                 if let key, p.exists { FeatureTile(symbol: "folder", title: L("文件")) { open(.code(key: key, start: .explorer(""))) } }
                 if let key, git { FeatureTile(symbol: "arrow.triangle.branch", title: L("分支")) { open(.code(key: key, start: .branches)) } }
+                // 没有 Git：一键建本地仓库（12-05 反馈：否则出问题没法回滚）
+                if p.exists, !p.hasGit, !p.gitTimeout, model.hostFeatures.contains("gitEnable") {
+                    FeatureTile(symbol: "arrow.triangle.branch", title: enablingGit ? L("启用中…") : L("启用 Git")) {
+                        guard !enablingGit else { return }
+                        enablingGit = true
+                        Task { _ = await model.enableGit(sourceId: p.sourceId, cwd: p.cwd); enablingGit = false }
+                    }
+                }
                 // Claude Code 在哪运行只有一种（11-29 反馈：后台和 VS Code 只能二选一）：电脑设成后台运行就是「后台运行」，否则 VS Code 开着时是「VS Code」
                 if hosted { FeatureTile(symbol: "terminal", title: L("后台运行"), lit: true) }
                 else if p.open { FeatureTile(symbol: "macwindow", title: "VS Code", lit: true) }

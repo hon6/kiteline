@@ -97,6 +97,8 @@ struct FolderPicker: KLView {
     let machine: String
     /// 打开时先到哪（空 = 主目录）
     var start: String = ""
+    /// 选好后是在那里新建会话（新任务）；false = 只是挑个路径（工单指派规则、群成员），底部提示不说新建会话
+    var opensSession = true
     /// Mac 面板里自己带「取消」；iPhone 是推进来的页面，返回就行
     var cancel: (() -> Void)? = nil
     let pick: (String) -> Void
@@ -131,9 +133,9 @@ struct FolderPicker: KLView {
                 } footer: { Group {
                         if listing.truncated { Text("此目录文件夹过多，仅列出前 2000 个。") }
                         #if os(macOS)
-                        Text(L("点击文件夹进入，选好后点击「打开」，将在「%@」中新建会话。", listing.name))
+                        Text(opensSession ? L("点击文件夹进入，选好后点击「打开」，将在「%@」中新建会话。", listing.name) : L("点击文件夹进入，选好后点击「打开」，使用「%@」。", listing.name))
                         #else
-                        Text(L("轻点文件夹进入，选好后轻点「打开」，将在「%@」中新建会话。", listing.name))
+                        Text(opensSession ? L("轻点文件夹进入，选好后轻点「打开」，将在「%@」中新建会话。", listing.name) : L("轻点文件夹进入，选好后轻点「打开」，使用「%@」。", listing.name))
                         #endif
                     }
                     .font(.ui(.footnote))
@@ -158,7 +160,7 @@ struct FolderPicker: KLView {
                 ToolbarItem(placement: .cancellationAction) { Button("取消", action: cancel).panelToolbarButton() }
             }
             ToolbarItem(placement: .primaryAction) { moreMenu }
-            ToolbarItem(placement: .confirmationAction) { openButton }
+            ToolbarItem(placement: .panelConfirm) { openButton }
         }
         #else
         .klApply { view in
@@ -166,7 +168,7 @@ struct FolderPicker: KLView {
         }
         // 兼容包：一项一个 .toolbar（两项写进同一个 .toolbar，12 的 SDK 推断不出类型）
         .toolbar { ToolbarItem(placement: .primaryAction) { moreMenu } }
-        .toolbar { ToolbarItem(placement: .confirmationAction) { openButton } }
+        .toolbar { ToolbarItem(placement: .panelConfirm) { openButton } }
         #endif
         .codeAsks(.constant(nil), $nameAsk)
         .task { await load(start) }
@@ -240,7 +242,7 @@ struct FolderPicker: KLView {
     private var moreMenu: some View {
         let menu = Menu {
             Button { newFolder() } label: { Label("新建文件夹…", systemImage: "folder.badge.plus") }
-            Toggle(isOn: $hidden) { Label("显示隐藏文件夹", systemImage: "eye") }
+            SwiftUI.Toggle(isOn: $hidden) { Label("显示隐藏文件夹", systemImage: "eye") }
             if let listing {
                 Divider()
                 Button { Task { await load(listing.home) } } label: { Label("主目录", systemImage: "house") }

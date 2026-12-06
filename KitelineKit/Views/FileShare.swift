@@ -259,14 +259,19 @@ final class FileOpener {
 
     /// 群里发的文件（存在电脑上）：取回后预览，同上
     func openGroupFile(_ model: AppModel, group: String, file: GroupMedia) {
+        openStored(model, path: "/api/groups/media", query: ["id": group, "ref": file.ref], name: file.name)
+    }
+
+    /// 存在电脑上的文件（群里的、工单对话里的）：从 path 取回后预览（手机预览不了的给分享面板，Mac 用默认程序打开）
+    func openStored(_ model: AppModel, path: String, query: [String: String], name: String) {
         task?.cancel()
-        model.hold(L("正在从电脑取回「%@」…", file.name))
+        model.hold(L("正在从电脑取回「%@」…", name))
         task = Task { [weak model] in
             guard let model else { return }
             do {
-                let data = try await model.api.data("/api/groups/media", ["id": group, "ref": file.ref])
+                let data = try await model.api.data(path, query)
                 guard !Task.isCancelled else { return }
-                let url = try Self.save(data, name: file.name)
+                let url = try Self.save(data, name: name)
                 model.hold(nil)
                 present(url, share: false)
             } catch is CancellationError {

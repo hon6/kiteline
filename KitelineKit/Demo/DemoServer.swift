@@ -90,6 +90,8 @@ final class DemoServer: @unchecked Sendable {
     private let lock = NSLock()
     private var recorded: [String: Reply] = [:]
     private var state: [String: Any] = [:]
+    /// 手机设置里改过的日报时间等（POST /api/prefs），回 /api/info 时盖上去
+    private var prefs: [String: Any] = [:]
     private var histories: [String: [[String: Any]]] = [:]
     /// 演示用的待办（录的数据里没有：Mac 上的待办是用户自己的，不录）
     private var todos: [[String: Any]] = []
@@ -195,6 +197,26 @@ final class DemoServer: @unchecked Sendable {
             seedPeers()
             seedGroups()
         }
+    }
+
+    /// 一键安装 Agent 面板的演示数据：本机装了 Claude Code（已登录）和 Codex（未登录），别的设备只装了 Claude Code
+    private func demoAgentSetup(_ source: String, auth: Bool) -> [String: Any] {
+        func row(_ id: String, _ name: String, _ summary: String, installed: Bool, loggedIn: Bool? = nil, recommended: Bool = false) -> [String: Any] {
+            var r: [String: Any] = ["id": id, "name": name, "kind": "cli", "summary": D(summary), "installed": installed, "canInstall": true,
+                                    "install": "curl -fsSL https://example.invalid/install.sh | bash", "login": id, "recommended": recommended]
+            if auth, installed, let loggedIn { r["loggedIn"] = loggedIn }
+            return r
+        }
+        let local = source == "local"
+        let agents: [[String: Any]] = [
+            row("claude-code", "Claude Code", "Anthropic 的编程 Agent", installed: true, loggedIn: true, recommended: true),
+            row("codex", "Codex", "OpenAI 的命令行编程 Agent", installed: local, loggedIn: false, recommended: true),
+            row("opencode", "OpenCode", "开源的终端编程 Agent，可接多家模型", installed: false),
+            row("qwen-code", "Qwen Code", "通义千问的命令行编程 Agent", installed: false),
+            row("kimi-code", "Kimi Code", "月之暗面的编程 Agent", installed: false),
+        ]
+        return ["ok": true, "agents": agents.sorted { ($0["installed"] as? Bool ?? false) && !($1["installed"] as? Bool ?? false) },
+                "os": local ? "mac" : "linux", "remote": !local]
     }
 
     // MARK: Agent 详情、设备详情
@@ -524,6 +546,8 @@ final class DemoServer: @unchecked Sendable {
                 return json(demoMachine(query["source"] ?? "local"))
             case ("GET", "/api/agent-info"):
                 return json(demoAgentInfo(key))
+            case ("GET", "/api/agent-setup"):
+                return json(demoAgentSetup(query["source"] ?? "local", auth: query["auth"] == "1"))
             case ("POST", "/api/agent-face"):
                 return demoSaveFace(body)
             case ("GET", "/api/peers"):
@@ -567,6 +591,15 @@ final class DemoServer: @unchecked Sendable {
             case ("POST", "/api/quick-replies"):
                 if let items = body["items"] as? [String] { state["quickReplies"] = items; emit("state", state) }
                 return json(["ok": true, "items": state["quickReplies"] ?? []])
+            case ("POST", "/api/prefs"):
+                for key in ["digestTime", "morningTime", "remindWaiting", "autoCloseIdle", "submitOnSend"] where body[key] != nil { prefs[key] = body[key] }
+                return json(["ok": true].merging(prefs) { $1 })
+            case ("GET", "/api/info"):
+                let base = lookup(path, query)
+                guard var object = (try? JSONSerialization.jsonObject(with: base.data)) as? [String: Any] else { return base }
+                object["prefsEditable"] = true
+                object.merge(prefs) { $1 }
+                return json(object)
             case ("POST", "/api/presence"), ("POST", "/api/viewed"), ("POST", "/api/watch/status"), ("POST", "/api/clientlog"), ("POST", "/api/watch"),
                  ("POST", "/api/quiet"), ("POST", "/api/budget"), ("POST", "/api/profile"):
                 return json(["ok": true])
@@ -576,6 +609,25 @@ final class DemoServer: @unchecked Sendable {
                 return lookup(path, query)
             }
         }
+    }
+
+    /// 演示模式「打开其他文件夹」：一棵固定的小目录树（主目录 /Users/demo），能一层层点进去
+    private static func demoDirs(_ asked: String) -> [String: Any] {
+        let home = "/Users/demo"
+        let tree: [String: [String]] = [
+            home: ["Desktop", "Documents", "Downloads", "projects"],
+            home + "/Documents": ["Notes", "Reports"],
+            home + "/projects": ["shop-app", "admin-console", "api-gateway", "docs-site"],
+        ]
+        let path = asked.isEmpty ? home : asked
+        let gitRepos: Set<String> = ["shop-app", "admin-console", "api-gateway", "docs-site"]
+        let entries = (tree[path] ?? []).map { name in
+            ["name": name, "path": path + "/" + name, "git": gitRepos.contains(name)] as [String: Any]
+        }
+        var reply: [String: Any] = ["path": path, "home": home, "sep": "/", "entries": entries,
+                                    "git": gitRepos.contains((path as NSString).lastPathComponent)]
+        if path != "/" { reply["parent"] = (path as NSString).deletingLastPathComponent }
+        return reply
     }
 
     private func lookup(_ path: String, _ query: [String: String]) -> Reply {
@@ -588,6 +640,7 @@ final class DemoServer: @unchecked Sendable {
         }
         let key = parts.string ?? path
         if let hit = recorded[key] { return hit }
+        if path == "/api/dirs" { return json(Self.demoDirs(query["path"] ?? "")) }
         return json(["ok": false, "error": D("演示模式不提供此数据，连接你的电脑后即可查看。")], status: 404)
     }
 

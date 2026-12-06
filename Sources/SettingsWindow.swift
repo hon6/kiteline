@@ -6,7 +6,7 @@ import UserNotifications
 import KitelineKit
 
 enum SettingsTab: Int, CaseIterable {
-    case general, phrases, schedules, phone, remote, devices, watch, sources, plugins, permissions, audit, about
+    case general, phrases, schedules, phone, remote, devices, watch, sources, plugins, permissions, audit, labs, about
 
     /// 顶上工具栏标签的名字。英文另写一套短的（系统设置窗口的惯例）：11 个标签得在 780 宽的工具栏里摆下，
     /// 用表里的长译名（Quick Replies、Scheduled Tasks……）会把后几个挤进「»」里找不到（实测）
@@ -24,6 +24,7 @@ enum SettingsTab: Int, CaseIterable {
             case .plugins: return "Plugins"
             case .permissions: return "Privacy"
             case .audit: return "Log"
+            case .labs: return "Labs"
             case .about: return "About"
             }
         }
@@ -39,6 +40,7 @@ enum SettingsTab: Int, CaseIterable {
         case .plugins: return "插件"
         case .permissions: return "权限"
         case .audit: return "操作记录"
+        case .labs: return "实验性功能"
         case .about: return "关于"
         }
     }
@@ -56,6 +58,7 @@ enum SettingsTab: Int, CaseIterable {
         case .plugins: return "puzzlepiece.extension"
         case .permissions: return "lock.shield"
         case .audit: return "list.bullet.rectangle"
+        case .labs: return "sparkles"
         case .about: return "info.circle"
         }
     }
@@ -181,7 +184,8 @@ final class SettingsTabsController: NSTabViewController {
 /// 设置窗口：系统设置同款的工具栏标签页，每页是一个 SwiftUI 视图
 final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     static let shared = SettingsWindowController()
-    static let width: CGFloat = 780
+    /// 12 个标签（12-05 加了「实验性功能」）要在工具栏里一排摆下，不然最后的「关于」被挤进「»」
+    static let width: CGFloat = 860
     private let tabs = SettingsTabsController()
 
     private init() {
@@ -242,6 +246,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         case .plugins: PluginsPane()
         case .permissions: PermissionsPane()
         case .audit: AuditPane()
+        case .labs: LabsPane()
         case .about: AboutPane()
         }
     }
@@ -510,6 +515,14 @@ struct GeneralPane: KLView {
                 Text("模拟器")
             } footer: {
                 Text("Agent 需要 iOS 模拟器或安卓模拟器时向 Kiteline 申请，会话中会显示模拟器的实时画面。模拟器占用内存较多（iOS 约 1.5 GB，安卓约 3 GB）：达到上限或可用内存不足时，后来的申请排队等候，前面的用完后依次轮到；每开一台前都会检查当时的可用内存，确保开启后仍有余量。会话结束、或持续设定时间没有使用的模拟器会自动关闭。「自动」按每台电脑的内存给出建议数量，远端电脑按它自己的内存计算。只会关闭 Kiteline 或 Agent 开启的模拟器，你自己打开的不受影响。")
+                    .foregroundStyle(.secondary)
+            }
+            Section {
+                Toggle("使用 Git 控制版本", isOn: binding(\.mobile.gitAuto))
+            } header: {
+                Text("版本控制")
+            } footer: {
+                Text("Agent 在还没有使用 Git 的项目里工作时，自动在项目文件夹里建立本地 Git 仓库（不连接任何远端），并先提交一次当前文件作为初始快照；之后 Agent 改坏了，可以在「改动」「历史」里查看和回滚。没有 .gitignore 的项目会补一份常见的忽略规则（依赖、构建产物等）。主目录、临时目录和文件特别多的文件夹不会自动建立。新建项目时也可以对单个项目关闭。")
                     .foregroundStyle(.secondary)
             }
             Section {
@@ -1158,16 +1171,10 @@ enum PhoneAccess {
 
 struct SourcesPane: KLView {
     @ObservedObject var model = KitelineModel.shared
-    @State private var adding = false
-    /// 添加另一台装了 Kiteline 的电脑（PeerComputers）
-    @State private var addingPeer = false
+    @ObservedObject var guide = SourcesGuide.shared
     /// 后台运行 Claude Code 的面板（检测出口 IP、按设备开启；和手机同一个，见 KitelineKit/Views/HostedViews.swift）
     @State private var showHosted = false
     @State private var tipOff = AppState.shared.config.mobile.hostedTipOff
-    @State private var host = ""
-    @State private var name = ""
-    @State private var busy = false
-    @State private var message = ""
 
     var klBody: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -1209,57 +1216,22 @@ struct SourcesPane: KLView {
 
             PeerComputersCard()
 
-            if addingPeer {
-                AddPeerCard { addingPeer = false }
-            } else if adding {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("添加 Remote-SSH 主机").font(.app(size: 13, weight: .semibold))
-                    TextField("主机（与 ssh 命令中的写法一致，如 my-server 或 10.0.0.5）", text: $host)
-                    TextField("显示名（可选）", text: $name)
-                    if !message.isEmpty {
-                        Text(message).font(.app(size: 11.5)).foregroundStyle(.secondary)
-                    }
-                    HStack {
-                        Spacer()
-                        Button("取消") { adding = false; message = "" }.tarsButton()
-                        Button(busy ? "正在检查连接…" : "添加") { add() }
-                            .tarsButton(prominent: true)
-                            .disabled(host.trimmingCharacters(in: .whitespaces).isEmpty || busy)
-                    }
-                }
-                .textFieldStyle(.roundedBorder)
-                .tarsCard()
-            } else {
-                HStack {
-                    Button { adding = true } label: { Label("添加 Remote-SSH 主机", systemImage: "plus") }
-                        .tarsButton()
-                    Button { addingPeer = true } label: { Label("添加 Kiteline 电脑", systemImage: "desktopcomputer") }
-                        .tarsButton()
-                        .help("添加另一台安装了 Kiteline 的电脑，在这里查看并操作它的会话")
-                    Spacer()
-                    Button("全部重新连接") { AppState.shared.reconnect() }.tarsButton()
-                }
+            // 添加都走引导（12-05）：选类型 → 安装 Agent / SSH 服务器（用户名、IP、密码 → 一键免密）/ Kiteline 电脑
+            HStack {
+                Button { guide.step = .choose } label: { Label("添加设备 / Agent", systemImage: "plus") }
+                    .tarsButton(prominent: true)
+                Button { guide.step = .agents } label: { Label("一键安装 Agent", systemImage: "sparkles") }
+                    .tarsButton()
+                    .help("在本机或已添加的设备上安装 Claude Code、Codex 等编程 Agent")
+                Spacer()
+                Button("全部重新连接") { AppState.shared.reconnect() }.tarsButton()
             }
             Spacer(minLength: 0)
         }
         .padding(20)   // 设置各页四边一样 20（11-21 统一）
         .frame(width: SettingsWindowController.width, height: 600, alignment: .top)
         .sheetPanel(isPresented: $showHosted) { TarsHostedSetupView() }
-    }
-
-    private func add() {
-        let target = host.trimmingCharacters(in: .whitespaces)
-        busy = true
-        message = L("正在通过 ssh 连接 %@…", "\(target)")
-        AppState.shared.addSSHSource(host: target, name: name.trimmingCharacters(in: .whitespaces)) { result in
-            busy = false
-            switch result {
-            case .success:
-                adding = false; host = ""; name = ""; message = ""
-            case .failure(let error):
-                message = L("无法连接：%@。需确保可在终端中免密 ssh 登录（BatchMode）。", "\(error.description)")
-            }
-        }
+        .sheetPanel(isPresented: Binding(get: { guide.step != nil }, set: { if !$0 { guide.step = nil } })) { AddSourceWizard() }
     }
 }
 
@@ -1671,6 +1643,90 @@ struct PermissionsList: KLView {
 }
 
 // MARK: - 关于
+
+/// 实验性功能（12-05 反馈：正式版先不上线的放这里，打开了才有入口；第一个是工单）
+struct LabsPane: KLView {
+    @State private var deskOn = Desk.shared.enabled
+
+    var klBody: some View {
+        Form {
+            Section {
+                deskCard
+            } footer: {
+                Text("实验性功能还在打磨，可能随版本调整。关闭工单后各端隐藏入口，客服停止自动回复。")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .klFormStyleGrouped()
+        .frame(width: SettingsWindowController.width, height: 720)
+    }
+
+    /// 同「插件」「设备」的行：左边图标块，标题旁边一个问号打开使用说明（12-06 反馈：别单放一个「使用说明」按钮），右边开关；
+    /// 开着时下面一行说入口在哪，带「打开工单」
+    private var deskCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "tray.full.fill")
+                    .font(.app(size: 14))
+                    .foregroundStyle(deskOn ? Color.accentColor : Color.secondary)
+                    .frame(width: 28, height: 28)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(deskOn ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.06)))
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 4) {
+                        Text("工单").font(.app(size: 13, weight: .semibold))
+                        LabsHelpButton(tip: L("工单使用说明")) { DeskGuideWindowController.shared.show() }
+                    }
+                    Text("接入企业微信智能机器人或飞书自建应用，AI 客服在群聊和私聊里接待提问人，确认是系统问题时提交工单，并自动开会话处理。")
+                        .font(.app(size: 11.5)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 16)
+                Toggle("启用工单", isOn: Binding(get: { deskOn }, set: { on in
+                    withAnimation(.klSnappy) { deskOn = on }
+                    Desk.shared.setEnabled(on)
+                    // 打开时弹使用引导（12-06 起；引导左下角勾了「不再提示」就不弹）
+                    if on { DeskGuideWindowController.showIfWanted() }
+                }))
+                .labelsHidden()
+                .toggleStyle(.switch)
+            }
+            if deskOn {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.circle.fill").font(.app(size: 11)).foregroundStyle(.green)
+                    Text("已启用：侧边栏出现「工单」入口，手机上同步显示")
+                        .font(.app(size: 11.5)).foregroundStyle(.secondary)
+                    Spacer(minLength: 12)
+                    Button("打开工单") { DeskWindowController.shared.show() }
+                        .controlSize(.small)
+                }
+                .padding(.leading, 40).padding(.top, 10)
+                .transition(.opacity)
+            }
+        }
+        .padding(.vertical, 6)
+    }
+}
+
+/// 标题旁边的小问号：悬停变深，点了打开说明
+struct LabsHelpButton: View {
+    let tip: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "questionmark.circle")
+                .font(.app(size: 12.5))
+                .foregroundStyle(hovering ? Color.primary : Color.secondary)
+                .frame(width: 18, height: 18)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(tip)
+        .accessibilityLabel(Text(tip))
+    }
+}
 
 struct AboutPane: KLView {
     var klBody: some View {

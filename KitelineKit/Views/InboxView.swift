@@ -133,6 +133,10 @@ extension Route {
         case "todos": self = .todos
         case "groups": self = .groups
         case let route? where route.hasPrefix("group:"): self = .group(String(route.dropFirst(6)))
+        // 工单的推送：desk / desk-conv:<对话 id> / desk-ticket:<工单号>
+        case "desk": self = .desk
+        case let route? where route.hasPrefix("desk-conv:"): self = .deskConv(String(route.dropFirst(10)))
+        case let route? where route.hasPrefix("desk-ticket:"): self = .deskTicket(String(route.dropFirst(12)))
         default: return nil
         }
     }

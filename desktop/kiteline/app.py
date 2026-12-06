@@ -26,9 +26,10 @@ from .plugins import PluginStore
 from .push import WebPush
 from .live import LiveActivities
 from .guest import GuestLinks
+from .desk import Desk
 from .groups import Groups
 from .idleclose import IdleClose
-from .records import Audit, Favorites, Inbox, MediaCache, TabGroupStore, Todos, VoiceStore
+from .records import Audit, Favorites, Inbox, MediaCache, Todos, VoiceStore
 from .schedules import Schedules
 from .server import MobileServer
 from .termrelay import TermRelay
@@ -38,7 +39,7 @@ from .store import HOSTED_ISSUES, Store, display_title, hosted_issue
 from . import watcher as watcher_module
 from .watcher import LocalSource, SSHSource
 
-VERSION = "1.0.71"
+VERSION = "1.0.72"
 
 
 class App:
@@ -84,8 +85,8 @@ class App:
         self.todos = Todos(self.store, self.server.publish)
         self.todos.push_agents = self._push_agent_todos
         self.favorites = Favorites(self.store, self.server.publish)
-        self.tab_groups = TabGroupStore(self.server.publish)
         self.groups = Groups(self)   # 会话群：跨设备、跨项目的会话互相发消息
+        self.desk = Desk(self)       # 工单模式：引擎在本机 watcher 里，这里管密钥、接口、自动指派（见 desk.py）
         self.store.seat_of = self.groups.seat_of
         from .limit_resume import LimitResume
         self.limit_resume = LimitResume(self)   # 额度用完后：到恢复时间自动继续，或移交给另一家 agent
@@ -128,6 +129,7 @@ class App:
         agent_skill.STAGE_ENABLED = bool(self.cfg.mobile.get("installStageSkill", True))
         agent_skill.SHRINK_IMAGES = bool(self.cfg.mobile.get("shrinkAgentImages", False))
         agent_skill.COMPACT_WINDOW = agent_skill.compact_window(self.cfg.mobile.get("compactWindow"))
+        agent_skill.GIT_AUTO = bool(self.cfg.mobile.get("gitAuto", True))
         watcher_module.STORAGE.update(auto=bool(self.cfg.mobile.get("storageAuto", True)), days=int(self.cfg.mobile.get("storageDays") or 14))
         watcher_module.BROWSER.update(on=self.cfg.mobile.get("browserOn") or "client", max=int(self.cfg.mobile.get("browserMax") or 4),
                                       idle=int(self.cfg.mobile.get("browserIdle") or 10),
@@ -338,18 +340,17 @@ class App:
         host = (host or "").strip()
         if not re.match(r"^[A-Za-z0-9_.@:%\[\]-]+$", host) or host.startswith("-"):
             return "主机写法不对（与 ssh 命令中的写法一致，如 my-server、user@10.0.0.5）"
-        cmd = [shutil.which("ssh") or "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "StrictHostKeyChecking=accept-new"]
+        # 经 ssh_setup._run 跑：Windows 版 ssh 的 stderr 接管道会卡住（见那里的注释）
+        from . import ssh_setup
+        args = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "StrictHostKeyChecking=accept-new"]
         if port:
-            cmd += ["-p", str(int(port))]
-        cmd += [host, "command -v python3 >/dev/null && echo TARS_OK"]
-        try:
-            done = subprocess.run(cmd, capture_output=True, timeout=25, stdin=subprocess.DEVNULL,
-                                  creationflags=0x08000000 if config.IS_WINDOWS else 0)
-        except (OSError, subprocess.SubprocessError) as exc:
-            return str(exc)
-        if b"TARS_OK" not in done.stdout:
-            lines = [l for l in done.stderr.decode("utf-8", "replace").splitlines() if l.strip()]
-            return lines[-1].strip() if lines else ("远端未安装 python3" if done.returncode == 0 else "ssh 退出码 %d" % done.returncode)
+            args += ["-p", str(int(port))]
+        status, out, err = ssh_setup._run(args + [host, "command -v python3 >/dev/null && echo TARS_OK"], timeout=25)
+        if "TARS_OK" not in out:
+            if status == -2:
+                return "连接超时"
+            lines = [l for l in err.splitlines() if l.strip()]
+            return lines[-1].strip() if lines else ("远端未安装 python3" if status in (0, 1) else "ssh 退出码 %d" % status)
         entry = {"id": "ssh:" + host, "kind": "ssh", "sshHost": host, "enabled": True}
         if (name or "").strip():
             entry["name"] = name.strip()
@@ -457,6 +458,8 @@ class App:
             self.todos.push_to_agents(only=source)
             # 会话群的名单也给一份（group say / info 核对成员）
             self.groups.push_to_agents(only=source)
+            # 工单模式：本机 watcher 连上就带着密钥开起来
+            self.desk.source_live(source)
 
     def _push_agent_todos(self, items, only=None, asks=None):
         """agent 的待办推给 watcher（同 Mac 版 Todos.pushToAgents）：agent 用 todo list / done 看得到、关得掉别的会话或别的电脑上记的。
@@ -525,12 +528,18 @@ class App:
         kind = event["event"]
         if kind == "hello":
             self.groups.note_hello(source.id, event)
+            self.desk.note_hello(source.id, event)
         if kind == "snapshots":
             self.store.apply_snapshots(source, event.get("sessions") or [])
             # 早先记的 agent 待办没有项目目录、agent：会话还在的趁这时补上（按项目 / 按 Agent 分组用）
             self.todos.fill_session_meta()
             # 会话群：成员开了 / 关了，排着的群消息接着投或改成恢复时补上
             self.groups.sessions_changed()
+            # 工单的处理会话等你确认：工单标要你介入
+            self.desk.sessions_changed()
+        elif kind in ("desk", "desk_push", "desk_assign", "desk_followup"):
+            # 工单模式（引擎在本机 watcher 里）：有变化、要推送、新工单要开处理会话
+            self.desk.event(source, event)
         elif kind == "sys":
             self._machine_stats(source.id, {k: v for k, v in event.items() if k != "event"})
         elif kind == "peers":
@@ -633,6 +642,9 @@ class App:
             elif kind in ("group_say", "group_op"):
                 # 发到会话群的（watcher 的 group say）：转给群里其他会话；group_op 是负责人对群的操作（group role 调整成员）
                 self.groups.agent_said(key, item)
+            elif kind == "ticket_done":
+                # 工单的处理会话交付（ticket done）：转给工单引擎 → 待发版、推送团队
+                self.desk.delivered(key, item)
 
     def set_marked(self, key, on):
         """标记 / 取消标记会话（新标记的排在标记里的最前，同 Mac 版 AppState.setMarked）"""
@@ -816,7 +828,7 @@ class App:
         payload["faces"] = self.faces.payload()          # 用户给会话、给某家 agent 设的头像和昵称（见 faces.py）
         # 收手机发来的文件、按路径取回文件；会话群、群里发图和文件；手机上看这台电脑的新版本、让它更新（手机按它决定给不给入口）
         # hostedSetup = 远端项目后台运行：出口检测、开关、把会话转到后台（/api/hosted/*）
-        payload["features"] = ["files", "groups", "groupMedia", "groupRoles", "groupBoard", "groupTemplates", "groupPrompts", "limitResume", "groupSteer", "hostUpdate", "share", "dirs", "hostedSetup", "translate", "tabGroups", "brag", "renameSource", "restart", "editorWindows", "favoriteEdit", "newSessionOnce", "fileCards", "folder"]
+        payload["features"] = ["files", "groups", "groupMedia", "groupRoles", "groupBoard", "groupTemplates", "groupPrompts", "limitResume", "groupSteer", "hostUpdate", "share", "dirs", "hostedSetup", "translate", "brag", "renameSource", "restart", "editorWindows", "favoriteEdit", "newSessionOnce", "fileCards", "folder", "gitEnable"]
         # editorWindows = 能列出、关掉没有会话在运行的 VS Code 窗口（/api/editor/windows）；closeEditor 是自动关的开关
         payload["hosted"] = {"tipOff": bool(self.cfg.mobile.get("hostedTipOff")), "closeEditor": editor_windows.enabled(self)}
         return payload
@@ -843,6 +855,7 @@ class App:
                 "submitOnSend": m["submitOnSend"], "digestTime": m["digestTime"], "morningTime": m["morningTime"],
                 "quietStart": m["quietStart"], "quietEnd": m["quietEnd"], "quietActive": self.cfg.in_quiet_hours(),
                 "remindWaiting": m["remindWaiting"], "autoCloseIdle": m["autoCloseIdle"], "autoUpdate": m.get("autoUpdate", True), "dailyBudget": m["dailyBudget"],
+                "prefsEditable": True,   # 手机能经 /api/prefs 改日报时间等（旧版没有这项，手机上只显示不能改）
                 "remote": {"enabled": m["remoteEnabled"], "state": self.p2p.status.get("state", "stopped"),
                            "relay": self.p2p.status.get("relay") or ""}}
 
@@ -1361,8 +1374,9 @@ class App:
             result = launch_agent(cwd, prompt, submit, session_id, source, agent, notify=self._launch_failed, done=done)
             return Response.json(result, 200 if result.get("ok") else 409)
         # editor：客户端「在 VS Code 中恢复」按钮，远端项目也开 VS Code（不走后台托管）
+        # launch：关闭的会话页输入框下面那排选的权限模式、模型、思考等级；后台恢复时当启动参数带上（回 launched），VS Code 里恢复的手机接上后再切
         result = launch_session(cwd, prompt, submit, session_id, source.kind, source.name, source=source, notify=self._launch_failed,
-                                done=done, in_editor=body.get("editor") is True)
+                                done=done, in_editor=body.get("editor") is True, launch=launch_options(body.get("launch")) or None)
         # 没开成的（ok False，回的仍是 200）不会再回调 done：当场放行排在后面的，别拦 75 秒
         state["async"] = bool(result.get("ok"))
         return Response.json(result)
@@ -1719,6 +1733,8 @@ def launch_hosted(cwd, prompt, submit, session_id, source, agent=None, launch=No
         payload.update(extra)   # handoffFrom：额度用完移交时，watcher 先写交接文件（见 limit_resume.py）
     if session_id:
         payload["sessionId"] = session_id
+        if launch and not agent:
+            payload["launch"] = launch   # 关闭的会话页选的启动设置：恢复时也当启动参数带上（watcher 加在 --resume 后面）
     elif launch and new_session_id and not agent:
         # 权限模式、模型、思考等级当 claude 的启动参数带上，会话编号预先定好（watcher 的 hosted_opts）
         payload["launch"] = launch
@@ -1841,10 +1857,13 @@ def launch_session(cwd, prompt, submit, session_id, source_kind, source_name="�
             and HOSTED_BLOCKED.get(source.id, 0) < time.time()):
         box = {}
         # launch：手机新会话页选的启动设置；watcher 认（hosted_opts）才带，并预先定好会话编号回给手机
-        fresh = str(uuid.uuid4()) if launch and not session_id and "hosted_opts" in (getattr(source, "features", None) or ()) else None
+        opts = "hosted_opts" in (getattr(source, "features", None) or ())
+        fresh = str(uuid.uuid4()) if launch and not session_id and opts else None
+        # 恢复会话（关闭的会话页选了设置）：认 hosted_opts 的照样带上，结果里 launched = 已带上
+        carry = launch if (fresh or (session_id and opts)) else None
         worker = threading.Thread(target=lambda: box.update(zip(("result", "reason"),
                                                                 launch_hosted(cwd, prompt, submit, session_id, source,
-                                                                              launch=launch if fresh else None, new_session_id=fresh))),
+                                                                              launch=carry, new_session_id=fresh))),
                                   name="hosted-start", daemon=True)
         worker.start()
         worker.join(8)   # 一般两三秒就起来；手机那边的请求只等 12 秒

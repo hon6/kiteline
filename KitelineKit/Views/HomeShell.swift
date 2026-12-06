@@ -29,6 +29,8 @@ enum Liquid {
     static let flow = Animation.spring(response: 0.48, dampingFraction: 0.72)
     /// 抽屉、面板：更稳一点
     static let sheet = Animation.spring(response: 0.52, dampingFraction: 0.8)
+    /// 面板里换页（新会话 ⇄ 新协作群）：不回弹，高度和内容一起稳稳过去
+    static let page = Animation.spring(response: 0.4, dampingFraction: 1)
     /// 左侧抽屉：同原型 cubic-bezier(.25,1.35,.45,1) 0.55 秒，滑进来略冲过头再回来
     /// 抽屉拉出 / 收起：回弹收小（11-29 反馈：拉出来左边冲过头一下再弹回去，看得到后面）
     static let drawer = Animation.spring(response: 0.42, dampingFraction: 1)   // 不回弹：推拉门不冲过头
@@ -77,10 +79,22 @@ enum CreateTabIcon {
 
 /// 新建会话面板（同原型 .sheet）：底边离屏幕 22、宽 min(398, 屏宽 - 32) 的浮动玻璃卡片，盖住 Tab 栏；
 /// 从「+」那里长出来（横 0.14、竖 0.1 → 1，圆角 40 → 28，弹一下），收起反过来；后面变暗、点了收起，往下拖也收起。
-/// 卡片高度就是内容高度，里面换页、展开模式 / 模型 / 强度 / 目标时跟着弹性变（系统半屏弹窗换高度是瞬间的）
+/// 卡片高度就是内容高度，里面换页、展开模式 / 模型 / 强度 / 目标时跟着弹性变（系统半屏弹窗换高度是瞬间的）。
+/// 12-03 反馈：建群不要藏在长按里——面板顶上一条液态分段「新会话 | 新协作群」，切过去就是建群（GroupPickerSheet 的面板内样式）
 struct CreateHost: ViewModifier {
     @Binding var seed: NewTaskSeed?
     let model: AppModel
+    /// 建好了群：打开群聊页
+    var openGroup: (String) -> Void = { _ in }
+    enum Kind: Hashable { case session, group }
+    /// 面板里现在是哪一页（每次打开回到「新会话」）
+    @State private var kind = Kind.session
+    /// 分段上选中的那格：分段自己带弹的动画；页面跟着换用 Liquid.page（不弹），两者分开（12-05 反馈：切换时闪、动画怪）
+    @State private var segment = Kind.session
+    /// 每换一次页加一，新页面的高度说了算（PageStack）
+    @State private var pageSeq = 0
+    /// 「新会话」那页推进了选项目 / 设备 / Agent 的列表：分段先收起来，那一页有自己的返回
+    @State private var subPage = false
     /// 正在显示的那张（收起动画放完才清掉）
     @State private var shown: NewTaskSeed?
     @State private var on = false
@@ -111,11 +125,39 @@ struct CreateHost: ViewModifier {
                                             if value.translation.height > 90 || value.predictedEndTranslation.height > 220 { close() }
                                             withAnimation(Liquid.sheet) { dragY = 0 }
                                         })
-                                NewSessionSheet(seed: shown)
-                                    .environment(\.appModelSlot, model)
-                                    .environment(\.closeCreate, { close() })
-                                    // 拖动条 25、底边留白 22、顶上至少留 8
-                                    .environment(\.createRoom, max(240, geo.size.height - 25 - 22 - 8))
+                                let tabs = model.supportsGroups && !subPage
+                                if tabs {
+                                    LiquidSegment(items: [.init(key: Kind.session, title: L("新会话")), .init(key: Kind.group, title: L("新协作群"))],
+                                                  selection: $segment)
+                                        .padding(.horizontal, 16).padding(.bottom, 12)
+                                        .transition(.opacity.combined(with: .move(edge: .top)))
+                                }
+                                // 拖动条 25、底边留白 22、顶上至少留 8；分段再占 56
+                                let room = max(240, geo.size.height - 25 - 22 - 8 - (tabs ? 56 : 0))
+                                // 换页时旧页面还在退场，卡片高度只跟新页面走（ZStack 会取两页里高的那个，退场完再一下子缩回去，看着就是闪一下）
+                                PageStack {
+                                    if kind == .group && model.supportsGroups {
+                                        GroupPickerSheet(mode: .create([]), inCard: true) { id in openGroup(id) }
+                                            .layoutValue(key: PageSeqKey.self, value: pageSeq)
+                                            .transition(Self.pageSwap(x: 56))
+                                    } else {
+                                        NewSessionSheet(seed: shown)
+                                            .layoutValue(key: PageSeqKey.self, value: pageSeq)
+                                            .transition(Self.pageSwap(x: -56))
+                                    }
+                                }
+                                // 停在「新会话」时，后台藏着一份建群页先把高度量好（顺带读好各电脑的 Agent），切过去卡片一次到位
+                                .background(alignment: .top) {
+                                    if kind == .session && model.supportsGroups && !subPage {
+                                        GroupPickerSheet(mode: .create([]), inCard: true) { _ in }
+                                            .hidden().allowsHitTesting(false).accessibilityHidden(true)
+                                    }
+                                }
+                                .clipped()
+                                .environment(\.appModelSlot, model)
+                                .environment(\.closeCreate, { close() })
+                                .environment(\.createRoom, room)
+                                .onPreferenceChange(CreateSubPageKey.self) { on in withAnimation(Liquid.flow) { subPage = on } }
                             }
                             .fixedSize(horizontal: false, vertical: true)   // 卡片高度 = 内容高度（不撑满）
                             .frame(width: width)
@@ -134,18 +176,35 @@ struct CreateHost: ViewModifier {
                     .ignoresSafeArea(.container, edges: .bottom)
                 }
             }
+            .klOnChange(of: segment) { _, value in
+                guard value != kind else { return }
+                if keyboardUp { hideKeyboard() }
+                withAnimation(Liquid.page) {
+                    pageSeq += 1
+                    kind = value
+                }
+            }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardUp = false }
             .klOnChange(of: seed?.id) { _, id in
                 if id != nil, let seed {
                     shown = seed
                     dragY = 0
+                    kind = .session
+                    segment = .session
+                    subPage = false
                     // 先放进来（缩着、透明），下一帧再弹开，才有从「+」长出来的过程
                     DispatchQueue.main.async { withAnimation(.spring(response: 0.55, dampingFraction: 0.74)) { on = true } }
                 } else if id == nil, on {
                     close()
                 }
             }
+    }
+
+    /// 换页的过渡：旧页 0.1 秒就淡没（不和新页叠着糊成一片）；新页稍等一下再从旁边滑一点、淡进来（12-05 反馈：切换时闪）
+    private static func pageSwap(x: CGFloat) -> AnyTransition {
+        .asymmetric(insertion: .offset(x: x).combined(with: .opacity.animation(.easeOut(duration: 0.22).delay(0.08))),
+                    removal: .opacity.animation(.easeOut(duration: 0.1)))
     }
 
     private func hideKeyboard() {
@@ -159,6 +218,31 @@ struct CreateHost: ViewModifier {
             if !on { shown = nil; seed = nil }
         }
     }
+}
+
+/// 新建面板里换页用：几页叠在一起（同 ZStack 顶对齐），但自己的高度只取最新那页（PageSeqKey 最大的），
+/// 退场中的旧页不撑高卡片——卡片高度从旧页平滑变到新页，不会先停在两页里高的那个、退场完再跳
+struct PageStack: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let current = subviews.max(by: { $0[PageSeqKey.self] < $1[PageSeqKey.self] }) else { return .zero }
+        let size = current.sizeThatFits(proposal)
+        return CGSize(width: proposal.width ?? size.width, height: size.height)
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for view in subviews {
+            view.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(width: bounds.width, height: nil))
+        }
+    }
+}
+
+struct PageSeqKey: LayoutValueKey {
+    static let defaultValue = 0
+}
+
+/// 「新会话」那页是不是推进了选项目 / 设备 / Agent 的列表（NewSessionSheet 往上报，CreateHost 据此收起顶上的分段）
+struct CreateSubPageKey: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
 }
 
 /// 新建面板的底：同原型 glass-strong（白 78% + 模糊）；圆角跟着动画变

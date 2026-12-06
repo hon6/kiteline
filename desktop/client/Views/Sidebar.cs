@@ -24,7 +24,6 @@ public sealed class SidebarView : Panel
     readonly TextBox search;
     readonly Dictionary<string, SessionRowView> rows = new();
     readonly PeerOverlay peers = new();
-    readonly TabGroupSidebar tabGroups = new();
     /// 「设备 · 项目」那一行展开着（选完自动收起，不存）
     bool scopeOpen;
     bool pending;
@@ -70,7 +69,10 @@ public sealed class SidebarView : Panel
         ChatPanes.Shared.OpenKeysChanged += Schedule;   // 会话行、群行的「已在标签页中打开」标识
         FavoriteState.Shared.PropertyChanged += (_, _) => Dispatcher.UIThread.Post(Schedule);   // 「收藏」格子的条数
         GroupState.Shared.PropertyChanged += (_, _) => Dispatcher.UIThread.Post(Schedule);      // 「群」页签
-        TabGroupState.Shared.PropertyChanged += (_, _) => Dispatcher.UIThread.Post(Schedule);   // 「会话组」页签
+        // 「工单」格子的角标；实验性功能里开关工单时格子出现 / 消失
+        DeskState.Shared.PropertyChanged += (_, e) => { if (e.PropertyName is nameof(DeskState.Badge) or nameof(DeskState.DeskOn)) Dispatcher.UIThread.Post(Schedule); };
+        EmptySessionsGuide.Changed += () => Dispatcher.UIThread.Post(Schedule);   // 会话列表空着时的引导：问到有没有 agent 了
+        ProjectList.Changed += () => Dispatcher.UIThread.Post(Schedule);
         Rebuild();
         tiles.Start();
     }
@@ -146,7 +148,6 @@ public sealed class SidebarView : Panel
     string CurrentTab => main.ListTab switch
     {
         "groups" when GroupState.Shared.Supported => "groups",
-        "tabgroups" when TabGroupState.Shared.Supported => "tabgroups",
         _ => "sessions",
     };
 
@@ -162,17 +163,11 @@ public sealed class SidebarView : Panel
         var baseList = sorted.Where(s => (sourceId is null || s.SourceId == sourceId) && (project is null || s.Folder == project)).ToList();
         var shown = baseList.Where(s => Matches(s, Status)).ToList();
         content.Children.Clear();
-        if (TipVisible && !embedded) content.Children.Add(TipCard().Margin(0, 12, 0, 0));
-        if (!searching && !embedded) content.Children.Add(Tiles().Margin(0, TipVisible ? 10 : 15, 0, 0));
+        if (!searching && !embedded) content.Children.Add(Tiles().Margin(0, 15, 0, 0));
         content.Children.Add(TabRow(tab, searching, shown.Count).Margin(0, embedded ? 4 : 12, 0, 0));
         if (tab == "groups")
         {
             GroupsTab();
-            return;
-        }
-        if (tab == "tabgroups")
-        {
-            foreach (var row in tabGroups.Build(main)) content.Children.Add(row);
             return;
         }
         // 会话群只在搜索时跟着会话列（对得上的群一起列）；平时群在「群」页签里
@@ -185,8 +180,12 @@ public sealed class SidebarView : Panel
         }
         if (model.Sessions.Count == 0)
         {
-            content.Children.Add(Ui.H(6, Ui.Sym("moon.stars", 11.5, "Text2"),
-                Ui.Text(L("没有运行中的会话。在 VS Code 中打开 Claude Code，或在终端运行 claude。"), 11.5, color: "Text2", lines: 3).Wrap().Shrink()).Margin(4, 14, 0, 0));
+            // 新用户（12-05）：没有 agent / 设备时引导添加，没有项目时引导打开项目（居中显示，同 Mac 版）
+            if (searching)
+                content.Children.Add(Ui.H(6, Ui.Sym("moon.stars", 11.5, "Text2"),
+                    Ui.Text(L("没有运行中的会话"), 11.5, color: "Text2", lines: 3).Wrap().Shrink()).Margin(4, 14, 0, 0));
+            else
+                content.Children.Add(EmptySessionsGuide.Make().Margin(8, 90, 8, 0));
             if (groupSection is not null) content.Children.Add(groupSection);
             return;
         }
@@ -215,22 +214,14 @@ public sealed class SidebarView : Panel
         Dispatcher.UIThread.Post(peers.Refresh, DispatcherPriority.Render);
     }
 
-    /// 「会话 N | 群 N | 会话组 N」三个页签（同 Mac 版 SidebarTabs）：选中的字加粗、下面一条主题色短线；右边是这个页签自己的按钮。
+    /// 「会话 N | 群 N」页签（同 Mac 版 SidebarTabs）：选中的字加粗、下面一条主题色短线。
     /// 搜索时不分页签，只写「会话 N」
     Control TabRow(string tab, bool searching, int count)
     {
         if (searching) return Ui.H(6, Ui.Text(L("会话"), 13, FontWeight.SemiBold), Ui.Text(count.ToString(), 12, color: "Text3").Digits());
         var tabs = new List<Control> { TabButton("sessions", L("会话"), count, tab) };
         if (GroupState.Shared.Supported) tabs.Add(TabButton("groups", L("群"), GroupState.Shared.Items.Count(g => g.Live), tab));
-        if (TabGroupState.Shared.Supported)
-            tabs.Add(TabButton("tabgroups", L("会话组"), TabGroupState.Shared.Items.Count, tab, TabGroupDigest.WaitingElsewhere()));
-        Control? action = tab switch
-        {
-            "tabgroups" => SmallButton("plus", L("新建"), () => TabGroupPicker.Open(null, [])),
-            "groups" when model.Sessions.Count > 1 => NewGroupButton(),
-            _ => null,
-        };
-        return Ui.H(6, Ui.H(14, tabs.ToArray()), new Border().Grow(), action);
+        return Ui.H(14, tabs.ToArray());
     }
 
     Control TabButton(string id, string title, int count, string current, bool alert = false)
@@ -245,45 +236,19 @@ public sealed class SidebarView : Panel
         return new Tap(Ui.VFill(0, label, underline), () => main.ListTab = id, 6) { Padding = new Thickness(2, 3, 2, 0) }.Keys("Transparent", "Fill05");
     }
 
-    /// 页签那一行右边的小按钮（同「建群」样子，小一点）
-    static Control SmallButton(string symbol, string title, Action action)
-    {
-        var button = new Tap(Ui.H(4, Ui.Sym(symbol, 11, "Text2"), Ui.Text(title, 12, FontWeight.Medium, "Text2")), action, 15) { Height = 26, Padding = new Thickness(9, 0) };
-        return button.Keys("Fill06", "Fill10");
-    }
-
     /// 「群」页签：只列群（没有任何筛选）；历史群收成一行
     void GroupsTab()
     {
         var live = GroupState.Shared.Items.Where(g => g.Live).ToList();
         var past = GroupState.Shared.Items.Count - live.Count;
+        // 第一行：创建多 Agent 协作群（12-03 用户要放在顶部第一个，原来是页签右边的小「建群」按钮）
+        content.Children.Add(NewTeamRow().Margin(0, 10, 0, 2));
         if (live.Count == 0)
-            content.Children.Add(Ui.Text(L("还没有会话群。点「建群」，或把一个会话拖到另一个会话上，让它们互相沟通。"), 11.5, color: "Text2", lines: 0).Wrap().Margin(4, 14, 4, 0));
+            content.Children.Add(Ui.Text(L("还没有会话群。点上面的「创建多 Agent 协作群」，或把一个会话拖到另一个会话上，让它们互相沟通。"), 11.5, color: "Text2", lines: 0).Wrap().Margin(4, 14, 4, 0));
         foreach (var group in live) content.Children.Add(new GroupRowView(group, main));
         if (past > 0)
             content.Children.Add(new Tap(Ui.H(6, Ui.Sym("clock.arrow.circlepath", 11, "Text2"), Ui.Text(L("历史群 %@ 个", past), 11.5, color: "Text2")).Pad(7, 4),
                 () => main.Selection = MainModel.GroupsId, 6).Keys("Transparent", "Fill05").Tip(L("成员会话都已关闭的群。在群里发消息，会在原来的项目里恢复它们接着协作。")));
-    }
-
-    /// 第一次看到会话组、群这几页时的提示卡（关了记住，不再出）
-    bool TipVisible => !Prefs.Bool("sidebarTipDone");
-
-    Control TipCard()
-    {
-        void Dismiss()
-        {
-            Prefs.Set("sidebarTipDone", true);
-            Schedule();
-        }
-        var stack = Ui.VFill(5,
-            Ui.Text(L("会话列表有新的排法"), 12.5, FontWeight.SemiBold),
-            Ui.Text(L("会话：所有运行中的会话，筛选和显示方式都在这里；设备、项目收成一行，点开再选。"), 11.5, color: "Text2", lines: 0).Wrap(),
-            Ui.Text(L("群：把几个会话拉到一起互相沟通，建群在这里。"), 11.5, color: "Text2", lines: 0).Wrap(),
-            Ui.Text(L("会话组：把同一阶段的相关会话放一组，切到哪组右边就多列显示哪组；组名和颜色可以改，还能一键把组里的会话拉成群，手机上也能看到。"), 11.5, color: "Text2", lines: 0).Wrap(),
-            Ui.H(6,
-                new GlassButton(L("知道了"), null, Dismiss, height: 26),
-                new GlassButton(L("看看会话组"), null, () => { Dismiss(); main.ListTab = "tabgroups"; }, prominent: true, height: 26)).Margin(0, 0, 0, 0));
-        return Ui.Box(stack, new Thickness(10, 9, 10, 10), "Fill06", 12);
     }
 
     Control Tiles()
@@ -314,11 +279,14 @@ public sealed class SidebarView : Panel
             new EqualRow(8,
                 new SidebarTile(MainModel.HistoryId, "clock.arrow.circlepath", L("历史会话"), "", "", 0, Ui.Text(L("浏览 · 搜索 · 恢复"), 11, color: "Text2"), main),
                 new SidebarTile(MainModel.TodayId, "sun.max.fill", L("今日动态"), (t?.Prompts ?? 0) > 0 ? t!.Value.Prompts.ToString() : "", L("轮"), 0, TodaySub(), main)),
-            new EqualRow(8,
+            new EqualRow(8, new Control[] {
                 new SidebarTile(MainModel.TodosId, "checklist", L("待办"), todos.Open > 0 ? todos.Open.ToString() : "", "", todos.Suggested, null, main, compact: true),
                 new SidebarTile(MainModel.ProjectsId, "folder.fill", L("项目"), running > 0 ? running.ToString() : "", "", 0, null, main,
                     valueColor: waiting > 0 ? "Orange" : null, compact: true),
-                new SidebarTile(MainModel.FavoritesId, "star.fill", L("收藏"), favorites > 0 ? favorites.ToString() : "", "", 0, null, main, compact: true)));
+                new SidebarTile(MainModel.FavoritesId, "star.fill", L("收藏"), favorites > 0 ? favorites.ToString() : "", "", 0, null, main, compact: true),
+                // 工单（12-03，同 Mac）：点了打开工单窗口（不占右边）。设置 →「实验性功能」里打开了才有（12-05 反馈：正式版先不上线）
+                DeskState.Shared.DeskOn ? new SidebarTile(MainModel.DeskId, "tray.fill", L("工单"), "", "", DeskState.Shared.Badge, null, main, compact: true, open: () => DeskWindow.Open()) : null,
+            }.OfType<Control>().ToArray()));
     }
 
     /// 「会话」页签下面（同 Mac 版 controls）：状态筛选胶囊（全部 · 标记 · 工作中 · 待确认 常驻，出错有的时候才出现；数字跟着设备、项目筛选走）；
@@ -388,14 +356,15 @@ public sealed class SidebarView : Panel
         return button;
     }
 
-    /// 「建群」（「显示方式」左边，样子同它）：弹面板勾选要拉进来的会话（至少两个）
-    static Control NewGroupButton()
+    /// 「群」页签第一行「＋ 创建多 Agent 协作群」（同 Mac 版 NewTeamGroupRow）：弹面板勾选要拉进来的会话
+    static Control NewTeamRow()
     {
-        var button = new Tap(Ui.H(5, Ui.Sym("person.2", 12, "Text2"), Ui.Text(L("建群"), 12, FontWeight.Medium, "Text2")), () => GroupPicker.Open([], null), 15)
-        { Height = 30, Padding = new Thickness(11, 0) };
-        button.Keys("Fill06", "Fill10");
-        button.Tip(L("把几个会话拉进一个群，让它们互相沟通"));
-        return button;
+        var plus = Ui.Box(Ui.Sym("plus", 13, "Accent").HAlign(HorizontalAlignment.Center).VAlign(VerticalAlignment.Center), new Thickness(0), "AccentFill14", 9, "AccentEdge40", 0.5).Size(32, 32);
+        var text = Ui.VFill(1, Ui.Text(L("创建多 Agent 协作群"), 13, FontWeight.SemiBold, "Accent").Trim(),
+            Ui.Text(L("拉几个 Agent 组队，负责人分工派活"), 11, color: "Text2").Trim());
+        var row = new Tap(Ui.H(10, plus, text.Shrink()).Pad(6, 5), () => GroupPicker.Open([], null), 8).Keys("Transparent", "Fill06");
+        row.Tip(L("把几个会话或 Agent 拉进一个群，指定负责人分工协作"));
+        return row;
     }
 
     /// 「显示方式」：分组、排序放在一个菜单里；按钮上写着现在怎么分、怎么排，改过默认的用强调色。
@@ -513,8 +482,14 @@ public sealed class SessionRowView : Tap
         this.model = model;
         this.main = main;
         Padding = new Thickness(7, 5);
-        Click = () => { if (key is not null) main.Pick(key); };
-        this.Menu(() => key is null ? [] : SessionMenu.Items(model, main, key));
+        // Ctrl（Mac 键盘的 ⌘）点 = 加选 / 去掉，Shift 点 = 连选（同 Mac 版）；顺序按同一列里的会话行
+        Click = () =>
+        {
+            if (key is null) return;
+            var order = (Parent as Panel)?.Children.OfType<SessionRowView>().Select(r => r.key).OfType<string>().ToList() ?? [key];
+            main.Click(key, order, (mods & (KeyModifiers.Control | KeyModifiers.Meta)) != 0, (mods & KeyModifiers.Shift) != 0);
+        };
+        this.Menu(() => key is null ? [] : SessionMenu.Items(model, main, key, batchable: true));
         DragDrop.SetAllowDrop(this, false);
         // 把另一个会话拖到这一行上松开：拉这两个会话建群
         GroupDrop.Attach(this, () => key, dragged => { if (key is not null) GroupPicker.Open([dragged, key], null); });
@@ -525,12 +500,22 @@ public sealed class SessionRowView : Tap
     }
 
     Point? dragFrom;
+    /// 按下时按着的键（Ctrl / Shift 多选）
+    KeyModifiers mods;
+
+    protected override void OnPointerPressed(PointerPressedEventArgs e)
+    {
+        mods = e.KeyModifiers;
+        base.OnPointerPressed(e);
+    }
+
     // 右上角：鼠标移到卡片上时，时间换成「×」（同 Mac 版），点了先确认再关闭会话；不能关的会话没有
     Control? closeMark, timeText;
     bool hovered;
 
-    /// 自测用：卡片上的会话标题
+    /// 自测用：卡片上的会话标题、会话 key
     internal string? ShownTitle => shown?.Title;
+    internal string? ShownKey => key;
 
     internal void Hover(bool on)
     {
@@ -556,7 +541,7 @@ public sealed class SessionRowView : Tap
 
     public void Update(SessionInfo s)
     {
-        var isSelected = main.Selection == s.Key;
+        var isSelected = main.Multi.Count > 1 ? main.InMulti(s.Key) : main.Selection == s.Key;
         var pinned = model.IsPinned(s.Key);
         var marked = model.IsMarked(s.Key);
         var muted = model.IsMuted(s.Key);
@@ -681,7 +666,7 @@ public sealed class SidebarTile : Tap
 {
     /// compact：一行三个的小格，只有图标、数字和名字，没有那行小字（sub 传 null）
     public SidebarTile(string id, string symbol, string title, string value, string unit, int badge, Control? sub, MainModel main,
-                       string? valueColor = null, bool compact = false) : base(null, () => main.Selection = id, 12)
+                       string? valueColor = null, bool compact = false, Action? open = null) : base(null, open ?? (() => main.Selection = id), 12)
     {
         var selected = main.Selection == id;
         Padding = new Thickness(10);

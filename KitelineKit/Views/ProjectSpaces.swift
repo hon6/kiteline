@@ -3,10 +3,10 @@ import SwiftUI
 import AppKit
 
 // MARK: 项目各有一套标签（Mac 新版界面，11-20 反馈：切项目时中间的会话标签也要跟着切，不然 A 项目下出现 B 项目的会话很不协调；
-// 上面那排会话组改成项目，点了快速切换）
+// 上面那排改成项目，点了快速切换）
 
-/// 新版界面里每个项目一套分屏（怎么分、每块开着哪些标签——同会话组存的那份），切项目就整套换掉（同 VS Code 换工作区）。
-/// 没选项目时是「""」那一套。经典界面不分项目：切到新版时把经典那套存起来，切回去原样放回（经典的会话组照旧管它自己的）。
+/// 新版界面里每个项目一套分屏（怎么分、每块开着哪些标签），切项目就整套换掉（同 VS Code 换工作区）。
+/// 没选项目时是「""」那一套。经典界面不分项目：切到新版时把经典那套存起来，切回去原样放回。
 /// 只有正显示的那套画在屏幕上，别的只是存着的几百字节
 @MainActor
 public final class ProjectSpaces: KLObservable {
@@ -47,9 +47,8 @@ public final class ProjectSpaces: KLObservable {
         } else {
             stashActive()
             enabled = false
-            // 经典那套没存（进新版时是空白）：正显示的会话组有自己的一套就放它的，别把组清空（在新版界面里建的组，12-02 自测）
-            panes.load(classic ?? KitelineKit.tabGroups.activeLayout)
-            panes.adopt(space: TabGroups.space(KitelineKit.tabGroups.active))   // 放回的是经典界面正显示的那个会话组的一套
+            panes.load(classic)
+            panes.adopt(space: "")   // 经典界面不分套
             classic = nil
             panes.save()
             save()
@@ -216,7 +215,7 @@ public final class ProjectSpaces: KLObservable {
 
 extension KitelineKit {
     public static let projectSpaces = ProjectSpaces(panes: panes)
-    /// 顶上那排项目（Mac 主程序画，参数是高度）：新版界面时代替会话组那一排，倒挂在窗口顶边、横跨整个分屏
+    /// 顶上那排项目（Mac 主程序画，参数是高度）：新版界面时倒挂在窗口顶边、横跨整个分屏
     public static var projectStrip: ((CGFloat) -> AnyView)?
     /// 顶上留不留那排项目的高
     static var showsProjectStrip: Bool { projectSpaces.enabled && projectStrip != nil }

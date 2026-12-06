@@ -22,6 +22,8 @@ struct Composer: KLView {
     var onTodos: () -> Void = {}
     /// 发到群里（群聊页）：没有停止键、权限模式那排；按住说话松开先转成文字再发到群里
     var group: ComposeGroup? = nil
+    /// 发到工单对话（iPhone 的工单对话页）：以客服身份发给提问人；没有停止键、下面那排；按住说话松开先转成文字再发
+    var desk: ComposeDesk? = nil
     /// 「+」面板自然高度（量出来的，展开时高度弹到它）
     @State private var panelHeight: CGFloat = 0
     /// 输入框下面那排按钮共用的浮层（11-29）：开着哪一项；换一项时内容左右滑（forward = 往右边那项走）
@@ -57,12 +59,16 @@ struct Composer: KLView {
     typealias Attachment = ComposeAttachment
 
     /// 已结束的会话也能发：Mac 会先在 VS Code 里恢复这段对话
-    private var enabled: Bool { session?.canReply ?? true }
+    private var enabled: Bool { desk != nil ? model.desk.online : (session?.canReply ?? true) }
     private var draft: String { model.drafts[key] ?? "" }
     private var text: Binding<String> { Binding(get: { model.drafts[key] ?? "" }, set: { model.setDraft(key, $0) }) }
-    private var empty: Bool { draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty }
+    private var empty: Bool { draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty && !goalOnly }
+    /// 关闭的会话（已进历史）：输入框下面照样一排按钮（ResumeChips），发消息即恢复
+    private var closed: Bool { session == nil && group == nil && desk == nil }
+    /// 关闭的会话设了目标、输入框空着：也能发（恢复时只发 /goal）
+    private var goalOnly: Bool { closed && chat.resumeTune.goal != nil }
     /// 能按住说话：会话（发语音给它），群（转成文字发到群里）
-    private var voiceable: Bool { session != nil || group != nil }
+    private var voiceable: Bool { session != nil || group != nil || desk != nil }
     /// 能附图：会话都能；群要电脑端收得了群里的图（老版本只收文字）
     private var canAttach: Bool { group == nil || model.supportsGroupMedia }
     private var talking: Bool {
@@ -74,6 +80,7 @@ struct Composer: KLView {
     }
     private var placeholder: String {
         if group != nil { return voice.converting ? L("正在转写…") : "" }
+        if desk != nil { return voice.converting ? L("正在转写…") : (model.desk.online ? L("以客服身份回复") : L("客服不在线")) }
         guard let session else { return L("发送消息即可在 VS Code 中继续对话") }
         if session.canReply { return voice.converting ? L("正在转写…") : "" }
         return session.readOnlyNote
@@ -87,7 +94,7 @@ struct Composer: KLView {
                     .transition(.opacity)
             }
             // 横着的 iPhone 键盘一弹就只剩一百多点高：快捷短语这一行不放（「+」→ 常用语里有）
-            if focused, enabled, empty, !talking, !(session?.isWaiting ?? false), !model.quickReplies.isEmpty, chat.quote == nil, verticalSize != .compact {
+            if focused, enabled, empty, !talking, !(session?.isWaiting ?? false), !phraseList.isEmpty, chat.quote == nil, verticalSize != .compact {
                 phrases.transition(.opacity)
             }
             if !attachments.isEmpty { attachmentStrip }
@@ -110,7 +117,8 @@ struct Composer: KLView {
                                files: { attachments.filter(\.isFile).map { ($0.name, $0.data) } },
                                sent: { attachments = [] },
                                // 群：转好的字连同附着的图、文件发到群里
-                               spoken: group.map { target in { text, images, files in model.send(target, text: text, images: images, files: files) } })
+                               spoken: desk.map { target in { text, images, files in model.send(target, text: text, images: images, files: files) } }
+                                   ?? group.map { target in { text, images, files in model.send(target, text: text, images: images, files: files) } })
                 } else {
                     field
                 }
@@ -187,6 +195,16 @@ struct Composer: KLView {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, Bar.edge)
                     .padding(.bottom, Bar.spacing)
+            } else if closed, verticalSize != .compact || (!focused && !keyboardUp && !chat.panelOpen) {
+                // 关闭的会话：权限模式、模型、目标（发消息恢复时带上）
+                KiteHScroll {
+                    ResumeChips(key: key, chat: chat)
+                        .environment(\.chipHeight, verticalSize == .compact ? 22 : 28)
+                        .padding(.horizontal, Bar.edge)
+                }
+                .klScrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                .frame(minWidth: 0, idealWidth: 0, maxWidth: .infinity)
+                .padding(.bottom, Bar.spacing)
             }
             if let quote = chat.quote { quoteBar(quote) }
             // 「+」面板（11-29）：高度从 0 弹性长起来，里面的按钮稍晚一点从右边滑进来；收起时反过来。
@@ -434,7 +452,7 @@ struct Composer: KLView {
     }
 
     private var toolbarIsLast: Bool {
-        (session?.canReply == true || group != nil) && !focused && !chat.panelOpen && chat.quote == nil && verticalSize != .compact
+        (session?.canReply == true || group != nil || closed) && !focused && !chat.panelOpen && chat.quote == nil && verticalSize != .compact
     }
 
     /// 输入框下面一排（同 VS Code 里输入框下面那排）：权限模式、模型和思考等级、上下文、任务清单进度、派过的子 agent
@@ -483,11 +501,14 @@ struct Composer: KLView {
             }
     }
 
+    /// 常用语：会话 / 群用设置里的；工单对话用接待话术（同电脑上插话框上面那排）
+    private var phraseList: [String] { desk != nil ? DeskConvView.phraseList : model.quickReplies }
+
     /// 常用语：输入框空着时一排，点一下直接发
     private var phrases: some View {
         KiteHScroll {
             HStack(spacing: 8) {
-                ForEach(model.quickReplies, id: \.self) { phrase in
+                ForEach(phraseList, id: \.self) { phrase in
                     Button {
                         Haptics.tap()
                         submit(phrase)
@@ -621,7 +642,7 @@ struct Composer: KLView {
             #endif
             #if os(iOS)
             // 电脑端是旧版（收不了文件）就不给
-            if model.hostFeatures.contains("files") {
+            if model.hostFeatures.contains("files") || desk != nil {
                 Button { chat.panelOpen = false; importingFiles = true } label: { PanelTile(symbol: "doc", title: L("文件"), size: icon) }
                     .buttonStyle(.steady(.plain))
             }
@@ -646,8 +667,8 @@ struct Composer: KLView {
 
     private var phraseSheet: some View {
         FitSheet(title: L("常用语")) {
-            SheetSection(footer: L("轻点直接发送给 Claude；长按可填入输入框编辑后再发送。")) {
-                ForEach(Array(model.quickReplies.enumerated()), id: \.element) { index, phrase in
+            SheetSection(footer: desk != nil ? L("轻点直接以客服身份发给提问人；长按可填入输入框编辑后再发送。") : L("轻点直接发送给 Claude；长按可填入输入框编辑后再发送。")) {
+                ForEach(Array(phraseList.enumerated()), id: \.element) { index, phrase in
                     if index > 0 { SheetDivider() }
                     Button {
                         showPhrases = false
@@ -671,10 +692,10 @@ struct Composer: KLView {
 
     private func send() {
         var message = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !message.isEmpty || !attachments.isEmpty else {
+        guard !message.isEmpty || !attachments.isEmpty || goalOnly else {
             // 空着输入框按回车：有排队的消息就把最前面一条马上发出去（强插），再按再发下一条；没有排队的什么也不做
             // 还在发往电脑的那条（sending）跳过：它还没进电脑的队列，强插只会回「已发给 Claude」（12-01）
-            if group == nil, enabled, let first = chat.queueRows(session).first(where: { !$0.sending }), !jumping {
+            if group == nil, desk == nil, enabled, let first = chat.queueRows(session).first(where: { !$0.sending }), !jumping {
                 Haptics.tap()
                 jumping = true
                 Task {
@@ -692,7 +713,9 @@ struct Composer: KLView {
         Haptics.tap()
         let images = attachments.filter { !$0.isFile }.map { ($0.name, $0.data, $0.preview) }
         let files = attachments.filter(\.isFile).map { ($0.name, $0.data) }
-        if let group {
+        if let desk {
+            model.send(desk, text: message, images: images, files: files)
+        } else if let group {
             model.send(group, text: message, images: images, files: files)
         } else {
             model.send(key, text: message, images: images, files: files)
@@ -703,7 +726,7 @@ struct Composer: KLView {
 
     /// 常用语：点一下直接发（会话、群）
     private func submit(_ phrase: String) {
-        if let group { model.send(group, text: phrase) } else { model.send(key, text: phrase, images: []) }
+        if let desk { model.send(desk, text: phrase) } else if let group { model.send(group, text: phrase) } else { model.send(key, text: phrase, images: []) }
     }
 
     /// 和网页版一样：长边缩到 2048、转 JPEG 再发，手机拍的大图也很快
@@ -810,6 +833,58 @@ struct ToolChip: KLView {
             .chipFace(height: height, selected: id != nil && activeChip == id)
         }
         .buttonStyle(PressableStyle())
+    }
+}
+
+/// 关闭的会话（已进历史、还没恢复）输入框下面那排（12-05 反馈：和在跑的会话一样有这排，只是输入框里的提示不同）：
+/// 权限模式、模型和思考等级、目标，同新会话页那排。选的记在 ChatStore.resumeTune，发消息恢复会话时带上（见 AppModel.send）。
+/// 手机、Mac 共用，外面自己套横着滚的 ScrollView
+struct ResumeChips: KLView {
+    @EnvModel private var model
+    @Environment(\.chipHeight) private var height
+    let key: String
+    let chat: ChatStore
+    @State private var modeEditing = false
+    @State private var modelEditing = false
+    @State private var goalEditing = false
+
+    private var tune: ResumeTune { chat.resumeTune }
+    private func binding<T>(_ path: WritableKeyPath<ResumeTune, T>) -> Binding<T> {
+        Binding(get: { chat.resumeTune[keyPath: path] }, set: { chat.resumeTune[keyPath: path] = $0 })
+    }
+
+    var klBody: some View {
+        HStack(spacing: Bar.spacing) {
+            ToolChip(symbol: tune.mode?.symbol ?? "shield", text: tune.mode?.title ?? L("默认模式")) { modeEditing = true }
+            Button { modelEditing = true } label: {
+                HStack(spacing: 4) {
+                    Text(tune.model.map { modelName($0) } ?? L("默认模型")).foregroundStyle(.primary.opacity(0.75))
+                    let effort = [tune.effort.map { EffortLevel.name($0) }, tune.ultracode ? "Ultracode" : nil].compactMap { $0 }
+                    if !effort.isEmpty { Text(effort.joined(separator: " · ")).foregroundStyle(.secondary) }
+                }
+                .font(.chip).lineLimit(1)
+                .chipFace(height: height)
+            }
+            .buttonStyle(PressableStyle())
+            Button { goalEditing = true } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "target").font(.app(size: 11, weight: .semibold))
+                    Text(tune.goal == nil ? L("目标") : L("已设目标")).font(.chip).lineLimit(1)
+                }
+                .foregroundStyle(tune.goal != nil ? AnyShapeStyle(Theme.claude) : AnyShapeStyle(.primary.opacity(0.75)))
+                .chipFace(height: height)
+            }
+            .buttonStyle(PressableStyle())
+        }
+        .fixedSize()   // 横着滚的一排里别把字挤成「默认…」
+        .sheetPanel(isPresented: $modeEditing) { DraftModeSheet(mode: binding(\.mode), resume: true) }
+        .sheetPanel(isPresented: $modelEditing) {
+            DraftModelSheet(model: binding(\.model), effort: binding(\.effort), ultracode: binding(\.ultracode),
+                            choices: ModelChoice.choices(seen: model.sessions.map { $0.usage?.model }, current: tune.model), resume: true)
+        }
+        .sheetPanel(isPresented: $goalEditing) {
+            DraftGoalSheet(goal: binding(\.goal), draft: model.drafts[key] ?? "", clearDraft: { model.setDraft(key, "") }, resume: true)
+        }
     }
 }
 
@@ -1122,6 +1197,7 @@ struct WorkingView: KLView {
 
     /// 一行时多高：最小高度 + 上下边距（见 body 末尾，改那几个数要一起改）。对话页按这个高度留位置，这一行放在上面一层（见 ChatView）
     static var rowHeight: CGFloat { ChatType.size * 1.85 + 4 + 8 }
+    @Environment(\.paneSpace) private var space
 
     private static let verbs = ["Accomplishing", "Actualizing", "Baking", "Booping", "Brewing", "Calculating", "Cerebrating", "Churning",
                                 "Clauding", "Coalescing", "Cogitating", "Combobulating", "Concocting", "Considering", "Contemplating",
@@ -1151,7 +1227,7 @@ struct WorkingView: KLView {
                 // 纸鸢放在 TimelineView 外面：每秒刷新时间不会打断它的晃动
                 KiteSpinner(size: ChatType.size * 1.25, color: Theme.claude)
                     .frame(width: 18)
-                TimelineView(.periodic(from: .now, by: 1)) { context in
+                TimelineView(SecondTick.schedule(hidden: space?.dormant ?? false)) { context in
                     let elapsed = max(0, context.date.timeIntervalSince(since))
                     // 状态词每 5 秒换一个；同一轮里顺序固定（按开始时间取种子）
                     let seed = Int(since.timeIntervalSince1970) &* 2654435761

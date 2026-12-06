@@ -273,6 +273,8 @@ class LocalSource:
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONUTF8"] = "1"
         env.setdefault("LANG", "en_US.UTF-8")
+        for key in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"):   # 本机 watcher 不是经 ssh 来的（Kiteline 在 ssh 里打开时会继承到，误判成远端）
+            env.pop(key, None)
         env.update(watcher_env())
         # 技能由 watcher 装到各家 agent 的技能目录：告诉它哪些开着（见 agent_skill）
         from . import agent_skill

@@ -98,10 +98,10 @@ enum ConfigKey: String, CodingKey {
     case shrinkAgentImages, compactWindow
     case browserOn, browserMax, browserIdle, browserRecord
     case deviceMax, deviceIdle
-    case storageAuto, storageDays
+    case storageAuto, storageDays, deskOn, gitAuto
     case httpsEnabled, httpsPort, pushContact, voiceLocale, digestTime, quickReplies, dailyBudget
     case barkURL, barkMode, barkKey, barkIV, dailyCap, morningTime, remindWaiting, autoCloseIdle, autoUpdate, hostedTipOff, hostedLocal, hostedCloseEditor
-    case quietStart, quietEnd, mutedSessions, pinnedSessions, markedSessions, myName, avatar, remoteEnabled, relayURL, watch, usageStats
+    case quietStart, quietEnd, mutedSessions, pinnedSessions, markedSessions, hiddenProjects, myName, avatar, remoteEnabled, relayURL, watch, usageStats
     // 旧版扁平字段
     case watchedPathPrefixes
 }
@@ -148,6 +148,11 @@ struct MobileConfig: Codable, Equatable {
     /// 存储清理：自动清超过 N 天没用的会话缓存（图片缓存、会话浏览器数据、收件图片，见 Storage.swift）；默认开、14 天（11-24）
     var storageAuto: Bool = true
     var storageDays: Int = 14
+    /// 使用 Git 控制版本（12-05 反馈：默认开、可关）：会话开在没有 Git 的项目里，watcher 自动建本地仓库并提交初始快照，方便回滚
+    var gitAuto: Bool = true
+    /// 实验性功能 · 工单（12-05 反馈：正式版先不上线，设置里「实验性功能」打开才有）：nil = 没选过（以前配好过工单的电脑第一次读到时记成打开），
+    /// 关着时电脑和手机上都不显示工单入口、AI 客服停下
+    var deskOn: Bool? = nil
     /// 同时开一个 HTTPS 端口（本机签发证书）：iOS 网页推送必须走 HTTPS
     var httpsEnabled: Bool = true
     /// 0 = 普通端口 + 1
@@ -185,6 +190,9 @@ struct MobileConfig: Codable, Equatable {
     var pinnedSessions: [String] = []
     /// 标记的会话（会话 key，主题色星星）：各端所有列表的最上面，不受分组限制；关闭会话、会话结束时自动取消（10-27）
     var markedSessions: [String] = []
+    /// 隐藏的项目（「来源 id\n项目目录」，同 ProjectItem.id）：这些项目（含子目录、worktree）的会话不进列表、不提醒、不推送，
+    /// 项目列表里收进「已隐藏」。几个人共用一台远端电脑时各自只看自己的项目（12-05 反馈：老婆的 Kiteline 里不想看到他的项目）。见 ProjectHide.swift
+    var hiddenProjects: [String] = []
     /// 对话里「我」的名字；空 = 用这台 Mac 当前用户的全名
     var myName: String = ""
     /// 对话里「我」的头像：mac = Mac 账户头像（默认），system:<分类>/<名字> = 系统自带头像，custom = 自己选的图，text = 名字首字
@@ -286,6 +294,8 @@ struct MobileConfig: Codable, Equatable {
         deviceMax = max(0, min(16, (try? c.decodeIfPresent(Int.self, forKey: .deviceMax)) ?? nil ?? 0))
         deviceIdle = max(5, min(240, (try? c.decodeIfPresent(Int.self, forKey: .deviceIdle)) ?? nil ?? 30))
         storageAuto = flag(.storageAuto, true)
+        gitAuto = flag(.gitAuto, true)
+        deskOn = (try? c.decodeIfPresent(Bool.self, forKey: .deskOn)) ?? nil
         storageDays = max(1, min(365, (try? c.decodeIfPresent(Int.self, forKey: .storageDays)) ?? nil ?? 14))
         httpsEnabled = flag(.httpsEnabled, true)
         httpsPort = (try? c.decodeIfPresent(Int.self, forKey: .httpsPort)) ?? nil ?? 0
@@ -304,6 +314,7 @@ struct MobileConfig: Codable, Equatable {
         mutedSessions = (try? c.decodeIfPresent([String].self, forKey: .mutedSessions)) ?? nil ?? []
         pinnedSessions = (try? c.decodeIfPresent([String].self, forKey: .pinnedSessions)) ?? nil ?? []
         markedSessions = (try? c.decodeIfPresent([String].self, forKey: .markedSessions)) ?? nil ?? []
+        hiddenProjects = (try? c.decodeIfPresent([String].self, forKey: .hiddenProjects)) ?? nil ?? []
         myName = text(.myName, "")
         avatar = text(.avatar, "mac")
         remoteEnabled = flag(.remoteEnabled, true)

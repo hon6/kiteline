@@ -256,7 +256,7 @@ struct BragShareSheet: KLView {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button(L("关闭")) { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button(L("关闭")) { dismiss() }.panelToolbarButton() }
             }
         }
         .task {
@@ -303,7 +303,7 @@ struct BragShareSheet: KLView {
             }
             .kiteButton()
             .disabled(rendered.lineCount < 2)
-            Toggle(isOn: $showCost) { Text(L("显示花费")).font(.ui(.subheadline)) }
+            SwiftUI.Toggle(isOn: $showCost) { Text(L("显示花费")).font(.ui(.subheadline)) }
                 .toggleStyle(.button).kiteButton()
         }
         VStack(spacing: 10) {

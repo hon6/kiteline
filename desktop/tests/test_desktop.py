@@ -583,6 +583,38 @@ try:
           _ok and _pressed == [("proj [SSH: dev] - Visual Studio Code", "Cancel")] and _reloaded == [("/home/me/proj", "reload")], "%s %s %s" % (_msg, _pressed, _reloaded))
     _la.tick(2010)
     check("框关了：提示撤掉", _la.payload() == [])
+    # 12-05：重连没成功、框又弹出来 → 提示多给「关闭窗口」，手机上确认后按掉框、关这个窗口（有未保存的改动不关）
+    from kiteline import editor_windows  # noqa: E402
+    _open[:] = [{"pid": 7, "frame": "proj [SSH: dev] - Visual Studio Code", "texts": ["Workspace does not exist", "Please select another workspace to open."],
+                 "buttons": ["Open Workspace...", "Cancel"], "panel": False}]
+    _pressed[:], _pushed = [], len(_la.app.calls)
+    _la.tick(2020)
+    _la.tick(2025)
+    _p = _la.payload()
+    check("重连过、框又出来：actions 带 closeWindow、retried", len(_p) == 1 and _p[0]["actions"] == ["reconnect", "closeWindow"] and _p[0].get("retried"), str(_p))
+    check("再推送时说可以在手机上关窗口", len(_la.app.calls) > _pushed and "关闭这个窗口" in _la.app.calls[-1][3], str(_la.app.calls[-1:]))
+    _closed, _alive = [], {"v": True}
+    _ew_saved = (editor_windows.DISABLED[0], editor_windows.BACKEND[0])
+    try:
+        editor_windows.DISABLED[0] = False
+        _wins = [editor_windows.Window("proj [SSH: dev]", ("ssh", "dev"), edited=True, close=lambda: _closed.append(1) or True, alive=lambda: _alive["v"])]
+        editor_windows.BACKEND[0] = lambda: _wins
+        _ok, _msg = _la.close_window(_p[0]["id"])
+        check("有未保存的改动：不关、如实说", not _ok and "未保存" in _msg and _closed == [], _msg)
+        _open[:] = [dict(_open[0])] if _open else [{"pid": 7, "frame": "proj [SSH: dev] - Visual Studio Code", "texts": ["Workspace does not exist", "Please select another workspace to open."], "buttons": ["Open Workspace...", "Cancel"], "panel": False}]
+        _wins[0].edited = False
+        _wins[0].close = lambda: (_closed.append(1), _alive.update(v=False)) and True
+        _pressed[:] = []
+        _ok, _msg = _la.close_window(_p[0]["id"])
+        check("确认关闭：按掉框上的 Cancel，再关这个窗口", _ok and _closed == [1] and _pressed[-1:] == [("proj [SSH: dev] - Visual Studio Code", "Cancel")], "%s %s %s" % (_msg, _closed, _pressed))
+        _wins.append(editor_windows.Window("x - proj [SSH: dev] - Visual Studio Code", ("ssh", "dev")))
+        _wins.append(editor_windows.Window("proj [SSH: dev]", ("ssh", "dev")))
+        check("同名窗口不止一个：不关", not editor_windows.close_titled("proj [SSH: dev]", "测试")[0])
+        check("提示已消失：如实说", _la.close_window("dnope") == (False, "电脑上的这个提示已经消失"))
+    finally:
+        editor_windows.DISABLED[0], editor_windows.BACKEND[0] = _ew_saved
+    _open.clear()
+    _la.tick(2030)
     _frame = "proj [SSH: dev] - Visual Studio Code"
     _preview = {"pid": 7, "frame": _frame, "texts": ["是否要 Code 打开外部网站?", "https://claude.ai/artifact/6vw4wi3X?via=auto_preview"],
                 "buttons": ["打开", "复制", "配置受信任的域", "取消"], "panel": False}
@@ -2040,9 +2072,15 @@ try:
     _nl_s = _NlSource(("hosted",))
     _nl_r = _nl_app.launch_session("/p", "你好", True, None, "local", source=_nl_s, launch={"mode": "plan"})
     check("老 watcher（没有 hosted_opts）不带启动设置", "launch" not in _nl_s.sent[-1] and not _nl_r.get("launched"), _nl_s.sent[-1])
+    # 关闭的会话页选的设置（12-05）：恢复时也当启动参数带上、回 launched；不预定编号（会话编号就是原来的）
     _nl_s = _NlSource(("hosted", "hosted_opts"))
-    _nl_app.launch_session("/p", "", False, "old-id", "local", source=_nl_s, launch={"mode": "plan"})
-    check("恢复会话不带启动设置", "launch" not in _nl_s.sent[-1], _nl_s.sent[-1])
+    _nl_r = _nl_app.launch_session("/p", "接着做", True, "old-id", "local", source=_nl_s, launch={"mode": "plan", "effort": "high"})
+    check("恢复会话带上启动设置，回 launched", _nl_s.sent[-1].get("launch") == {"mode": "plan", "effort": "high"}
+          and _nl_s.sent[-1].get("sessionId") == "old-id" and "newSessionId" not in _nl_s.sent[-1] and _nl_r.get("launched") is True,
+          (_nl_s.sent[-1], _nl_r))
+    _nl_s = _NlSource(("hosted",))
+    _nl_r = _nl_app.launch_session("/p", "接着做", True, "old-id", "local", source=_nl_s, launch={"mode": "plan"})
+    check("老 watcher 恢复会话不带启动设置", "launch" not in _nl_s.sent[-1] and not _nl_r.get("launched"), _nl_s.sent[-1])
 finally:
     _nl_delivery.DRY_RUN, _nl_rs.claude_environment, _nl_ew.settle, _nl_app.HOSTED_SETTING[0] = _nl_saved
 
@@ -2183,6 +2221,57 @@ try:
     check("没带编号的（老客户端）照旧每次都发", len(_vd_sent) == 3 and not _vd_s._pending_sends, _vd_sent)
 finally:
     _vd_server.delivery.send = _vd_saved
+
+print("== 隐藏项目：会话不进列表、不提醒，取消隐藏马上回来；项目列表、历史也不列")
+from kiteline import aggregate as _hp_ag  # noqa: E402
+from kiteline.store import Store as _HpStore  # noqa: E402
+
+
+class _HpCfg:
+    def __init__(self):
+        self.mobile = {"hiddenProjects": []}
+
+
+_hp_calls = []
+_hp = _HpStore(_HpCfg(), lambda: None, lambda record, kind, text: _hp_calls.append((record.key, kind)))
+_hp_src = type("Src", (), {"id": "vm", "name": "虚拟机", "kind": "ssh", "config": {}, "live": True})()
+_hp_snaps = [{"sessionId": "a", "cwd": "/home/u/his-app", "activity": "idle", "message": "x", "messageUuid": "1"},
+             {"sessionId": "b", "cwd": "/home/u/his-app-worktrees/feat/sub", "activity": "idle"},
+             {"sessionId": "c", "cwd": "/home/u/her-blog", "activity": "idle", "message": "y", "messageUuid": "1"}]
+_hp.apply_snapshots(_hp_src, _hp_snaps)
+check("默认全部显示", sorted(r.key for r in _hp.records) == ["vm#a", "vm#b", "vm#c"])
+_hp.cfg.mobile["hiddenProjects"] = ["vm\n/home/u/his-app"]
+_hp.refilter()
+check("隐藏后：项目本身和它的 worktree 里的会话都拿掉", [r.key for r in _hp.records] == ["vm#c"] and _hp.hidden_keys == {"vm#a", "vm#b"},
+      ([r.key for r in _hp.records], _hp.hidden_keys))
+check("同名前缀的别的项目不受影响", not _hp_ag.hidden_covers(["vm\n/home/u/his-app"], "vm", "/home/u/his-application"))
+check("别的电脑上同一路径不受影响", not _hp_ag.hidden_covers(["vm\n/home/u/his-app"], "local", "/home/u/his-app"))
+_hp.apply_snapshots(_hp_src, [dict(_hp_snaps[0], message="新结论", messageUuid="2"), _hp_snaps[1], _hp_snaps[2]])
+check("隐藏的项目出了新结论：不提醒", not any(k == "vm#a" for k, _ in _hp_calls), _hp_calls)
+_hp.cfg.mobile["hiddenProjects"] = []
+_hp.refilter()
+check("取消隐藏：马上回来，不补发旧提醒", sorted(r.key for r in _hp.records) == ["vm#a", "vm#b", "vm#c"] and not _hp.hidden_keys
+      and not _hp_calls, _hp_calls)
+_hp.cfg.mobile["hiddenProjects"] = ["vm\n/home/u/his-app"]
+
+
+class _HpProjSrc(_PcSource):
+    def request(self, payload, timeout=30):
+        if payload.get("cmd") == "sessions_list":
+            return {"sessions": [{"sessionId": "a", "cwd": "/home/u/his-app"}, {"sessionId": "c", "cwd": "/home/u/her-blog"}]}
+        return {"projects": [{"cwd": "/home/u/his-app", "exists": True}, {"cwd": "/home/u/her-blog", "exists": True}]}
+
+
+_hp_ps = _PcStore(_HpProjSrc("vm", []))
+_hp_ps.cfg = _hp.cfg
+_hp_ps.record = lambda key: None
+_pc_ag._PROJECTS_CACHE.clear()
+_hp_r = _pc_ag.projects(_hp_ps, detail=True, fresh=True)
+check("项目列表不含隐藏的，hiddenProjects 里有它", [p["cwd"] for p in _hp_r["projects"]] == ["/home/u/her-blog"]
+      and [h["cwd"] for h in _hp_r["hiddenProjects"]] == ["/home/u/his-app"] and _hp_r["hiddenProjects"][0]["name"] == "his-app", _hp_r)
+_hp_past = _pc_ag.past_sessions(_hp_ps)
+check("历史会话不列隐藏项目的", [i["cwd"] for i in _hp_past["sessions"]] == ["/home/u/her-blog"], _hp_past)
+check("点名要那个目录的照列", len(_pc_ag.past_sessions(_hp_ps, cwd="/home/u/his-app")["sessions"]) == 2)
 
 print("\n电脑端单元测试：%s" % ("全部通过" if not FAILED else "%d 项失败" % FAILED))
 sys.exit(1 if FAILED else 0)

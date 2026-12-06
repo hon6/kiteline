@@ -138,6 +138,10 @@ final class EditorAlerts {
     private var linkNotified: Set<String> = []
     /// 手机上点了重连的时刻
     private var manualRetry: [String: Date] = [:]
+    /// 手机上点过「尝试重连」的 VS Code 窗口（窗口标题 → 时间）：10 分钟内同一个窗口又弹连接的框，算重连没成功，
+    /// 提示带上「关闭窗口」（12-05 反馈：重连无效还每次都弹，重连失败后弹窗确认、关掉这个窗口）
+    private var reconnectTried: [String: Date] = [:]
+    private static let retryWindow: TimeInterval = 600
 
     func start() {
         guard timer == nil else { return }
@@ -160,6 +164,10 @@ final class EditorAlerts {
             // 对话框里的字是 VS Code 自己的（跟它的界面语言），原样给；断线那句是 Kiteline 说的，给英文设备换（见 ServerText.localize）
             if alert.kind == "link" { item["textEn"] = ServerLang.translate(alert.text) }
             if alert.canReconnect { item["actions"] = ["reconnect"] }
+            if alert.kind == "dialog", alert.canReconnect, retried(alert) {
+                item["actions"] = ["reconnect", "closeWindow"]
+                item["retried"] = true
+            }
             return item
         }
     }
@@ -236,7 +244,7 @@ final class EditorAlerts {
             linkNotified.insert(String(alert.id.dropFirst()))
             AppState.shared.mobile.notifyAlert(kind: "link", title: alert.title, head: "连接已断开", body: alert.text, alert: alert)
         } else {
-            let tail = alert.canReconnect ? "可在手机上轻点「尝试重连」" : "需要在电脑上处理"
+            let tail = alert.canReconnect ? (retried(alert) ? "重连没有成功，可在手机上关闭这个窗口" : "可在手机上轻点「尝试重连」") : "需要在电脑上处理"
             // 对话框的字是 VS Code 自己的（跟它的界面语言），英文版只换 Kiteline 说的那部分
             AppState.shared.mobile.notifyAlert(kind: "editor", title: alert.title.isEmpty ? "VS Code" : alert.title, head: "需要处理",
                                                body: "VS Code 弹出提示：\(alert.text)。\(tail)",
@@ -401,6 +409,30 @@ final class EditorAlerts {
 
     // MARK: - 尝试重连
 
+    /// 这个窗口点过「尝试重连」、框又出来了（或一直没关掉）
+    private func retried(_ alert: Alert) -> Bool {
+        guard let at = reconnectTried[alert.title] else { return false }
+        return Date().timeIntervalSince(at) < Self.retryWindow && alert.since.timeIntervalSince(at) > -60
+    }
+
+    /// 重连没成功、用户在手机上确认关闭：关掉框，再关掉这个 VS Code 窗口。回调在主线程
+    func closeWindow(id: String, completion: @escaping (Bool, String) -> Void) {
+        guard let alert = alerts.first(where: { $0.id == id }), alert.kind == "dialog" else { completion(false, "电脑上的这个对话框已经关闭"); return }
+        guard AXIsProcessTrusted() else { completion(false, Delivery.needsAccessibility); return }
+        let title = alert.title
+        queue.async {
+            if let dialog = Self.scanDialogs().first(where: { $0.id == id }), let cancel = dialog.cancel {
+                _ = Self.press(cancel, closing: id)
+            }
+            let (ok, message) = EditorWindows.closeWindow(titled: title, why: "重连没有成功，用户在手机上确认关闭")
+            DispatchQueue.main.async {
+                if ok { self.reconnectTried[title] = nil }
+                Log.write("手机要求关闭重连失败的窗口「\(title)」：\(message)")
+                completion(ok, message)
+            }
+        }
+    }
+
     /// 手机上点了「尝试重连」：框里有重连按钮就按它；「工作区不存在」这类关掉框、重新加载窗口；Kiteline 的连接断了就立即重连。
     /// 回调在主线程：(成功, 给手机看的话)
     func reconnect(id: String, completion: @escaping (Bool, String) -> Void) {
@@ -415,6 +447,7 @@ final class EditorAlerts {
             return
         }
         guard AXIsProcessTrusted() else { completion(false, Delivery.needsAccessibility); return }
+        if let alert = alerts.first(where: { $0.id == id }) { reconnectTried[alert.title] = Date() }
         queue.async {
             guard let dialog = Self.scanDialogs().first(where: { $0.id == id }) else {
                 DispatchQueue.main.async { completion(false, "电脑上的这个对话框已经关闭") }

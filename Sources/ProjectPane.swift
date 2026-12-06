@@ -85,6 +85,8 @@ struct SidebarProjects: KLView {
                 Label(ServerLang.ui($0), systemImage: "exclamationmark.triangle").font(.app(size: 11.5)).foregroundStyle(.secondary)
                     .klSelectionDisabled()
             }
+            HiddenProjectsSection(model: projects, leading: SideMetric.inset - 8)
+                .listRowInsets(EdgeInsets(top: 1, leading: Self.inset, bottom: 1, trailing: Self.inset - 2))
         }
         // 不用系统侧栏样式：它每行左右再自带十几点，内容对不齐侧栏的 16 点对齐线（11-21 量过）
         .listStyle(.plain)
@@ -101,7 +103,7 @@ struct SidebarProjects: KLView {
             SidebarProjectRow(project: project, members: group, live: projects.live(group: group),
                               kind: model.sources.first { $0.id == project.sourceId }?.kind ?? .local)
                 .modifier(SidebarRowHighlight(selected: model.projectPane == project.id) { model.toggleProject(project.id) })
-                .contextMenu { menu(project) }
+                .contextMenu { menu(project, group: group) }
                 // 每节第一行离标题 6（加在选中框外面：选中时框不贴着标题，11-22 截图；同会话列表）
                 .padding(.top, group[0].id == groups.first?.first?.id ? 6 : 0)
                 // 行的框离栏边 8、框里 8（侧栏规范 SideMetric；11-20 反馈：项目列表左右边距太大）
@@ -124,7 +126,7 @@ struct SidebarProjects: KLView {
             }
     }
 
-    @ViewBuilder private func menu(_ project: ProjectItem) -> some View {
+    @ViewBuilder private func menu(_ project: ProjectItem, group: [ProjectItem]) -> some View {
         Button("打开文件、Git 与会话") { model.openProject(project.id) }
         if project.exists {
             Button("在此新建任务…") { model.newTask(sourceId: project.sourceId, cwd: project.cwd) }
@@ -134,6 +136,9 @@ struct SidebarProjects: KLView {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(project.cwd, forType: .string)
         }
+        Divider()
+        // 几个人共用一台电脑时，别人的项目藏起来：不显示会话、不提醒（见 ProjectHide）
+        Button("隐藏项目") { projects.setHidden(group, true) }
     }
 }
 
@@ -501,14 +506,17 @@ struct ProjectSessions: KLView {
                     SessionRow(item: item, pinned: model.isPinned(item.id), marked: model.isMarked(item.id),
                                onMark: { withAnimation(.klSnappy) { model.toggleMark(item.id) } },
                                onClose: item.canReply && item.can("close") ? { model.close(item.id, confirmed: true) } : nil, avatar: false, folder: false)
-                        .modifier(SidebarRowHighlight(selected: model.selection == item.id && !model.projectShowsCode) { model.pick(item.id) })
+                        .modifier(SidebarRowHighlight(selected: model.multi.count > 1 ? model.inMulti(item.id)
+                                                      : model.selection == item.id && !model.projectShowsCode) {
+                            model.click(item.id, in: live.map(\.id))   // ⌘ / ⇧ 点 = 多选
+                        })
                         // 第一行和上面的标题条之间空 6（标题条的底色是连着的，内边距加在条里看不出空隙；11-21 用户反复指出）
                         .padding(.top, item.id == live.first?.id ? 6 : 0)
                         // plain 列表自己左边留 8、右边 10（11-21 量过）：行左 0、右 -2 = 框离栏边 8
                         .listRowInsets(EdgeInsets(top: 1, leading: 0, bottom: 1, trailing: -2))
                         .klListRowSeparator(.hidden)
                         .sessionDraggable(item)
-                        .contextMenu { SessionMenu(model: model, item: item) }
+                        .contextMenu { SessionMenu(model: model, item: item, batchable: true) }
                 }
             } header: {
                 HStack(spacing: SideMetric.gap) {

@@ -302,11 +302,25 @@ enum SelfTest {
                 ["key": "local#c4", "sessionId": "c4", "sourceId": "local", "sourceName": "本机", "cwd": "/Users/demo/projects/shop-app",
                  "title": "购物车结算页", "firstPrompt": "结算页的优惠券要能叠加", "lastActive": now - 86_400_000 * 2.5, "live": false],
             ]
+            // 隐藏了的项目（列表最下面「已隐藏」，展开着看样子）
+            let hidden = [["sourceId": "vm", "sourceName": "虚拟机", "cwd": "/home/demo/projects/family-blog", "name": "family-blog"]]
+                .compactMap(ProjectItem.init)
+            if !PanelCollapse.shared.has("projects.hidden.open") { PanelCollapse.shared.toggle("projects.hidden.open") }
             ProjectsModel.shared.inject(items, cost: [items[0].id: 12.4, items[1].id: 3.85], expanded: items[0].id,
-                                        past: [items[0].id: past.compactMap(PastItem.init)])
+                                        past: [items[0].id: past.compactMap(PastItem.init)], hidden: hidden)
             root = AnyView(ProjectsView().frame(width: 820, height: 760).background(Color(nsColor: .windowBackgroundColor)))
         case "phone": root = AnyView(PhonePane())
         case "sources": root = AnyView(SourcesPane())
+        case "addsource":
+            // 来源页「添加设备 / Agent」引导：TARS_RENDER_ARG=choose|ssh|peer|agents（默认 choose）
+            let step: SourcesGuide.Step = ["ssh": .ssh, "peer": .peer, "agents": .agents][ProcessInfo.processInfo.environment["TARS_RENDER_ARG"] ?? ""] ?? .choose
+            SourcesGuide.shared.step = step
+            root = AnyView(AddSourceWizard().background(Color(nsColor: .windowBackgroundColor)))
+        case "emptyguide":
+            // 会话列表空着时的引导：TARS_RENDER_ARG=noagent 当作一个 Agent 都没有
+            AgentPresence.shared.pretend(ProcessInfo.processInfo.environment["TARS_RENDER_ARG"] != "noagent")
+            root = AnyView(EmptySessionsGuide(model: KitelineModel.shared).frame(width: 300, height: 420)
+                .background(Color(nsColor: .windowBackgroundColor)))
         case "permissions": root = AnyView(PermissionsPane())
         case "about": root = AnyView(AboutPane())
         case "licenses":
@@ -672,6 +686,9 @@ extension SelfTest {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) { MainActor.assumeIsolated { write(settings.contentView?.superview ?? settings.contentView, to: bits[1]) } }
                 delay = 2.6
             }
+        case "sourceguide":
+            // 来源页的「添加设备 / Agent」引导直接翻到某一步：sourceguide:choose|ssh|peer|agents（之后 settings:7:<png> 截来源页）
+            SourcesGuide.shared.step = ["ssh": .ssh, "peer": .peer, "agents": .agents][arg] ?? .choose
         case "onboarding":
             // 新手引导：onboarding:<第几步，0～3>:<截图路径>[:none[:<提交的 Agent 名>]]
             // （none = 假装一个 Agent 都没检测到；带名字就填进「你使用的 Agent 不在列表中？」并提交，截提交后的样子）
@@ -688,6 +705,53 @@ extension SelfTest {
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 3) { MainActor.assumeIsolated { write(window.contentView?.superview ?? window.contentView, to: bits[1]) } }
                 delay = 3.6
+            }
+        case "deskguide":
+            // 工单使用说明：deskguide:<第几页，0～4>:<截图路径>；deskguide:configure 走「去配置」（不弹工单窗口）；deskguide:hide 勾「不再提示」
+            if arg == "configure" {
+                // deskTab / deskSettingsSection 和正式版共用偏好域：记下结果后还原
+                let defaults = UserDefaults.standard
+                let old = (defaults.object(forKey: "deskTab"), defaults.object(forKey: "deskSettingsSection"))
+                DeskGuideWindowController.shared.goConfigure(showDesk: false)
+                Log.write("[capture] 去配置：deskTab=\(defaults.string(forKey: "deskTab") ?? "")，section=\(defaults.string(forKey: "deskSettingsSection") ?? "")")
+                defaults.set(old.0, forKey: "deskTab")
+                defaults.set(old.1, forKey: "deskSettingsSection")
+                break
+            }
+            // deskguide:quiet 之后点顶栏「?」打开的说明也只放在后面、透明（测试实例别弹到用户眼前），日志里看打没打开
+            if arg == "quiet" { DeskGuideWindowController.quiet = true; break }
+            if arg == "hide" { DeskGuideWindowController.shared.model.hide = true; Log.write("[capture] 不再提示：\(DeskGuideWindowController.hidden)"); break }
+            let parts = arg.split(separator: ":").map(String.init)
+            if let raw = Int(parts[0]), let step = DeskGuideModel.Step(rawValue: raw), parts.count > 1,
+               let window = DeskGuideWindowController.shared.showForCapture(step: step) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { MainActor.assumeIsolated { write(window.contentView?.superview ?? window.contentView, to: parts[1]) } }
+                delay = 2
+            }
+        case "teamguide":
+            // 「多 Agent 协作」教程：teamguide:<第几页，0～4>:<截图路径>；teamguide:start 走「开始组队」（回主窗口开拉群面板）
+            if arg == "start" { TeamGuideWindowController.shared.startTeam(showMain: false); delay = 1.5; break }
+            if arg == "once" { Log.write("[capture] 主窗口出来（再判断一次要不要弹教程）"); TeamGuideWindowController.showOnce(); delay = 2.5; break }   // 再走一遍「主窗口出来时」的判断
+            if arg == "close" { TeamGuideWindowController.shared.close(); Log.write("[capture] 关掉多 Agent 协作教程"); break }
+            if arg == "reset" { AppConfig.defaults.removeObject(forKey: "teamGuideShown"); Log.write("[capture] 清掉「教程弹过」标记"); break }
+            if arg.hasPrefix("row:") {
+                // 侧栏「群」页签第一行单独画一张（侧栏页签是 @AppStorage，测试实例改它会改到正式版的偏好，所以不去切页签）
+                let host = NSHostingView(rootView: NewTeamGroupRow {}.padding(10).frame(width: 300)
+                    .background(Color(nsColor: .windowBackgroundColor)).tarsLook(wrapButtons: true))
+                host.frame = NSRect(x: 0, y: 0, width: 300, height: 64)
+                let panel = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+                panel.contentView = host
+                panel.setFrameOrigin(NSPoint(x: -20000, y: -20000))
+                let path = String(arg.dropFirst(4))
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { MainActor.assumeIsolated { write(host, to: path); panel.orderOut(nil) } }
+                delay = 1
+                break
+            }
+            if arg == "obclose" { OnboardingWindowController.shared.close(); Log.write("[capture] 关掉新手引导"); break }
+            let bits = arg.split(separator: ":").map(String.init)
+            if let raw = Int(bits[0]), let step = TeamGuideModel.Step(rawValue: raw), bits.count > 1,
+               let window = TeamGuideWindowController.shared.showForCapture(step: step) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { MainActor.assumeIsolated { write(window.contentView?.superview ?? window.contentView, to: bits[1]) } }
+                delay = 1.8
             }
         case "select": KitelineModel.shared.selection = arg
         case "layout":
@@ -781,6 +845,35 @@ extension SelfTest {
                 if parts.count > 1, let index = top.items.firstIndex(where: { $0.title == parts[1] }) { top.performActionForItem(at: index) }
             }
         case "range": if let range = DigestRange(rawValue: arg) { TodayModel.shared.range = range }   // 今日动态的范围：today / yesterday / week
+        case "mclick":
+            // 侧栏多选（12-06）：mclick:cmd|shift|none:<标题>，同按着 ⌘ / ⇧ 点侧栏那一行（顺序按全部会话）
+            let parts = arg.split(separator: ":", maxSplits: 1).map(String.init)
+            let model = KitelineModel.shared
+            if parts.count == 2, let item = model.sessions.first(where: { $0.title == parts[1] }) {
+                let flags: NSEvent.ModifierFlags = parts[0] == "cmd" ? .command : parts[0] == "shift" ? .shift : []
+                model.click(item.id, in: model.recentFirst(model.sessions).map(\.id), flags: flags)
+                Log.write("[capture] 多选：\(model.multi.compactMap { model.session($0)?.title })")
+            } else { Log.write("[capture] 没找到会话「\(arg)」") }
+        case "batchmenu":
+            // 把多选后右键的菜单内容画成图：batchmenu:<标题>:<png>（右键的是哪一行）
+            let parts = arg.split(separator: ":", maxSplits: 1).map(String.init)
+            let model = KitelineModel.shared
+            if parts.count == 2, let item = model.sessions.first(where: { $0.title == parts[0] }), let items = model.batch(for: item.id) {
+                let view = VStack(alignment: .leading, spacing: 6) { BatchSessionMenu(model: model, items: items) }
+                    .buttonStyle(.plain).padding(14).frame(width: 300, alignment: .leading).background(Color.white).foregroundStyle(.black)
+                let host = NSHostingView(rootView: view)
+                host.frame = NSRect(origin: .zero, size: host.fittingSize)
+                if let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+                    host.cacheDisplay(in: host.bounds, to: rep)
+                    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: parts[1]))
+                }
+                Log.write("[capture] 批量菜单：\(items.count) 个")
+            } else { Log.write("[capture] 「\(arg)」不在多选里") }
+        case "sidebyside":
+            // 多选的几个并排打开（同右键「并排打开」）
+            let model = KitelineModel.shared
+            model.openSideBySide(model.multi)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { MainActor.assumeIsolated { Log.write("[capture] 分屏：\(KitelineKit.panes.summary)") } }
         case "split", "splitdown":
             // 分屏：把当前块一分为二放这个会话（按标题），split 左右分、splitdown 上下分；标题后加「:anim」= 带动画（同点按钮）
             let title = arg.hasSuffix(":anim") ? String(arg.dropLast(5)) : arg
@@ -813,8 +906,11 @@ extension SelfTest {
             let bits = arg.split(separator: "|", maxSplits: 1).map(String.init)
             if bits.count == 2 { ProjectsModel.shared.adopt(sourceId: bits[0], sourceName: bits[0], cwd: bits[1]) }
             delay = 1
+        case "unread":
+            // 哪些会话亮着未读红点、哪些开着：unread:<标签>
+            Log.write("[capture] 未读 \(arg)：\(KitelineKit.unreadSummary)")
         case "warm":
-            // 切走后留着的那几套分屏（切项目 / 会话组不整套重建）：warm 打出现状和窗口里谁拿着输入焦点；warm:keep:<秒> 留多久；warm:limit:<几套>（0 = 不留，回到整套重建）
+            // 切走后留着的那几套分屏（切项目不整套重建）：warm 打出现状和窗口里谁拿着输入焦点；warm:keep:<秒> 留多久；warm:limit:<几套>（0 = 不留，回到整套重建）
             let bits = arg.split(separator: ":").map(String.init)
             if bits.first == "keep" { KitelineKit.setWarm(seconds: Double(bits.last ?? "")) }
             else if bits.first == "limit" { KitelineKit.setWarm(limit: Int(bits.last ?? "")) }
@@ -824,55 +920,43 @@ extension SelfTest {
                 let hidden = (window.firstResponder as? NSView).map { view in sequence(first: view, next: \.superview).contains { $0.isHidden || $0.alphaValue == 0 } }
                 Log.write("[capture] 留着的分屏：\(KitelineKit.warmSummary)；焦点 \(first)\(hidden == true ? "（在藏着的视图里）" : "")")
             }
-        case "tabgroup":
-            // 标签组（KitelineKit/Views/TabGroups.swift）：tabgroup:new:组名:标题1,标题2（每个一列）/ tabgroup:save:组名（当前分屏收成一组）/
-            // tabgroup:go:组名（空 = 未分组）/ tabgroup:next / tabgroup:jump（⇧⌘U）/ tabgroup:expand:组名 / tabgroup:sleep:秒（对话休眠等多久）/ tabgroup:dump /
-            // tabgroup:edit:组名 / tabgroup:color:组名:颜色 / tabgroup:tab:页签 / tabgroup:chat:组名
-            let bits = arg.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
-            let keys = { (titles: String) in titles.split(separator: ",").compactMap { t in KitelineModel.shared.sessions.first { $0.title == String(t) }?.id } }
-            switch bits.first ?? "" {
-            case "new": Log.write("[capture] 新建会话组「\(KitelineKit.createTabGroup(name: bits.count > 1 && !bits[1].isEmpty ? bits[1] : nil, keys: keys(bits.count > 2 ? bits[2] : "")))」")
-            case "save": KitelineKit.createTabGroup(name: bits.count > 1 && !bits[1].isEmpty ? bits[1] : nil, keys: [], fromCurrent: true)
-            case "go": if !KitelineKit.activateTabGroup(named: bits.count > 1 ? bits[1] : "") { Log.write("[capture] 没有会话组「\(bits.count > 1 ? bits[1] : "")」") }
-            case "next": KitelineKit.stepTabGroup(1)
-            case "jump": KitelineKit.jumpToAttention()
-            case "expand": KitelineKit.toggleTabGroup(named: bits.count > 1 ? bits[1] : "")
-            case "sleep": KitelineKit.setChatSleep(seconds: Double(bits.count > 1 ? bits[1] : "") ?? 600)
-            case "edit": KitelineKit.editTabGroup(named: bits.count > 1 ? bits[1] : "")   // 弹「编辑标签组」（组名、颜色）
-            case "color": KitelineKit.recolorTabGroup(named: bits.count > 1 ? bits[1] : "", bits.count > 2 ? bits[2] : "")   // tabgroup:color:组名:red
-            case "tab": UserDefaults.standard.set(bits.count > 1 ? bits[1] : "sessions", forKey: "listTab")   // 左边栏页签 sessions / groups / tabgroups
-            case "chat": KitelineKit.groupChatTabGroup(named: bits.count > 1 ? bits[1] : "")   // 一键建群：tabgroup:chat:组名
-            default: break
-            }
-            Log.write("[capture] 会话组：\(KitelineKit.tabGroupSummary)；左边栏选中 \(KitelineModel.shared.selection ?? "-")")
+        case "jump":
+            // ⇧⌘U 跳到待确认 / 出错 / 有新消息的会话
+            KitelineKit.jumpToAttention()
+            Log.write("[capture] 跳到该看的会话：左边栏选中 \(KitelineModel.shared.selection ?? "-")；分屏 \(KitelineKit.panes.summary)")
+        case "chatsleep": KitelineKit.setChatSleep(seconds: Double(arg) ?? 600)   // 对话离开屏幕多久放掉已加载的消息（秒）
         case "ropes": Log.write("[capture] 信绳：\(KitelineKit.ropeReport())")   // 分屏里连着两张信件的绳子在哪（拖它用）
         case "ropehover": KitelineKit.hoverRope(arg != "off")   // 当成鼠标停在第一根绳子那封信上：ropehover / ropehover:off
         case "effort":
             // 和在「模型和思考等级」里点某一档一样：effort:high（连点几次看会不会重复发）
             Log.write("[capture] 思考等级 \(arg)：\(KitelineKit.setEffort(key: KitelineModel.shared.selection ?? "", arg))")
-        case "click", "drag", "vdrag":
+        case "click", "drag", "vdrag", "deskclick", "panelclick":
+            // deskclick:x,y = 在工单窗口里点、panelclick:x,y = 在最上面那个面板里点（坐标从它左上角算；
+            // 工单窗口的按钮在测试实例里拿不到无障碍名字时用，12-06）
+            let win = name == "deskclick" ? (DeskWindowController.shared.window ?? window) : name == "panelclick" ? (KitelineKit.openPanels.last ?? window) : window
+            let kind = name == "deskclick" || name == "panelclick" ? "click" : name
             // 真的鼠标事件：click:x,y / drag:x,y,dx（左右拖）/ vdrag:x,y,dy（上下拖）（坐标从窗口左上角算）；drag:x,y,0,2 = 双击
             let n = arg.split(separator: ",").compactMap { Double($0) }
             if n.count >= 2 {
-                let height = window.contentView?.bounds.height ?? window.frame.height
+                let height = win.contentView?.bounds.height ?? win.frame.height
                 let start = NSPoint(x: n[0], y: height - n[1])
-                let dx = name == "drag" && n.count > 2 ? n[2] : 0
-                let dy = name == "vdrag" && n.count > 2 ? -n[2] : 0   // 窗口坐标 y 朝上
+                let dx = kind == "drag" && n.count > 2 ? n[2] : 0
+                let dy = kind == "vdrag" && n.count > 2 ? -n[2] : 0   // 窗口坐标 y 朝上
                 // 拖动直接交给窗口分发（不走系统事件队列）
-                let target = name != "click" ? window.contentView?.hitTest(window.contentView?.convert(start, from: nil) ?? start) : nil
+                let target = kind != "click" ? win.contentView?.hitTest(win.contentView?.convert(start, from: nil) ?? start) : nil
                 func post(_ type: NSEvent.EventType, _ x: Double, _ y: Double, after: Double, clicks: Int = 1) {
                     DispatchQueue.main.asyncAfter(deadline: .now() + after) {
                         guard let event = NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                                             windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: type == .leftMouseUp ? 0 : 1) else { return }
+                                                             windowNumber: win.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: type == .leftMouseUp ? 0 : 1) else { return }
                         if target != nil {
-                            window.sendEvent(event)
+                            win.sendEvent(event)
                         } else {
                             NSApp.postEvent(event, atStart: false)
                         }
                     }
                 }
-                if let target { Log.write("[capture] 拖动：按在 \(type(of: target))，窗口 key=\(window.isKeyWindow)，App 活动=\(NSApp.isActive)") }
-                window.makeKey()
+                if let target { Log.write("[capture] 拖动：按在 \(type(of: target))，窗口 key=\(win.isKeyWindow)，App 活动=\(NSApp.isActive)") }
+                win.makeKey()
                 let moving = dx != 0 || dy != 0
                 post(.leftMouseDown, start.x, start.y, after: 0)
                 for i in 1...10 where moving { post(.leftMouseDragged, start.x + dx * Double(i) / 10, start.y + dy * Double(i) / 10, after: 0.05 * Double(i)) }
@@ -1206,7 +1290,108 @@ extension SelfTest {
                 }
             }
             Log.write("[capture] 敲字 \(arg.count) 个字，焦点在 \(first)")
+        case "desk":
+            // 工单窗口：desk（打开，看不见）/ desk:1280x800（同时改大小）/ desk:close
+            if arg == "close" { DeskWindowController.shared.close(); break }
+            // desk:sheet = 之后的 click 对工单窗口弹出的面板（坐标从面板左上角算）；desk:back 切回工单窗口
+            if arg == "sheet" || arg == "back" {
+                if let desk = DeskWindowController.shared.window { next = arg == "sheet" ? (desk.attachedSheet ?? desk) : desk }
+                Log.write("[capture] 点击对象 → \(arg == "sheet" ? "工单面板 \(next.frame.integral)" : "工单窗口")")
+                break
+            }
+            let size = arg.split(separator: "x").compactMap { Double($0) }
+            // 之后的 click / key / shot 都对工单窗口（mainwin 切回主窗口）；SwiftUI 在没开辅助功能时不给无障碍树，点按钮用 click:x,y
+            if let desk = DeskWindowController.shared.showForCapture(size: size.count == 2 ? NSSize(width: size[0], height: size[1]) : nil) { next = desk }
+            Log.write("[capture] 工单窗口 \(DeskWindowController.shared.window?.frame.integral ?? .zero)")
+            delay = 2
+        case "deskshot":
+            if let desk = DeskWindowController.shared.window {
+                write(desk.contentView?.superview ?? desk.contentView, to: arg)
+                if let sheet = desk.attachedSheet { write(sheet.contentView?.superview ?? sheet.contentView, to: arg.replacingOccurrences(of: ".png", with: "-sheet.png")) }
+            }
+        case "desklive":
+            // 工单窗口真实合成出来的样子（deskshot 是离屏重画，懒加载列表没画出来的空白它看不出）
+            // 第一次先挪到 Kiteline 虚拟屏幕上（用户看不见）真的合成，之后一直留在那里，点按钮、切标签都是真实窗口里的样子
+            if let desk = DeskWindowController.shared.window {
+                if let screen = NSScreen.screens.first(where: { $0.localizedName.contains("Kiteline") }), !screen.frame.contains(desk.frame.origin) {
+                    desk.setFrameOrigin(NSPoint(x: screen.frame.minX + 40, y: screen.frame.maxY - desk.frame.height - 40))
+                    desk.alphaValue = 1
+                    desk.orderFrontRegardless()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { composited(desk, to: arg) }
+                    delay = 2
+                } else {
+                    composited(desk, to: arg)
+                }
+            }
+        case "deskpress":
+            // 在工单窗口（和它弹出的面板）里按无障碍名字点按钮：deskpress:已完成#2
+            let label = arg.split(separator: "#").first.map(String.init) ?? arg
+            let nth = max(1, Int(arg.split(separator: "#").dropFirst().first ?? "1") ?? 1)
+            var hits: [NSObject] = []
+            func walk(_ element: NSObject, _ depth: Int) {
+                guard depth < 80 else { return }
+                if let ax = element as? NSAccessibilityProtocol, ax.accessibilityLabel() == label || (ax.accessibilityTitle() ?? "") == label { hits.append(element) }
+                var seen = Set<ObjectIdentifier>()
+                var kids = ((element as? NSAccessibilityProtocol)?.accessibilityChildren() ?? []).compactMap { $0 as? NSObject }
+                if let view = element as? NSView { kids += view.subviews }
+                for child in kids where seen.insert(ObjectIdentifier(child)).inserted { walk(child, depth + 1) }
+            }
+            let desk = DeskWindowController.shared.window
+            for root in ([desk?.attachedSheet?.contentView] + [desk?.contentView]).compactMap({ $0 }) where hits.isEmpty { walk(root, 0) }
+            if hits.count >= nth, let ax = hits[nth - 1] as? NSAccessibilityProtocol {
+                Log.write("[capture] deskpress \(label)#\(nth)：共 \(hits.count) 个，点了 \(ax.accessibilityPerformPress() ? "成功" : "失败")")
+            } else {
+                // 没找到：列出窗口里有名字的元素，方便看实际叫什么
+                var names: [String] = [], walked = 0
+                func list(_ element: NSObject, _ depth: Int) {
+                    guard depth < 80, names.count < 60 else { return }
+                    walked += 1
+                    if let ax = element as? NSAccessibilityProtocol {
+                        let text = ax.accessibilityLabel() ?? ax.accessibilityTitle() ?? ""
+                        if !text.isEmpty { names.append("\(ax.accessibilityRole()?.rawValue ?? "?"):\(text)") }
+                    }
+                    var kids = ((element as? NSAccessibilityProtocol)?.accessibilityChildren() ?? []).compactMap { $0 as? NSObject }
+                    if let view = element as? NSView { kids += view.subviews }
+                    kids.forEach { list($0, depth + 1) }
+                }
+                if let root = desk?.contentView { list(root, 0) }
+                Log.write("[capture] deskpress \(label)：没找到（走了 \(walked) 个元素）有名字的：\(names.joined(separator: " | "))")
+            }
+            delay = 1.2
+        case "desktext":
+            // 往工单窗口里提示文字是 <占位> 的输入框打字：desktext:以客服身份插话……=你好
+            let parts = arg.components(separatedBy: "=")
+            let placeholder = parts[0], text = parts.dropFirst().joined(separator: "=").replacingOccurrences(of: "\\n", with: "\n")
+            var found: NSTextField?
+            func find(_ view: NSView) {
+                if found == nil, let field = view as? NSTextField, field.isEditable, field.placeholderString == placeholder { found = field }
+                if found == nil { view.subviews.forEach(find) }
+            }
+            if let desk = DeskWindowController.shared.window {
+                for root in [desk.attachedSheet?.contentView, desk.contentView].compactMap({ $0 }) where found == nil { find(root) }
+                if let field = found {
+                    (field.window ?? desk).makeFirstResponder(field)
+                    field.currentEditor()?.insertText(text)
+                    Log.write("[capture] desktext 填进「\(placeholder)」\(text.count) 个字")
+                } else {
+                    var seen: [String] = []
+                    func all(_ view: NSView) {
+                        if let field = view as? NSTextField, field.isEditable { seen.append("\(type(of: field)):\(field.placeholderString ?? "-")") }
+                        if let text = view as? NSTextView, text.isEditable { seen.append("\(type(of: text))") }
+                        view.subviews.forEach(all)
+                    }
+                    desk.contentView.map(all)
+                    Log.write("[capture] desktext 没找到提示文字是「\(placeholder)」的输入框；窗口里的输入框：\(seen.joined(separator: " | "))")
+                }
+            }
+            delay = 1
         case "shot": capture(window, to: arg)
+        case "deskon":
+            // 设置 →「实验性功能」里的工单开关（同点开关）：deskon:on / deskon:off
+            Desk.shared.setEnabled(arg == "on")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+                Log.write("[capture] deskon \(arg)：电脑 \(Desk.shared.enabled)，侧栏 \(KitelineKit.deskOn)")
+            }
         case "glassshot":
             // 同 kiteshot，再补上液态玻璃（macOS 26 的侧栏）里的内容：整窗截图时系统不画玻璃里面，列表的字又是窗口服务器合成的，
             // 离屏怎么画都是空的——另开一个看不见的普通窗口，用同一份数据把侧栏单独画出来贴回去。要先 invisible（放进屏幕里列表才排行）
@@ -1376,9 +1561,22 @@ extension SelfTest {
                     target.setFrameOrigin(origin)
                 }
             } else {
-                // 没有虚拟屏幕（正式版没在用时会撤掉）：原地截。屏幕外的窗口窗口服务器照样合成，细线、遮挡看得准，液态玻璃可能不全
-                Log.write("[capture] 没有虚拟屏幕，原地截")
-                composited(target, to: arg)
+                // 没有虚拟屏幕（正式版没在用时会撤掉）：挪到所有屏幕外、临时设成不透明再合成（测试实例的窗口平时透明，原地截是空的；
+                // 12-05 液态玻璃的创建工单面板离屏画、原地截都是全透明）。屏幕外的窗口窗口服务器照样合成，用户看不见
+                Log.write("[capture] 没有虚拟屏幕，挪到屏幕外截")
+                let origin = target.frame.origin
+                let alpha = target.alphaValue
+                let right = NSScreen.screens.map(\.frame.maxX).max() ?? 0
+                target.setFrameOrigin(NSPoint(x: right + 400, y: origin.y))
+                target.alphaValue = 1
+                target.orderFrontRegardless()
+                (target as? NSPanel)?.styleMask.insert(.nonactivatingPanel)
+                target.makeKey()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                    composited(target, to: arg)
+                    target.alphaValue = alpha
+                    target.setFrameOrigin(origin)
+                }
             }
             delay = 2.5
         case "screenchange":
@@ -1491,8 +1689,15 @@ extension SelfTest {
             at(3.2) { state("点右边一个之后"); composited(panel, to: dir + "/hs-3-centered.png") }
             at(3.4) { if let s = strip(), let a = HScrollAssist.of(s), let e = mouse(.mouseMoved, .zero, 0) { a.mouseEntered(with: e) } }
             at(3.9) { state("悬停"); composited(panel, to: dir + "/hs-4-hover.png"); NSCursor.arrow.set() }
-            at(4.2) { panel.close() }
-            delay = 4.5
+            // 滚到最右：最后一个胶囊的角标要完整（12-05 被裁掉一半）
+            at(4.2) {
+                guard let s = strip(), let doc = s.documentView else { return }
+                s.contentView.scroll(to: NSPoint(x: max(0, doc.frame.width - s.contentView.bounds.width), y: 0))
+                s.reflectScrolledClipView(s.contentView)
+            }
+            at(4.8) { state("滚到最右"); composited(panel, to: dir + "/hs-5-end.png") }
+            at(5.1) { panel.close() }
+            delay = 5.4
         case "hscrolltest":
             // KiteHScroll（SwiftUI 横向条）的鼠标滚轮横滚：另开一个 240 宽的小窗放一排放不下的按钮，滚 3 格看位置（11-30）
             let test = NSWindow(contentRect: NSRect(x: 60, y: 60, width: 240, height: 60), styleMask: [.borderless], backing: .buffered, defer: false)

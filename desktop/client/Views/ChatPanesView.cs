@@ -125,7 +125,7 @@ public sealed class ChatPanesView : Panel
         Dispatcher.UIThread.Post(() => { pending = false; Rebuild(); }, DispatcherPriority.Background);
     }
 
-    /// 每套分屏（项目、会话组各一套，"" = 不分套）一棵排好的树：正显示的那棵看得见，切走的那几棵留在界面里藏着（不排版、不画）。
+    /// 每套分屏（每个项目一套，"" = 不分套）一棵排好的树：正显示的那棵看得见，切走的那几棵留在界面里藏着（不排版、不画）。
     /// 原来切走就整棵扔掉、对话页摘下来，切回来重新建树、把对话页挂回去——光「摘下再挂回」Avalonia 就要把每列对话整棵重排一遍
     /// （12-02 实测三列长对话约 330 毫秒，加上切回后的刷新近 1 秒），所以留着的那几套连树一起留
     readonly Dictionary<string, Panel> trees = new();
@@ -136,7 +136,7 @@ public sealed class ChatPanesView : Panel
     {
         if (!IsVisible) return;   // 藏着：回来时（Shown）再排
         var keys = panes.Keys.ToHashSet();
-        // 切走的那几套（切项目、切会话组）里的对话页先留着不扔：按「关了」算，切回来直接显示（见 ChatPanes.Retire）
+        // 切走的那几套（切项目）里的对话页先留着不扔：按「关了」算，切回来直接显示（见 ChatPanes.Retire）
         var warm = panes.WarmKeys;
         var warmIds = panes.WarmIds;
         var space = panes.SpaceId;
@@ -494,9 +494,6 @@ public sealed class PaneHeader : Panel
         this.pane = pane;
         this.atTop = atTop;
         this.atRight = atRight;
-        // 组的名字、颜色变了：标签栏重排一次（色块和底线）
-        AttachedToVisualTree += (_, _) => TabGroupState.Shared.PropertyChanged += OnGroupsChanged;
-        DetachedFromVisualTree += (_, _) => TabGroupState.Shared.PropertyChanged -= OnGroupsChanged;
         // 最上面一排：标签栏往上长到窗口顶（标题栏那一带），标签贴着底边
         rise = atTop ? Math.Max(0, MainWindow.TitlebarHeight - TabRow) : 0;
         Height = TabRow + rise;
@@ -505,12 +502,6 @@ public sealed class PaneHeader : Panel
     }
 
     double lastWidth = -1;
-
-    void OnGroupsChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
-    {
-        lastWidth = -1;
-        InvalidateMeasure();
-    }
 
     protected override Size MeasureOverride(Size available)
     {
@@ -531,11 +522,7 @@ public sealed class PaneHeader : Panel
         // 底色：对话底色上压一层暗色；底边一道细线（正显示的标签盖住自己那一段）
         Children.Add(new Border().Res(Border.BackgroundProperty, "ChatBackground"));
         Children.Add(new Border().Res(Border.BackgroundProperty, "TabStrip"));
-        // 有会话组正显示时底边那道线换成组的颜色（同 Mac 版）
-        var line = new Border { Height = 0.5, VerticalAlignment = VerticalAlignment.Bottom };
-        if (TabGroupState.Shared.Group(TabGroupState.Shared.Active) is not null) line.Background = TabGroupState.Shared.ColorOf(TabGroupState.Shared.Active).Brush;
-        else line.Res(Border.BackgroundProperty, "Separator");
-        Children.Add(line);
+        Children.Add(new Border { Height = 0.5, VerticalAlignment = VerticalAlignment.Bottom }.Res(Border.BackgroundProperty, "Separator"));
         var drag = new Border { Background = Brushes.Transparent };
         drag.PointerPressed += WindowDrag;
         Children.Add(drag);
@@ -544,9 +531,7 @@ public sealed class PaneHeader : Panel
         var entries = Entries;
         var count = Math.Max(1, entries.Count);
         // 群在块窄时还多留一个成员按钮
-        // 会话组的色块 + 组名放在最左边（只在最左上角的那块的标签栏上）
-        var chip = TabGroupState.Shared.Active is not null && ChatPanes.Shared.Panes.Count > 0 && ChatPanes.Shared.Panes[0].Id == pane.Id ? TabGroupChip.Make() : null;
-        double Room(int level) => Math.Max(0, width - 12 - caption - ActionsWidth(level) - (chip is null ? 0 : 130) - (level < 2 && MainModel.GroupIdOf(pane.Key) is not null ? 48 : 0) - 30);
+        double Room(int level) => Math.Max(0, width - 12 - caption - ActionsWidth(level) - (level < 2 && MainModel.GroupIdOf(pane.Key) is not null ? 48 : 0) - 30);
         var level = new[] { 2, 1 }.FirstOrDefault(l => Room(l) / count >= 120, 0);
         var room = Room(level);
         var cap = Math.Min(MaxTab, Math.Max(MinTab, room / count));
@@ -565,7 +550,7 @@ public sealed class PaneHeader : Panel
         {
             var scroller = FilterBar.WheelScroll(new ScrollViewer { Content = tabs, HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled });
             tabArea = scroller;
-            // 放不下要横着滚时，正显示的那个标签滚进来（不然块窄、左边又有会话组色块时，刚打开的群聊标签被挤到看不见的地方）
+            // 放不下要横着滚时，正显示的那个标签滚进来（不然块窄时刚打开的群聊标签被挤到看不见的地方）
             var index = entries.ToList().IndexOf(pane.Key);
             if (index > 0)
             {
@@ -585,12 +570,6 @@ public sealed class PaneHeader : Panel
         var row = new DockPanel { Margin = new Thickness(6, rise, 6 + caption, 0), Height = TabRow, VerticalAlignment = VerticalAlignment.Bottom };
         DockPanel.SetDock(actions, Dock.Right);
         row.Children.Add(actions);
-        if (chip is not null)
-        {
-            DockPanel.SetDock(chip, Dock.Left);
-            chip.VerticalAlignment = VerticalAlignment.Bottom;
-            row.Children.Add(chip);
-        }
         row.Children.Add(tabArea);
         Children.Add(row);
     }

@@ -374,7 +374,7 @@ public sealed partial class CodeWindow
             row.Children.Add(new Spacer());
             var more = IconButton("ellipsis.circle", L("更多"), () => { });
             more.Menu(() => SyncMenu(o));
-            more.Click = () => more.ContextMenu?.Open(more);
+            more.Click = () => more.OpenMenu();
             row.Children.Add(more);
         }
         return Ui.VFill(6, top, row.Pad(8, 0)).Pad(6, 8, 6, 4);
@@ -471,7 +471,7 @@ public sealed partial class CodeWindow
             }
             return items;
         });
-        more.Click = () => more.ContextMenu?.Open(more);
+        more.Click = () => more.OpenMenu();
         var buttons = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 6 };
         Grid.SetColumn(more, 1);
         buttons.Children.Add(commit);
@@ -592,7 +592,7 @@ public sealed partial class CodeWindow
             bar.Children.Add(IconButton("doc.text", L("打开文件"), () => OpenFile(payload.Path)));
             var menu = IconButton(payload.Mode == "staged" ? "minus.circle" : "plus.circle", payload.Mode == "staged" ? L("取消暂存") : L("暂存"), () => { });
             menu.Menu(() => HunkMenu(tab, payload));
-            menu.Click = () => menu.ContextMenu?.Open(menu);
+            menu.Click = () => menu.OpenMenu();
             bar.Children.Add(menu);
         }
         return new Border { Child = bar.Pad(12, 0), Height = 30, BorderThickness = new Thickness(0, 0, 0, 1) }.Res(Border.BackgroundProperty, "Fill03").Res(Border.BorderBrushProperty, "Separator");

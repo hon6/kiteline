@@ -36,6 +36,7 @@ public sealed class SideProjects : Grid
         ProjectList.Changed += Schedule;
         Layout.SideChanged += Schedule;
         AppModel.Shared.PropertyChanged += SessionsChanged;
+        MainModel.Shared.PropertyChanged += (_, e) => { if (e.PropertyName is nameof(MainModel.Multi) or nameof(MainModel.Selection)) Schedule(); };   // 多选的高亮
         ChatPanes.Shared.OpenKeysChanged += Schedule;
         DetachedFromVisualTree += (_, _) => { };
         Rebuild();
@@ -153,6 +154,27 @@ public sealed class SideProjects : Grid
             listBody.Children.Add(Section(L("其他项目"), rest.Count, open, () => { Prefs.Set("projects.rest.open", !open); BuildList(); }));
             if (open) foreach (var p in rest) listBody.Children.Add(Row(p));
         }
+        AddHidden(listBody, () => BuildList(), SideMetric.Pad);
+    }
+
+    /// 「已隐藏 N」（默认收起）：隐藏的项目不显示会话、不提醒，每行一个「取消隐藏」（经典界面的项目页也用）
+    public static void AddHidden(Panel body, Action rebuild, double pad)
+    {
+        var hidden = ProjectList.Hidden;
+        if (hidden.Count == 0) return;
+        var open = Prefs.Bool("projects.hidden.open");
+        body.Children.Add(Section(L("已隐藏"), hidden.Count, open, () => { Prefs.Set("projects.hidden.open", !open); rebuild(); }).Tip(L("隐藏的项目不显示会话、不发提醒")));
+        if (!open) return;
+        foreach (var p in hidden)
+        {
+            var undo = new Tap(Ui.Text(L("取消隐藏"), 11, FontWeight.SemiBold, "Accent"), () => ProjectList.SetHidden(p, false), SideMetric.Radius)
+                { Height = 20, Padding = new Thickness(8, 0), BorderThickness = new Thickness(1) }.Keys("AccentFill10", "AccentFill14");
+            undo.Res(Border.BorderBrushProperty, "AccentEdge32");
+            undo.Tip(L("重新显示这个项目的会话，并恢复提醒"));
+            body.Children.Add(Ui.H(SideMetric.Gap, Ui.Sym("eye.slash", 10.5, "Text3"),
+                Ui.VFill(1, Ui.Text(p.Name, 12, color: "Text2").Trim(), Ui.Text($"{p.SourceName} · {Format.ShortPath(p.Cwd)}", 10.5, color: "Text3").Trim()).Shrink(),
+                new Spacer(4), undo).Margin(pad, 4, pad, 4));
+        }
     }
 
     static Control Section(string title, int count, bool open, Action? toggle)
@@ -185,6 +207,9 @@ public sealed class SideProjects : Grid
             Ui.Item(L("在此新建任务"), () => MainModel.Shared.NewTask(p.SourceId, p.Cwd), p.Exists),
             Ui.Item(L("放到顶上那一排"), () => ProjectSpaces.Open(p.Id)),
             Ui.Item(L("切到这个项目的标签页"), () => ProjectSpaces.Switch(p.Id)),
+            new Separator(),
+            // 几个人共用一台电脑时，把别人的项目藏起来：不显示会话、不提醒（隐藏记在电脑上）
+            Ui.Item(L("隐藏项目"), () => ProjectList.SetHidden(p, true)),
         ]);
         return tap;
     }

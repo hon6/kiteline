@@ -34,6 +34,16 @@ final class MacStore: KLObservable {
         linked = Keychain.loadLinked()
     }
 
+    /// 重启后第一次解锁前读不到钥匙串（errSecInteractionNotAllowed）：解锁后重读一次（见 ProtectedLaunch）。
+    /// 读不到不等于没配对，这时不能清掉、也不能改写
+    func reload() {
+        #if !KITELINE_MAC
+        if isDemo { return }
+        #endif
+        if current == nil, let mac = Keychain.load() { current = mac }
+        if linked.isEmpty { linked = Keychain.loadLinked() }
+    }
+
     /// 加一台（同一台电脑再加一次就换掉旧的）
     func addLinked(_ mac: PairedMac) {
         guard let id = mac.computerId else { return }
@@ -187,10 +197,17 @@ private enum Keychain {
 
     static func save(_ mac: PairedMac) {
         guard let data = try? JSONEncoder().encode(mac) else { return }
-        delete()
+        write(query, data)
+    }
+
+    /// 原地更新，没有才新加。原来是先删再加：加的那一步失败（设备锁着等）配对就整个没了
+    private static func write(_ query: [String: Any], _ data: Data) {
+        let change: [String: Any] = [kSecValueData as String: data,
+                                     kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
+        let status = SecItemUpdate(query as CFDictionary, change as CFDictionary)
+        guard status == errSecItemNotFound else { return }
         var item = query
-        item[kSecValueData as String] = data
-        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        item.merge(change) { $1 }
         SecItemAdd(item as CFDictionary, nil)
     }
 
@@ -215,11 +232,10 @@ private enum Keychain {
     }
 
     static func saveLinked(_ list: [PairedMac]) {
-        SecItemDelete(linkedQuery as CFDictionary)
-        guard !list.isEmpty, let data = try? JSONEncoder().encode(list) else { return }
-        var item = linkedQuery
-        item[kSecValueData as String] = data
-        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemAdd(item as CFDictionary, nil)
+        guard !list.isEmpty, let data = try? JSONEncoder().encode(list) else {
+            SecItemDelete(linkedQuery as CFDictionary)
+            return
+        }
+        write(linkedQuery, data)
     }
 }

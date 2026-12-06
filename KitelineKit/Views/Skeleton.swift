@@ -105,6 +105,9 @@ public struct SkeletonPage: KLView {
         .clipped()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(label ?? "正在读取…"))
+        // 骨架只是占位，从不接点击：数据回来后淡出移除时，里面一直在转的扫光、转圈会让它没撤干净，
+        // 留下一块看不见的东西挡住下面的按钮（12-05 反馈：iPhone 项目页左上「全部项目」「全部设备」点不动、切不回来）
+        .allowsHitTesting(false)
         .transition(.opacity)
     }
 }
@@ -511,7 +514,9 @@ public struct SkeletonBar: KLView {
 }
 
 /// 扫光：一道亮带从左往右扫过所有灰块（只在灰块上亮：用灰块本身做遮罩），1.4 秒一趟；
-/// 系统开了「减弱动态效果」就改成整块缓慢明暗变化
+/// 系统开了「减弱动态效果」就改成整块缓慢明暗变化。
+/// 循环动画只挂在亮带 / 灰块自己身上（.animation(_:value:)），不在 onAppear 里 withAnimation(.repeatForever)：
+/// 那样同一刻所有在变的东西都被套上永远循环——推进来的页面先显示骨架时，正在转场的标题栏按钮会一直来回漂（12-05 截图：选文件夹页右上角「… 打开」一直在飘）
 struct SkeletonShimmer: KLViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
@@ -527,19 +532,15 @@ struct SkeletonShimmer: KLViewModifier {
                                        startPoint: .leading, endPoint: .trailing)
                             .frame(width: band, height: geo.size.height)
                             .offset(x: -band + phase * (geo.size.width + band))
+                            .animation(.linear(duration: 1.4).repeatForever(autoreverses: false), value: phase)
                     }
                     .mask(content)
                     .allowsHitTesting(false)
                 }
             }
             .opacity(reduceMotion ? 1 - phase * 0.4 : 1)
-            .onAppear {
-                if reduceMotion {
-                    withAnimation(.easeInOut(duration: 1.2).repeatForever(autoreverses: true)) { phase = 1 }
-                } else {
-                    withAnimation(.linear(duration: 1.4).repeatForever(autoreverses: false)) { phase = 1 }
-                }
-            }
+            .animation(reduceMotion ? .easeInOut(duration: 1.2).repeatForever(autoreverses: true) : nil, value: phase)
+            .onAppear { phase = 1 }
     }
 }
 

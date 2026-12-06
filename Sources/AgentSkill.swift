@@ -16,6 +16,8 @@ enum AgentSkill {
     /// 和技能同一条通道带给 watcher（images、compact:<N>，见 ccpulse-watch.py 的 sync_savers）
     static var shrinkImages = false { didSet { if shrinkImages != oldValue { syncLive() } } }
     static var compactWindow = 0 { didSet { if compactWindow != oldValue { syncLive() } } }
+    /// 使用 Git 控制版本：随技能那条通道（CCPULSE_SKILLS 里的 git）带给 watcher，没有 Git 的项目自动建本地仓库
+    static var gitAuto = true { didSet { if gitAuto != oldValue { syncLive() } } }
     /// 给 OpenCode 装 Kiteline 插件（watcher 来装，见 ccpulse-watch.py 的 install_opencode_plugin）：同样由 AppState 按配置设置
     static var openCodePlugin = true
     /// 会话浏览器（设置 → Agent 浏览器）：开在哪（client 用户这台电脑 / server agent 所在的电脑）、最多几个、空闲几分钟回收。
@@ -61,8 +63,15 @@ enum AgentSkill {
     /// 开着的技能（id 同 watcher 的技能数据）
     static var skillIds: [String] {
         // 在会话终端里跑命令（term run）、用 Kiteline 的浏览器（browser，也让 Playwright MCP 连它）跟着主技能开关：不另设开关
-        (enabled ? ["screenshots", "terminal", "browser"] : []) + (testEnabled ? ["playwright"] : []) + (todoEnabled ? ["todos"] : []) + (stageEnabled ? ["stages"] : [])
-            + (shrinkImages ? ["images"] : []) + (compactWindow > 0 ? ["compact:\(compactWindow)"] : [])
+        // 拆开写：一个长表达式里串太多三目，编译器类型检查超时
+        var ids: [String] = enabled ? ["screenshots", "terminal", "browser"] : []
+        if testEnabled { ids.append("playwright") }
+        if todoEnabled { ids.append("todos") }
+        if stageEnabled { ids.append("stages") }
+        if shrinkImages { ids.append("images") }
+        if compactWindow > 0 { ids.append("compact:\(compactWindow)") }
+        if gitAuto { ids.append("git") }
+        return ids
     }
 
     /// 启动 watcher 时带的环境变量：哪些技能开着；OpenCode 插件关掉了就让它删掉装过的

@@ -5,6 +5,11 @@ import SwiftUI
 
 // MARK: 项目详情
 
+extension EnvironmentValues {
+    /// 弹底栏「+」的新建会话面板，带预先选好的项目 / 设备 / Agent（只在 iPhone 的 Tab 栏界面里有；没有时为 nil）
+    @Entry var openCreateWith: ((NewTaskSeed) -> Void)? = nil
+}
+
 struct ProjectDetailView: KLView {
     @EnvModel private var model
     @Environment(\.openRoute) private var open
@@ -12,8 +17,14 @@ struct ProjectDetailView: KLView {
     @State private var past: [PastSession]?
     @State private var pastError: String?
     @State private var showNew = false
+    @Environment(\.openCreateWith) private var openCreateWith
     /// 头卡片以下的内容出来了没有（进页面时稍晚一点从下面滑上来）
     @State private var shown = false
+    /// 刚在这里启用了 Git（项目信息要等列表刷新才变）
+    @State private var gitEnabled = false
+    /// 右上角「隐藏项目」的确认框
+    @State private var askHide = false
+    @Environment(\.dismiss) private var dismissPage
 
     /// 这个项目正在跑的会话，最近有动静的在上（行上显示的就是这个时间；同 Mac 项目栏 recentFirst）
     private var lives: [SessionInfo] {
@@ -87,7 +98,20 @@ struct ProjectDetailView: KLView {
                     }
                 } else {
                     PageNote(text: L("此目录不是 Git 仓库（或该机器未安装 Git）。"))
+                    if p.exists, model.hostFeatures.contains("gitEnable") {
+                        Button {
+                            Task { if await model.enableGit(sourceId: p.sourceId, cwd: p.cwd) { gitEnabled = true } }
+                        } label: {
+                            Label(gitEnabled ? L("已启用 Git") : L("启用 Git（建立本地仓库并提交初始快照）"), systemImage: "arrow.triangle.branch")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .kiteButton(prominent: true)
+                        .disabled(gitEnabled)
+                    }
                 }
+
+                // 12-05 反馈：会话分段上面放一条「新建会话」，进的就是新建会话页，这台电脑、这个项目已经选好
+                if p.exists { newSessionCard }
 
                 // 11-29 反馈：会话的分段和顺序同会话列表——需要你处理 / 进行中 / 刚完成 / 空闲，卡片样子也一样；最下面是历史
                 let attention = lives.filter { $0.isWaiting || $0.error != nil }
@@ -163,6 +187,20 @@ struct ProjectDetailView: KLView {
         #endif
         .task { await loadPast() }
         .refreshable { await loadPast() }
+        // 几个人共用一台电脑时把别人的项目藏起来：右上角「⋯」里（项目列表长按卡片也有）
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Menu {
+                    Button { askHide = true } label: { Label(L("隐藏项目"), systemImage: "eye.slash") }
+                } label: { Image(systemName: "ellipsis.circle") }
+            }
+        }
+        .confirmationDialog(L("隐藏「%@」？", p.name), isPresented: $askHide, titleVisibility: .visible) {
+            Button(L("隐藏项目")) { Task { await hide(p) } }
+            Button(L("取消"), role: .cancel) {}
+        } message: {
+            Text(L("隐藏的项目不显示会话、不发提醒，可在项目列表底部「已隐藏」里恢复。"))
+        }
         #if os(iOS)
         // iPhone / iPad：推进「新会话」页（项目已定，不再选）
         .klOnChange(of: showNew) { _, on in
@@ -173,6 +211,43 @@ struct ProjectDetailView: KLView {
         #else
         .sheetPanel(isPresented: $showNew) { NewTaskView(preset: p) }
         #endif
+    }
+
+    private func hide(_ p: ProjectInfo) async {
+        do {
+            _ = try await model.api.post("/api/projects/hide", body: ["sourceId": p.sourceId, "cwd": p.cwd, "hidden": true])
+            model.flash(L("已隐藏「%@」", p.name))
+            NotificationCenter.default.post(name: .klProjectsHidden, object: nil)
+            dismissPage()
+        } catch { model.show(error) }
+    }
+
+    /// 「新建会话」一行：同会话卡片的玻璃底。iPhone 上弹底栏「+」那个新建会话面板，项目、设备、Agent（这个项目最近在用的）都预先选好；
+    /// 没有那个面板的地方（Mac、iPad 分栏）同顶上「新建任务」
+    private var newSessionCard: some View {
+        Button {
+            if let openCreateWith {
+                let recent = lives.first?.agent
+                openCreateWith(NewTaskSeed(preset: project, agent: recent))
+            } else {
+                showNew = true
+            }
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "plus").font(.app(size: 15, weight: .semibold)).foregroundStyle(.white)
+                    .frame(width: 32, height: 32).background(Theme.claude, in: Circle())
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L("新建会话")).font(.ui(.subheadline).weight(.semibold)).foregroundStyle(.primary)
+                    Text(L("在 %@ 下开始新的对话", project.name)).font(.ui(.caption)).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 6)
+                Image(systemName: "chevron.right").font(.ui(.caption).weight(.semibold)).foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 12)
+            .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .cardGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
+        .buttonStyle(PressableStyle())
     }
 
     /// 一个开着的会话：手机上和会话列表同一张卡片（Agent 标志、状态点、预览、小标签，待确认的直接带「拒绝 / 查看 / 允许」）；Mac 用简单一行
@@ -1136,6 +1211,9 @@ struct ComposeTask: KLView {
     @State private var isolated = false
     @State private var canIsolate = false
     @State private var worktrees = 0
+    // 使用 Git 控制版本（12-05 用户，同 NewSessionPage）：已是仓库 → 开着灰掉；不是 → 默认开、可关；nil = 不显示
+    @State private var gitState: Bool?
+    @State private var useGit = true
     @State private var picks: [KLPhotoItem] = []
     @State private var attachments: [ComposeAttachment] = []
     /// 剪贴板里有图：附图那一栏多一行「粘贴」
@@ -1261,6 +1339,16 @@ struct ComposeTask: KLView {
                             }
                             .frame(minWidth: 0, idealWidth: 0, maxWidth: .infinity)   // 图多了别把一排的总宽往上报
                         }
+                        if let hasGit = gitState {
+                            Toggle(isOn: hasGit ? .constant(true) : $useGit) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("使用 Git 控制版本")
+                                    Text(hasGit ? L("此项目已在使用 Git") : L("在项目文件夹里建立本地 Git 仓库，并先提交一次当前文件作为初始快照，Agent 改坏了可以回滚"))
+                                        .font(.ui(.caption)).foregroundStyle(.secondary)
+                                }
+                            }
+                            .disabled(hasGit)
+                        }
                         if canIsolate {
                             Toggle(isOn: $isolated) {
                                 VStack(alignment: .leading, spacing: 2) {
@@ -1336,8 +1424,13 @@ struct ComposeTask: KLView {
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in clipboardImage = ClipboardImage.offer }
         #endif
         .task {
-            guard let info = try? await model.api.get("/api/repo-info", ["sourceId": project.sourceId, "cwd": project.cwd]),
-                  info["repo"] as? String != nil || info["repo"] as? Bool == true else { return }
+            guard let info = try? await model.api.get("/api/repo-info", ["sourceId": project.sourceId, "cwd": project.cwd]) else { return }
+            let repo = info["repo"] as? String != nil || info["repo"] as? Bool == true
+            if model.hostFeatures.contains("gitEnable") {
+                gitState = repo
+                useGit = info["gitDefault"] as? Bool ?? true
+            }
+            guard repo else { return }
             canIsolate = true
             worktrees = (info["worktrees"] as? [Any])?.count ?? 0
         }
@@ -1400,6 +1493,14 @@ struct ComposeTask: KLView {
         guard !prompt.isEmpty || (!scheduled && !attachments.isEmpty) else { model.flash(L("请先填写任务内容")); focused = true; return }
         busy = true
         defer { busy = false }
+        // 使用 Git 控制版本：还不是仓库时，开着先建本地仓库并提交初始快照；关了记下这个文件夹不自动建
+        if gitState == false {
+            do {
+                _ = try await model.api.post("/api/git-enable", body: ["sourceId": project.sourceId, "cwd": project.cwd, "on": useGit])
+            } catch {
+                if useGit { model.flash(L("未能启用 Git：%@", error.localizedDescription)) }
+            }
+        }
         if scheduled {
             let c = Calendar.current.dateComponents([.hour, .minute], from: time)
             let d = Calendar.current.dateComponents([.year, .month, .day], from: date)
@@ -1552,4 +1653,11 @@ struct FileChanges: KLView {
         .padding(12)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
+}
+
+extension Notification.Name {
+    /// 在项目详情里隐藏了项目：项目列表重新读
+    static let klProjectsHidden = Notification.Name("klProjectsHidden")
+    /// 项目卡片 / 详情里启用了 Git：项目列表重新拉，卡片换成分支、改动
+    static let klProjectsGit = Notification.Name("klProjectsGit")
 }

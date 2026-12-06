@@ -26,6 +26,7 @@ from . import config, delivery, i18n, log
 LINK_TEXT = "Kiteline 与这台机器的连接已断开，这台机器上的会话暂时看不到，正在自动重连"
 RECONNECT_TITLES = {"重新加载窗口", "reload window", "重试", "retry", "立即重新连接", "reconnect now", "重新连接", "reconnect", "重新加载", "reload"}
 CANCEL_TITLES = {"取消", "cancel"}
+RETRY_WINDOW = 600   # 手机上点过重连以后多久内，同一个窗口又弹框就给「关闭窗口」
 CONNECTION_WORDS = ("不存在", "does not exist", "连接", "connect", "断开", "找不到", "not found")
 SETTLE = 4            # 框挂这么久才算（一闪而过的不算）
 
@@ -296,6 +297,7 @@ class Alerts:
         self._down_since = {}
         self._notified = set()       # 推过断线的来源：连回来时说一声
         self._manual_retry = {}      # 手机上点了重连的时刻：重连那一下是 stopped，照算断着
+        self._reconnect_tried = {}   # 对话框所在窗口（地点）→ 手机上点重连的时刻：十分钟内框又出来，提示里多给「关闭窗口」
 
     def start(self):
         threading.Thread(target=self._loop, daemon=True).start()
@@ -383,6 +385,10 @@ class Alerts:
         self._dialog_ids[alert["id"]] = key
         if can:
             alert["actions"] = ["reconnect"]
+            # 12-05 反馈：重连没成功、框又一直弹，手机上确认后关掉这个窗口
+            if time.time() - self._reconnect_tried.get(entry["place"], 0) < RETRY_WINDOW:
+                alert["actions"] = ["reconnect", "closeWindow"]
+                alert["retried"] = True
         return alert
 
     def _dialog_should_push(self):
@@ -395,7 +401,8 @@ class Alerts:
 
     def _notify_dialog(self, alert):
         can = "reconnect" in (alert.get("actions") or [])
-        tail = "可在手机上轻点「尝试重连」" if can else "需要在电脑上处理"
+        tail = ("重连没有成功，可在手机上关闭这个窗口" if alert.get("retried")
+                else "可在手机上轻点「尝试重连」" if can else "需要在电脑上处理")
         body = "VS Code 弹出提示：%s。%s" % (alert["text"], tail)
         body_en = "VS Code is showing a dialog: %s. %s" % (alert["text"], i18n.translate(tail))
         self.app.server.notify_alert("editor", alert["title"] or "VS Code", "需要处理", body, alert, body_en=body_en)
@@ -470,6 +477,23 @@ class Alerts:
         self.app.reconnect_sources(source_id)
         return True, "正在重新连接「%s」" % source.name
 
+    def close_window(self, alert_id):
+        """重连没成功、手机上确认「关闭窗口」：先按掉框上的取消，再关这个 VS Code 窗口（有未保存的改动不关）"""
+        from . import editor_windows
+        key = self._dialog_ids.get(alert_id)
+        entry = self._dialogs.get(key) if key is not None else None
+        if not entry or "place" not in entry:
+            return False, "电脑上的这个提示已经消失"
+        place = entry["place"]
+        if key in (open_dialogs() or {}):
+            cancel = buttons(entry, CANCEL_TITLES)
+            if cancel and click(key, entry, cancel[0]):
+                time.sleep(0.5)
+        ok, message = editor_windows.close_titled(place, "手机上重连没成功后确认关闭")
+        if ok:
+            self._reconnect_tried.pop(place, None)
+        return ok, message
+
     def _reconnect_dialog(self, alert_id):
         """框里有重连按钮就按它；远端窗口里「工作区不存在」这类：按取消，再重新加载窗口"""
         key = self._dialog_ids.get(alert_id)
@@ -479,6 +503,7 @@ class Alerts:
             return key in (open_dialogs() or {})
         if not entry or "texts" not in entry or self._dialog_alert(key, entry)["id"] != alert_id or not still_open():
             return False, "电脑上的这个对话框已经关闭"
+        self._reconnect_tried[entry["place"]] = time.time()
 
         def press(button):
             if not click(key, entry, button):

@@ -1712,7 +1712,7 @@ try:
     check("mod v3：不再往一轮中间插（session.append 的行 2.1.327 起被标成「不是用户说的」）",
           "$.session.append(" not in mod_ts and "classic.PostToolBatch" not in mod_ts)
     check("mod v4：Claude Code 不收的提交（你在电脑上按了停止，回 drop）放回队列；直发、强插被丢回 dropped，alive 标 v4；会话重开接着排",
-          "v: 9" in mod_ts and ".drop !== undefined" in mod_ts and "requeue($, q)" in mod_ts and mod_ts.count("result = 'dropped'") == 2
+          "v: 10" in mod_ts and ".drop !== undefined" in mod_ts and "requeue($, q)" in mod_ts and mod_ts.count("result = 'dropped'") == 2
           and "startedAt - q.at < 1800 * 1000" in mod_ts and hasattr(W.Watcher, "bridge_dropped"))
     note = {"type": "attachment", "timestamp": ts(1), "attachment": {"type": "plugin_note", "plugin": "kiteline",
             "content": ["\u200b现在部署"], "sentAs": "system"}}
@@ -1726,7 +1726,7 @@ try:
           and not any(W.bridge_typeable(x) for x in ("/compact", "!ls", "# 记住", "@file", "看看 @src/ma", "", "  ")))
     check("mod：排队的话写进 <会话>.queue.json，认 queue 指令（move / edit / delete / now），alive 标 v2",
           "queue.json" in mod_ts and "item.op === 'queue'" in mod_ts and all("item.action === '%s'" % a in mod_ts for a in ("move", "edit", "delete", "now"))
-          and "v: 9" in mod_ts and set(W.BRIDGE_QUEUE_ACTIONS) == {"move", "edit", "delete", "now", "hold"} and "queue" in W.BRIDGE_OPS)
+          and "v: 10" in mod_ts and set(W.BRIDGE_QUEUE_ACTIONS) == {"move", "edit", "delete", "now", "hold"} and "queue" in W.BRIDGE_OPS)
     # 忙时切模型 / 思考等级不排队（11-20）：记进 over，turn.step 里这一轮接下来的请求按新的发；这一轮做完先执行命令本身再交排着的话
     check("mod：忙时的 /model、/effort 不进排队列表，下一次模型请求起生效，这一轮做完再执行命令本身",
           "if (turn && slash && instant(slash))" in mod_ts and "on('turn.step', async function* ($, e, next)" in mod_ts
@@ -1838,6 +1838,11 @@ try:
                         with open(ack_path, "w") as handle:
                             json.dump({"result": "later"}, handle)
                         continue
+                    if item["op"] == "send" and not text.startswith("吞掉："):
+                        # 真的 Claude Code 收下后马上写 user 行（watcher 会照对话记录核对老插件报的送达）；「吞掉：」模拟 12-03 收下却没下文
+                        with open(os.path.join(transcript_dir, BR_SID + ".jsonl"), "a") as handle:
+                            handle.write(json.dumps({"type": "user", "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
+                                                     "message": {"role": "user", "content": text}}, ensure_ascii=False) + "\n")
                     with open(ack_path, "w") as handle:
                         json.dump({"result": "none" if item["op"] == "perm" else "ok"}, handle)
                 time.sleep(0.1)
@@ -1855,6 +1860,8 @@ try:
         resp = ask({"cmd": "bridge", "sessionId": BR_SID, "op": "send", "text": "手机上发的第一句"})
         check("经 watcher 送进会话：收件箱里是这句话，回 bridged + ok", resp and resp.get("bridged") is True and resp.get("result") == "ok"
               and got and got[-1]["op"] == "send" and got[-1]["text"] == "手机上发的第一句", str(resp))
+        resp = ask({"cmd": "bridge", "sessionId": BR_SID, "op": "send", "text": "吞掉：这句进了队就没下文"}, timeout=20)
+        check("老插件报送达、对话记录里却一直没有这句：回 stalled（12-03 吞话）", resp and resp.get("bridged") is True and resp.get("result") == "stalled", str(resp))
         resp = ask({"cmd": "bridge", "sessionId": BR_SID, "op": "perm", "decision": "allow"})
         check("确认框已经没了（电脑上答过）：回 result none，电脑端不再补按键", resp and resp.get("bridged") and resp.get("result") == "none", str(resp))
         check("送完收件箱清空、回执删掉", not os.path.exists(os.path.join(inbox, BR_SID + ".json"))
@@ -1912,7 +1919,7 @@ try:
         # 这句话到了没有：看对话记录里发出时刻之后的 user / queue-operation 行，和插件的排队列表
         def line(kind, text, ts):
             body = {"type": kind, "timestamp": ts}
-            body.update({"content": text} if kind == "queue-operation" else {"message": {"role": "user", "content": [{"type": "text", "text": text}]}})
+            body.update({"operation": "enqueue", "content": text} if kind == "queue-operation" else {"message": {"role": "user", "content": [{"type": "text", "text": text}]}})
             return (json.dumps(body, ensure_ascii=False) + "\n").encode()
         blob = line("user", "把登录页的按钮改成蓝色，其余不动", "2026-12-02T02:00:00.000Z") + line("queue-operation", "整理内存", "2026-12-02T02:10:00.500Z") \
             + (json.dumps({"type": "assistant", "timestamp": "2026-12-02T02:11:00Z", "message": {"content": [{"type": "text", "text": "再跑一遍测试"}]}}, ensure_ascii=False) + "\n").encode()
@@ -1921,6 +1928,15 @@ try:
               W.transcript_has(blob, "整理内存", at) and W.transcript_has(blob, "把登录页的按钮改成蓝色，其余不动\n\n[附图] /tmp/a.png"))
         check("发出时刻之前说过的同一句不算；Claude 自己说的不算；空话不算",
               not W.transcript_has(blob, "把登录页的按钮改成蓝色，其余不动", at) and not W.transcript_has(blob, "再跑一遍测试") and not W.transcript_has(blob, "  "))
+        # 12-03：插件交的话进队、出队后再没下文（没有 user 行、没开新一轮）——不算到了；忙时以 queued_command 附件读进这一轮的算到了
+        deq = (json.dumps({"type": "queue-operation", "operation": "dequeue", "timestamp": "2026-12-02T02:10:00.550Z"}) + "\n").encode()
+        swallowed = line("queue-operation", "整理内存", "2026-12-02T02:10:00.500Z") + deq
+        merged = line("queue-operation", "看下日志", "2026-12-02T02:10:00.500Z") + (json.dumps({"type": "attachment", "timestamp": "2026-12-02T02:10:03Z",
+            "attachment": {"type": "queued_command", "prompt": "看下日志"}}, ensure_ascii=False) + "\n").encode() \
+            + (json.dumps({"type": "queue-operation", "operation": "remove", "content": "看下日志", "timestamp": "2026-12-02T02:10:03Z"}, ensure_ascii=False) + "\n").encode()
+        check("进队又出队却没进对话：不算到了（刚出队几秒内的除外）；忙时以附件读进这一轮的算到了",
+              not W.transcript_has(swallowed, "整理内存", at) and W.transcript_has(swallowed + line("user", "整理内存", "2026-12-02T02:10:00.600Z"), "整理内存", at)
+              and W.transcript_has(merged, "看下日志", at))
         with open(os.path.join(inbox, BR_SID + ".queue.json"), "w") as handle:
             json.dump({"items": [{"id": "q1", "text": "还排着的一句", "at": started + 1000}]}, handle)
         os.utime(os.path.join(inbox, BR_SID + ".queue.json"), (time.time() + 2, time.time() + 2))

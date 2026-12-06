@@ -23,7 +23,7 @@ struct PeerCard: KLView {
 
     var klBody: some View {
         let other = model.peerTitle(otherKey, fallback: peer.name)
-        let me = model.session(key)?.title ?? L("本会话")
+        let me = model.sessionTitles[key] ?? L("本会话")
         // 这封信（往来）的 id：发出的那张、收到的那张一样，分屏里两张都看得见时用绳子连起来
         let ropeId = outgoing ? model.peers.link(tool: item.toolId, msgId: model.chat(key).results[item.toolId ?? ""]?.msgId)?.id : peer.msgId
         // 一封信：抬头「致 / 来自 某会话」，右上角盖纸鸢邮戳（寄出时间）；主题、正文；发出的落款是本会话

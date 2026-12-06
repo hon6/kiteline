@@ -262,7 +262,7 @@ struct CodeFileScreen: KLView {
                 }
             } label: { Label("跳到行…", systemImage: "arrow.down.to.line") }
             if editing { Button { setEditing(false) } label: { Label("只读查看", systemImage: "eye") } }
-            Toggle(isOn: $wrap) { Label("自动换行", systemImage: "text.word.spacing") }
+            SwiftUI.Toggle(isOn: $wrap) { Label("自动换行", systemImage: "text.word.spacing") }
             Menu {
                 Button("放大") { fontSize = min(24, fontSize + 1) }
                 Button("缩小") { fontSize = max(9, fontSize - 1) }

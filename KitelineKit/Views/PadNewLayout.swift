@@ -44,8 +44,13 @@ struct PadNewSidebar: KLView {
     @State private var world: SessionListView.WorldCover?
     @State private var settings = false
     @State private var overview = false
+    /// 「新协作群」：拉几个会话建群的面板
+    @State private var newGroup = false
     /// 项目栏里打开着的项目（id = 设备 + 目录）
     @AppStorage("padProject") private var projectID = ""
+    /// 工单（盖满全屏，同 Mac 的工单窗口）
+    @State private var desk = false
+    @State private var deskPath: [Route] = []
 
     var klBody: some View {
         HStack(spacing: 0) {
@@ -56,7 +61,38 @@ struct PadNewSidebar: KLView {
         }
         .environment(\.rowAvatar, false)
         .fullScreenCover(item: $world) { cover in WorldScreen(page: cover.id).environment(\.appModelSlot, model) }
+        .fullScreenCover(isPresented: $desk) {
+            NavigationStack(path: $deskPath) {
+                DeskPage()
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button { desk = false } label: { Image(systemName: "xmark") }.accessibilityLabel("关闭")
+                        }
+                    }
+                    .navigationBarTitleDisplayMode(.inline)
+                    .navigationDestination(for: Route.self) { route in
+                        switch route {
+                        case .deskConv(let id): DeskConvView(id: id)
+                        case .deskTicket(let id): DeskTicketDetail(id: id)
+                        case .deskTickets(let id): DeskConvTickets(conv: id)
+                        default: EmptyView()
+                        }
+                    }
+            }
+            // 竖着时点对话、工单在这里推进去；点了处理会话：关掉工单，在右边打开
+            .environment(\.openRoute, OpenRoute { route in
+                switch route {
+                case .deskConv, .deskTicket, .deskTickets: deskPath.append(route)
+                default:
+                    desk = false
+                    deskPath = []
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { open(route) }
+                }
+            })
+            .environment(\.appModelSlot, model)
+        }
         .sheet(isPresented: $settings) { SettingsView().environment(\.appModelSlot, model) }
+        .sheetPanel(isPresented: $newGroup) { GroupPickerSheet(mode: .create([])) { open(.group($0)) }.environment(\.appModelSlot, model) }
         .sheet(isPresented: $overview) {
             KLNavigationStack {
                 OverviewPage()
@@ -90,9 +126,17 @@ struct PadNewSidebar: KLView {
     private var railColumn: some View {
         VStack(spacing: 6) {
             RailIcon(symbol: "square.and.pencil", title: L("新建会话"), on: false) { open(.newTask(NewTaskSeed())) }
-                .padding(.bottom, 6)
+            // 建群单独一格，点一下就出（12-03 反馈：建群不要藏在长按里）
+            if model.supportsGroups {
+                RailIcon(symbol: "person.2.badge.plus", title: L("新协作群"), on: false) { newGroup = true }
+            }
+            Spacer().frame(height: 6)
             RailIcon(symbol: "bubble.left.and.bubble.right", title: L("会话"), on: rail == "sessions", badge: attention) { rail = "sessions" }
             RailIcon(symbol: "folder", title: L("项目"), on: rail == "projects") { rail = "projects" }
+            // 工单（12-03）：在「项目」下面，电脑端配好工单才有
+            if model.desk.configured {
+                RailIcon(symbol: "tray.full", title: L("工单"), on: desk, badge: model.desk.badge) { desk = true }
+            }
             RailIcon(symbol: "checklist", title: L("待办"), on: rail == "todos", badge: todoBadge) { rail = "todos" }
             RailIcon(symbol: "star", title: L("收藏"), on: rail == "favorites") { rail = "favorites" }
             Spacer(minLength: 12)
@@ -149,7 +193,8 @@ private struct RailIcon: KLView {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(title)
+        // 有角标时读出件数（「工单，2」），同底部 Tab 栏
+        .accessibilityLabel(badge > 0 ? "\(title)，\(badge > 99 ? "99+" : "\(badge)")" : title)
         .hoverEffect(.highlight)
         .contextMenu { Text(title) }
     }

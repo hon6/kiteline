@@ -406,7 +406,7 @@ public sealed partial class CodeWindow
                 }
                 var actions = IconButton("ellipsis.circle", L("更多"), () => { });
                 actions.Menu(() => CommitMenu(hash, hash[..Math.Min(8, hash.Length)], subject));
-                actions.Click = () => actions.ContextMenu?.Open(actions);
+                actions.Click = () => actions.OpenMenu();
                 var dock = new DockPanel();
                 var bar = Ui.H(8, new Spacer(), actions).Pad(12, 6, 12, 0);
                 DockPanel.SetDock(bar, Dock.Top);

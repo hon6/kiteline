@@ -94,7 +94,8 @@ struct TourOverlay: KLView {
                 let steps = NewLayoutTour.steps
                 let step = steps[index]
                 if let anchor = anchors[step.anchor] {
-                    let rect = geo[anchor].insetBy(dx: -4, dy: -4)
+                    // 高亮框外扩 4pt，但不能超出窗口：贴着窗口边的图标栏，框的左边会被窗口切掉 / 伸到窗外
+                    let rect = geo[anchor].insetBy(dx: -4, dy: -4).intersection(CGRect(origin: .zero, size: geo.size).insetBy(dx: 2, dy: 2))
                     ZStack(alignment: .topLeading) {
                         // 压暗，亮框那一块挖空
                         Rectangle().fill(Color.black.opacity(0.45))

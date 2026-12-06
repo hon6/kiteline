@@ -42,6 +42,8 @@ struct PendingSend: Identifiable, Hashable {
     var busyAtSend = false
     /// 发的时刻（毫秒）：对话里比它早的用户消息不是它的回显（见 ChatStore.settle）
     var at = Date().timeIntervalSince1970 * 1000
+    /// 恢复关闭的会话时带的启动设置（ChatStore.resumeTune 发出时摘下来的；只有恢复那一条带）
+    var tune: ResumeTune?
     /// 在排队列表里（不在对话里画）
     var inQueueStrip: Bool { state == .later || (busyAtSend && state == .sending) }
 }

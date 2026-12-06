@@ -56,6 +56,21 @@ public sealed partial class TerminalStore : ObservableObject
     /// 终端列表、选中、正在开有变化（面板和按钮角标跟着重画）
     [ObservableProperty] int revision;
 
+    /// 终端结束了（终端 id、退出码）：一键安装 Agent 的引导等它跑完再往下走（Views/AgentSetupView.cs）
+    public event Action<string, int>? Exited;
+
+    /// 安装 / 登录 Agent：key 是「设备 id#kl-setup-…」这种还没有会话的 key，命令由那台电脑上的 watcher 按 agent 和步骤给出
+    public async Task<TermInfo?> OpenSetup(string key, string agent, string phase, int cols, int rows)
+    {
+        var reply = await Api.Post("/api/term", new { op = "open", cols, rows, setup = agent, phase, cwd = "~" }, Q(key));
+        if (TermInfo.Parse(reply?["term"]) is not TermInfo term) return null;
+        var list = lists.TryGetValue(key, out var have) ? have : lists[key] = [];
+        if (!list.Any(t => t.Id == term.Id)) list.Add(term);
+        selected[key] = term.Id;
+        Revision++;
+        return term;
+    }
+
     sealed class Feed(string key, ITermSink sink)
     {
         public readonly string Key = key;
@@ -280,6 +295,7 @@ public sealed partial class TerminalStore : ObservableObject
         }
         if (name == "term_exit")
         {
+            Exited?.Invoke(id, json.Int("code") ?? -1);
             if (json.Bool("keep") == true)
             {
                 // 跑完的命令：标签留着，标上退出码

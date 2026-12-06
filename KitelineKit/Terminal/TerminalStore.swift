@@ -76,6 +76,8 @@ final class TerminalStore: KLObservable {
     @Tracked private(set) var opening: Set<String> = []
     /// 会话 key → 会话所在的设备名（新开的终端开在这台上；电脑端列表里给的）
     @Tracked private(set) var devices: [String: String] = [:]
+    /// 终端 id → 退出码（安装 / 登录 Agent 的引导等它跑完再往下走，见 Views/AgentSetup.swift）
+    @Tracked private(set) var exits: [String: Int] = [:]
 
     weak var model: AppModel?
     /// 还没开出来的会话（Mac 新会话标签：会话编号预先定好）→ 终端开在哪个目录：电脑端查不到这个会话时按它开
@@ -137,6 +139,18 @@ final class TerminalStore: KLObservable {
             model?.flash(error.localizedDescription)
             return nil
         }
+    }
+
+    /// 安装 / 登录 Agent（引导里用）：key 是「设备 id#kl-setup-…」这种还没有会话的 key，命令由电脑上的 watcher 按 agent 和步骤给出
+    func openSetup(_ key: String, agent: String, phase: String, cols: Int, rows: Int) async throws -> TermInfo? {
+        guard let api = model?.api else { return nil }
+        let reply = try await api.post("/api/term", ["key": key], body: ["op": "open", "cols": cols, "rows": rows, "setup": agent, "phase": phase, "cwd": "~"])
+        guard let term = TermInfo(reply["term"]) else { return nil }
+        var list = lists[key] ?? []
+        if !list.contains(where: { $0.id == term.id }) { list.append(term) }
+        lists[key] = list
+        selected[key] = term.id
+        return term
     }
 
     func close(_ key: String, _ id: String) async {
@@ -266,6 +280,7 @@ final class TerminalStore: KLObservable {
             return
         }
         if event == "term_exit" {
+            exits[id] = raw["code"] as? Int ?? -1
             if raw["keep"] as? Bool == true, let term = TermInfo(raw["info"]),
                let index = lists[key]?.firstIndex(where: { $0.id == id }) {
                 lists[key]?[index] = term   // 跑完的命令：标签留着，标上退出码

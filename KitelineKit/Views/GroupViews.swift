@@ -790,7 +790,18 @@ struct GroupPickerSheet: KLView {
 
     @EnvModel private var model
     @PanelDismiss private var dismiss
+    #if !KITELINE_MAC
+    @Environment(\.closeCreate) private var closeCreate
+    @Environment(\.createRoom) private var createRoom
+    /// 嵌在新建面板里时，上半截（说明到协作要求）多高：放得下全显示，放不下在里面滚，建群按钮固定在底下
+    /// 新建面板里这页上次量到的内容高度：新开的这页先用它，不再先按 0 缩一下、量出来再弹开（12-05 反馈：切换时闪）。
+    /// 面板一打开就在后台先量一遍（CreateHost 里藏着的那份）
+    @MainActor static var cardHeight: CGFloat = 0
+    @State private var formHeight: CGFloat = GroupPickerSheet.cardHeight
+    #endif
     let mode: Mode
+    /// 嵌在底栏「+」的新建面板里（顶上切到「新协作群」），不是单独弹出的面板：不要标题行，关的时候收起新建面板
+    let inCard: Bool
     /// 建好 / 加进了哪个群（交给弹出它的地方打开群聊页）
     let done: (String) -> Void
     @State private var picked: Set<String> = []
@@ -801,9 +812,30 @@ struct GroupPickerSheet: KLView {
     @State private var projectFilter = ""
     /// 阵容模板（电脑上存的常用成员组合）：点一个就照它建群
     @State private var templates: [GroupTemplate] = []
+    /// 新拉的 agent（Kiteline 在那台电脑的项目里后台新开会话加入群）：一个在跑的会话都没有也能建群
+    @State private var seats: [SeatDraft] = []
+    /// 正在给哪个「电脑 + agent」选项目（SeatDraft.slot）
+    @State private var seatSlot: String?
+    /// 「其他文件夹…」给哪个「电脑 + agent」选
+    @State private var folderFor: (agent: GroupAgent, sourceId: String, machine: String)?
+    /// 建群面板里点「开启」：给这台电脑打开后台运行的设置（开了以后 Claude Code 就能拉进群）
+    @State private var hostedFor: String?
+    @State private var agentsRead = false
 
-    init(mode: Mode, done: @escaping (String) -> Void) {
+    struct SeatDraft: Identifiable, Equatable {
+        let id = UUID()
+        var agent: String
+        var agentName: String
+        var sourceId: String
+        var machine: String
+        var cwd: String
+        var project: String { (cwd as NSString).lastPathComponent }
+        static func slot(_ agent: String, _ sourceId: String) -> String { sourceId + "|" + agent }
+    }
+
+    init(mode: Mode, inCard: Bool = false, done: @escaping (String) -> Void) {
         self.mode = mode
+        self.inCard = inCard
         self.done = done
         if case .create(let keys) = mode { _picked = State(initialValue: Set(keys)) }
     }
@@ -812,29 +844,113 @@ struct GroupPickerSheet: KLView {
     private var existing: Set<String> { Set(groupId.flatMap { model.groups.group($0) }?.members.map(\.key) ?? []) }
 
     var klBody: some View {
+        #if !KITELINE_MAC
+        if inCard { cardBody } else { sheetBody }
+        #else
+        sheetBody
+        #endif
+    }
+
+    private var sheetBody: some View {
         FitSheet(title: groupId == nil ? L("拉群协作") : L("添加成员"), cancel: true) {
-            VStack(alignment: .leading, spacing: 14) {
-                if groupId == nil {
-                    Text("把几个会话拉进一个群，它们可以在不同设备、不同项目里互相发消息协作；你在群里能看到全部往来，也能直接发话。")
-                        .font(.ui(.footnote)).foregroundStyle(.secondary)
-                    joinable
-                    templateList
-                }
-                filters
-                sessions
-                if groupId == nil { topicEditor }
-            }
+            form
         } bottom: {
             // 浮在面板底部：会话再多、往下滚，建群按钮一直在
-            Button(action: commit) {
-                Text(buttonTitle).font(.ui(.body).weight(.semibold)).foregroundStyle(.white)
-                    .frame(maxWidth: .infinity).frame(height: 46)
-                    .background(Theme.wechatGreen.opacity(ready && !busy ? 1 : 0.4), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            }
-            .buttonStyle(PressableStyle())
-            .disabled(!ready || busy)
-            .keyboardShortcut(.defaultAction)
+            commitButton
         }
+    }
+
+    #if !KITELINE_MAC
+    /// 新建面板里的样子（同「新会话」那页）：上面一句标题，中间能滚，「建群」固定在最下面、始终在键盘上方
+    private var cardBody: some View {
+        let room = min(UIScreen.main.bounds.height * 0.8, createRoom ?? .infinity) - 12 - 46 - 20
+        return VStack(spacing: 12) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(canSeat ? "拉会话或 Agent 组队协作" : "拉几个会话组队协作").font(.ui(.title3).weight(.bold)).lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    form
+                }
+                .klOnGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
+                    if inCard, groupId == nil { Self.cardHeight = h }
+                    guard abs(h - formHeight) > 0.5 else { return }
+                    if formHeight == 0 { formHeight = h } else { withAnimation(Liquid.page) { formHeight = h } }
+                }
+            }
+            .scrollIndicators(.hidden)
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollDismissesKeyboard(.immediately)
+            .frame(height: formHeight == 0 ? nil : min(formHeight, max(150, room)))
+            commitButton
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 2)
+        .padding(.bottom, 18)
+    }
+    #endif
+
+    private var form: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if groupId == nil {
+                Text(canSeat ? "勾选在跑的会话，或者选电脑上的 Agent 和项目新开会话，拉进一个群；它们可以在不同设备、不同项目里互相发消息协作，你在群里能看到全部往来，也能直接发话。"
+                             : "把几个会话拉进一个群，它们可以在不同设备、不同项目里互相发消息协作；你在群里能看到全部往来，也能直接发话。")
+                    .font(.ui(.footnote)).foregroundStyle(.secondary)
+                joinable
+                templateList
+            }
+            filters
+            sessions
+            if groupId == nil { topicEditor }
+        }
+        .task {
+            guard canSeat else { return }
+            // 先用上次读到的（打开新建面板时已在后台预读），列表不再先空着再跳出来
+            if !model.groups.agents.isEmpty { agentsRead = true }
+            await model.groups.loadAgents(model.api)
+            agentsRead = true
+            if model.home.projects.isEmpty { await model.home.refresh(model.api) }
+        }
+        .sheetPanel(isPresented: Binding(get: { folderFor != nil }, set: { if !$0 { folderFor = nil } })) {
+            if let target = folderFor {
+                FolderPicker(sourceId: target.sourceId, machine: target.machine, opensSession: false, cancel: { folderFor = nil }) { path in
+                    addSeat(target.agent, sourceId: target.sourceId, machine: target.machine, cwd: path)
+                    folderFor = nil
+                }
+                .environment(\.appModelSlot, model)
+            }
+        }
+        .sheetPanel(isPresented: Binding(get: { hostedFor != nil }, set: { if !$0 { hostedFor = nil } })) {
+            if let id = hostedFor {
+                HostedSetupSheet(sourceId: id)
+                    .environment(\.appModelSlot, model)
+                    .onDisappear { Task { await model.groups.loadAgents(model.api) } }
+            }
+        }
+    }
+
+    /// 能直接拉 agent 建群（电脑支持建群时带 seats：阵容模板那一版起就有）
+    private var canSeat: Bool { groupId == nil && model.supportsGroupTemplates }
+
+    private var commitButton: some View {
+        Button(action: commit) {
+            Text(buttonTitle).font(.ui(.body).weight(.semibold)).foregroundStyle(.white)
+                .frame(maxWidth: .infinity).frame(height: 46)
+                .background(Theme.wechatGreen.opacity(ready && !busy ? 1 : 0.4), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(PressableStyle())
+        .disabled(!ready || busy)
+        .keyboardShortcut(.defaultAction)
+    }
+
+    /// 各块的底：单独的面板是卡片色；嵌在新建面板的玻璃上用淡底（同「新会话」那页的项目 / 输入框块）
+    private var blockFill: Color { inCard ? Color.primary.opacity(0.05) : Theme.card }
+
+    /// 关掉自己：单独弹的面板照常关；嵌在新建面板里的收起新建面板
+    private func close() {
+        #if !KITELINE_MAC
+        if inCard { closeCreate?(); return }
+        #endif
+        dismiss()
     }
 
     /// 用阵容模板建群：按模板在各自的电脑、项目里开会话，角色、模型、只读、负责人都照模板
@@ -852,7 +968,7 @@ struct GroupPickerSheet: KLView {
                                     let id = await model.createGroup(keys: [], topic: topic.trimmingCharacters(in: .whitespacesAndNewlines),
                                                                      name: template.name, seats: template.seats)
                                     busy = false
-                                    if let id { dismiss(); done(id) }
+                                    if let id { close(); done(id) }
                                 }
                             } label: {
                                 HStack(spacing: 10) {
@@ -876,7 +992,7 @@ struct GroupPickerSheet: KLView {
                             if template.id != templates.last?.id { Divider().padding(.leading, 46) }
                         }
                     }
-                    .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .background(blockFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     Text(L("或者勾选在跑的会话建群：")).font(.ui(.caption).weight(.semibold)).foregroundStyle(.secondary).padding(.top, 6)
                 }
             }
@@ -938,9 +1054,11 @@ struct GroupPickerSheet: KLView {
     }
 
     private var fresh: [String] { picked.filter { !existing.contains($0) }.sorted() }
-    private var ready: Bool { groupId == nil ? picked.count >= 2 : !fresh.isEmpty }
+    private var memberCount: Int { picked.count + seats.count }
+    private var ready: Bool { groupId == nil ? memberCount >= 2 : !fresh.isEmpty }
     private var buttonTitle: String {
         if groupId != nil { return fresh.isEmpty ? L("请选择要添加的会话") : L("添加 %lld 个会话", count: fresh.count) }
+        if canSeat { return memberCount >= 2 ? L("建群（%lld 个成员）", count: memberCount) : L("至少选择两个成员") }
         return picked.count >= 2 ? L("建群（%lld 个会话）", count: picked.count) : L("至少选择两个会话")
     }
 
@@ -959,7 +1077,7 @@ struct GroupPickerSheet: KLView {
                                 Task {
                                     let ok = await model.addToGroup(group.id, keys: [key])
                                     busy = false
-                                    if ok { dismiss(); done(group.id) }
+                                    if ok { close(); done(group.id) }
                                 }
                             } label: {
                                 GroupRow(group: group, compact: true).padding(.horizontal, 12).contentShape(Rectangle())
@@ -968,40 +1086,212 @@ struct GroupPickerSheet: KLView {
                             if group.id != groups.last?.id { Divider().padding(.leading, 54) }
                         }
                     }
-                    .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .background(blockFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     Text("或者新建一个群：").font(.ui(.caption).weight(.semibold)).foregroundStyle(.secondary).padding(.top, 6)
                 }
             }
         }
     }
 
-    /// 在跑的会话，按电脑分开列（不止一台时）；只读的会话收不到群消息，不能选。上面筛了设备、项目的只列筛剩的
+    /// 在跑的会话，按电脑分开列（不止一台时）；只读的会话收不到群消息，不能选。上面筛了设备、项目的只列筛剩的。
+    /// 能拉 agent 时每台电脑下面先列它装着、能在后台开会话的 agent（点了选项目，Kiteline 在那里新开会话进群），再列在跑的会话
     private var sessions: some View {
         let source = activeSource, project = activeProject
         let all = candidates.filter { (source == nil || $0.sourceId == source) && (project == nil || Self.project($0) == project) }
-        let machines = all.reduce(into: [(id: String, name: String)]()) { list, s in
+        var machines = all.reduce(into: [(id: String, name: String)]()) { list, s in
             if !list.contains(where: { $0.id == s.sourceId }) { list.append((s.sourceId, s.sourceName)) }
         }
+        if canSeat {
+            // 能开会话的电脑，加上在线、装着 agent 但暂时开不了的（灰着写明原因，比如没开后台运行）
+            for device in model.groups.agents.flatMap(\.devices) where (device.ok || device.live) && (source == nil || device.sourceId == source) {
+                if !machines.contains(where: { $0.id == device.sourceId }) { machines.append((device.sourceId, device.name)) }
+            }
+        }
+        let headed = machines.count > 1 || canSeat
         return VStack(alignment: .leading, spacing: 10) {
-            if all.isEmpty {
-                Text(candidates.isEmpty ? L("没有运行中的会话") : L("没有符合筛选条件的会话")).font(.ui(.footnote)).foregroundStyle(.secondary)
+            if machines.isEmpty {
+                Text(canSeat && !agentsRead ? L("正在读取电脑上的会话和 Agent…")
+                     : canSeat ? L("没有在跑的会话，电脑上也没有能在后台开会话的 Agent")
+                     : (candidates.isEmpty ? L("没有运行中的会话") : L("没有符合筛选条件的会话")))
+                    .font(.ui(.footnote)).foregroundStyle(.secondary)
             }
             ForEach(machines, id: \.id) { machine in
                 VStack(alignment: .leading, spacing: 6) {
-                    if machines.count > 1 {
+                    if headed {
                         Label(machine.name.isEmpty ? L("未知设备") : machine.name, systemImage: "desktopcomputer")
                             .font(.ui(.caption).weight(.semibold)).foregroundStyle(.secondary)
                     }
+                    if canSeat { agentBlock(machine.id, machine.name) }
                     let list = all.filter { $0.sourceId == machine.id }
-                    VStack(spacing: 0) {
-                        ForEach(list) { session in
-                            row(session)
-                            if session.key != list.last?.key { Divider().padding(.leading, 82) }
+                    if !list.isEmpty {
+                        VStack(spacing: 0) {
+                            ForEach(list) { session in
+                                row(session)
+                                if session.key != list.last?.key { Divider().padding(.leading, 82) }
+                            }
                         }
+                        .background(blockFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
-                    .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
             }
+        }
+    }
+
+    /// 这台电脑上装着的 agent：能由 Kiteline 在后台开会话的在前，开不了的（灰着、写原因）在后
+    private func agentsOn(_ sourceId: String) -> [(agent: GroupAgent, device: GroupAgentDevice)] {
+        let all: [(agent: GroupAgent, device: GroupAgentDevice)] = model.groups.agents.compactMap { agent in
+            agent.devices.first { $0.sourceId == sourceId }.map { (agent: agent, device: $0) }
+        }
+        return all.filter { $0.device.ok } + all.filter { !$0.device.ok }
+    }
+
+    /// 一台电脑的 agent：每个一行，点了在下面选项目；选好的项目一行一个（能删），同一个 agent 可以拉好几个
+    @ViewBuilder
+    private func agentBlock(_ sourceId: String, _ machine: String) -> some View {
+        let agents = agentsOn(sourceId)
+        if !agents.isEmpty {
+            VStack(spacing: 0) {
+                ForEach(agents, id: \.agent.id) { item in
+                    let agent = item.agent
+                    let slot = SeatDraft.slot(agent.id, sourceId)
+                    if item.device.ok {
+                        agentRow(agent, sourceId: sourceId, machine: machine, open: seatSlot == slot)
+                    } else {
+                        blockedRow(agent, item.device)
+                    }
+                    ForEach(seats.filter { $0.agent == agent.id && $0.sourceId == sourceId }) { seat in
+                        seatRow(seat)
+                    }
+                    if seatSlot == slot { projectChips(agent, sourceId: sourceId, machine: machine) }
+                    if agent.id != agents.last?.agent.id { Divider().padding(.leading, 82) }
+                }
+            }
+            .background(blockFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+    }
+
+    private func agentRow(_ agent: GroupAgent, sourceId: String, machine: String, open: Bool) -> some View {
+        Button {
+            Haptics.select()
+            // 上面筛了项目、这台电脑上正好有它：直接拉进那个项目，不用再选
+            if let project = activeProject, let cwd = model.home.projects.first(where: { $0.sourceId == sourceId && $0.name == project })?.cwd {
+                addSeat(agent, sourceId: sourceId, machine: machine, cwd: cwd)
+                return
+            }
+            let slot = SeatDraft.slot(agent.id, sourceId)
+            withAnimation(.klSnappy(duration: 0.3)) { seatSlot = seatSlot == slot ? nil : slot }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: open ? "minus.circle" : "plus.circle")
+                    .font(.system(size: 20, weight: .light))
+                    .foregroundStyle(Theme.wechatGreen)
+                    .frame(width: 24)
+                AgentGlyph(agent.id, size: 18)
+                    .frame(width: 34, height: 34)
+                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 34 * 0.23, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(agent.name).font(.ui(.subheadline)).lineLimit(1)
+                    Text(open ? L("选择在哪个项目里开") : L("新开一个会话加入群"))
+                        .font(.ui(.caption)).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 9)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(RowButtonStyle())
+    }
+
+    /// 装着但这会儿开不了会话的 agent：灰着、写原因；Claude Code 只是这台电脑没开后台运行的，右边「开启」直接去开
+    private func blockedRow(_ agent: GroupAgent, _ device: GroupAgentDevice) -> some View {
+        let source = model.sources.first { $0.id == device.sourceId }
+        let canEnable = agent.id == "claude-code" && device.live && source?.hosted != nil && source?.hosted != "on"
+        return HStack(spacing: 10) {
+            Image(systemName: "plus.circle")
+                .font(.system(size: 20, weight: .light))
+                .foregroundStyle(.secondary.opacity(0.5))
+                .frame(width: 24)
+            AgentGlyph(agent.id, size: 18)
+                .frame(width: 34, height: 34)
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 34 * 0.23, style: .continuous))
+                .opacity(0.55)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(agent.name).font(.ui(.subheadline)).foregroundStyle(.secondary).lineLimit(1)
+                Text(canEnable ? L("这台电脑没有开启后台运行，开启后才能新开会话加入群") : L(device.reason ?? "暂时不能加入群"))
+                    .font(.ui(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            if canEnable {
+                Button {
+                    Haptics.select()
+                    hostedFor = device.sourceId
+                } label: {
+                    Text("开启").font(.ui(.footnote).weight(.semibold))
+                        .padding(.horizontal, 12).frame(height: 30)
+                        .foregroundStyle(Theme.wechatGreen)
+                        .background(Theme.wechatGreen.opacity(0.12), in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 9)
+    }
+
+    /// 选好的一个：勾着，右边能删
+    private func seatRow(_ seat: SeatDraft) -> some View {
+        HStack(spacing: 10) {
+            Color.clear.frame(width: 24, height: 1)
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 18, weight: .light)).foregroundStyle(Theme.wechatGreen)
+                .frame(width: 34)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(seat.project.isEmpty ? seat.cwd : seat.project).font(.ui(.subheadline)).lineLimit(1)
+                Text(L("加入群时新开会话")).font(.ui(.caption)).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            Button {
+                withAnimation(.klSnappy(duration: 0.3)) { seats.removeAll { $0.id == seat.id } }
+            } label: {
+                Image(systemName: "xmark.circle.fill").font(.system(size: 18)).foregroundStyle(.secondary)
+                    .frame(width: 32, height: 32).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L("移除"))
+        }
+        .padding(.horizontal, 12).padding(.vertical, 6)
+    }
+
+    /// 这台电脑上的项目（最近用过的在前）+「其他文件夹…」；点一个就拉进去
+    private func projectChips(_ agent: GroupAgent, sourceId: String, machine: String) -> some View {
+        let projects = Array(model.home.projects.filter { $0.sourceId == sourceId }.prefix(8))
+        return FlowLayout(spacing: 7) {
+            ForEach(projects) { project in
+                seatChip(project.name) { addSeat(agent, sourceId: sourceId, machine: machine, cwd: project.cwd) }
+            }
+            seatChip(L("其他文件夹…")) { folderFor = (agent, sourceId, machine) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.leading, 80).padding(.trailing, 12).padding(.top, 2).padding(.bottom, 12)
+    }
+
+    private func seatChip(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(.ui(.footnote)).lineLimit(1)
+                .padding(.horizontal, 12).frame(height: 32)
+                .foregroundStyle(Color.primary.opacity(0.85))
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.8))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func addSeat(_ agent: GroupAgent, sourceId: String, machine: String, cwd: String) {
+        Haptics.select()
+        withAnimation(.klSnappy(duration: 0.3)) {
+            seats.append(SeatDraft(agent: agent.id, agentName: agent.name, sourceId: sourceId, machine: machine, cwd: cwd))
+            seatSlot = nil
         }
     }
 
@@ -1050,7 +1340,7 @@ struct GroupPickerSheet: KLView {
                 .klLineLimit(3...8)
                 .textFieldStyle(.plain).font(.ui(.body))
                 .padding(.horizontal, 12).padding(.vertical, 10)
-                .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .background(blockFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             #if os(iOS)
             HoldToDictate { said in topic = Dictation.append(said, to: topic) }
             #else
@@ -1067,10 +1357,11 @@ struct GroupPickerSheet: KLView {
             if let groupId {
                 let ok = await model.addToGroup(groupId, keys: fresh)
                 busy = false
-                if ok { dismiss(); done(groupId) }
-            } else if let id = await model.createGroup(keys: Array(picked), topic: topic.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                if ok { close(); done(groupId) }
+            } else if let id = await model.createGroup(keys: Array(picked), topic: topic.trimmingCharacters(in: .whitespacesAndNewlines),
+                                                       seats: seats.map { ["agent": $0.agent, "sourceId": $0.sourceId, "cwd": $0.cwd] }) {
                 busy = false
-                dismiss()
+                close()
                 done(id)
             } else {
                 busy = false

@@ -31,7 +31,7 @@ public sealed class SettingsWindow : Window
         ("phone", "iphone", "手机访问", "Phone"), ("remote", "globe", "远程访问", "Remote"), ("devices", "person.badge.key", "设备", "Devices"),
         ("watch", "applewatch", "Apple Watch", "Watch"), ("sources", "server.rack", "来源", "Sources"), ("plugins", "puzzlepiece.extension", "插件", "Plugins"),
         ("permissions", "lock.shield", "权限", "Privacy"),
-        ("audit", "list.bullet.rectangle", "操作记录", "Log"), ("about", "info.circle", "关于", "About"),
+        ("audit", "list.bullet.rectangle", "操作记录", "Log"), ("labs", "sparkles", "实验性功能", "Labs"), ("about", "info.circle", "关于", "About"),
     ];
 
     static string TabTitle(string id) => Tabs.First(t => t.Id == id) is var tab && Lang.IsEnglish ? tab.English : tab.Title;
@@ -56,9 +56,10 @@ public sealed class SettingsWindow : Window
 
     SettingsWindow()
     {
-        Width = 800;
+        // 12 个标签（12-05 加了「实验性功能」）要一排摆下
+        Width = 880;
         Height = 720;
-        MinWidth = 800;
+        MinWidth = 880;
         MinHeight = 480;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         FontFamily = Look.Family;
@@ -105,6 +106,7 @@ public sealed class SettingsWindow : Window
             "plugins" => PluginsPage.Build(),
             "permissions" => Permissions(),
             "audit" => Audit(),
+            "labs" => Labs(),
             _ => About(),
         };
     }
@@ -127,6 +129,59 @@ public sealed class SettingsWindow : Window
             catch (Exception e) { host.Content = Form.Section(null, [], e.Message); }
         });
         return host;
+    }
+
+    // MARK: 实验性功能（12-05 反馈：正式版先不上线的放这里，打开了才有入口；第一个是工单，同 Mac LabsPane）
+
+    Control Labs() => Loading(async () =>
+    {
+        var config = await Api.Get("/api/desktop/config") ?? new JsonObject();
+        var form = Form.Page();
+        form.Children.Add(Form.Section(null, [DeskCard(config.Truthy("deskOn"))],
+            L("实验性功能还在打磨，可能随版本调整。关闭工单后各端隐藏入口，客服停止自动回复。")));
+        return form;
+    });
+
+    /// 同 Mac LabsPane 和插件页的行：左边图标块，标题旁边一个问号打开使用说明（12-06 反馈：别单放一个「使用说明」按钮），右边开关；
+    /// 开着时下面一行说入口在哪，带「打开工单」
+    static Control DeskCard(bool on)
+    {
+        var glyph = new Border
+        {
+            Width = 28, Height = 28, CornerRadius = new CornerRadius(8), VerticalAlignment = VerticalAlignment.Top,
+        };
+        void Paint(bool value)
+        {
+            glyph.Child = Ui.Sym("tray.fill", 14, value ? "Accent" : "Text2").HAlign(HorizontalAlignment.Center).VAlign(VerticalAlignment.Center);
+            glyph.Res(Border.BackgroundProperty, value ? "AccentFill14" : "Fill06");
+        }
+        Paint(on);
+        var help = new Tap(Ui.Sym("questionmark.circle", 13, "Text2").HAlign(HorizontalAlignment.Center).VAlign(VerticalAlignment.Center),
+            () => DeskGuideWindow.Open(), 9) { Width = 20, Height = 20 }.Keys("Transparent", "Fill08");
+        help.Tip(L("工单使用说明"));
+        var title = Ui.H(4, Ui.Text(L("工单"), 13, FontWeight.SemiBold).Trim(), help);
+        var lines = Ui.VFill(3, title,
+            Ui.Text(L("接入企业微信智能机器人或飞书自建应用，AI 客服在群聊和私聊里接待提问人，确认是系统问题时提交工单，并自动开会话处理。"), 11.5, color: "Text2", lines: 0).Wrap());
+        var status = Ui.H(6,
+            Ui.Sym("checkmark.circle.fill", 11, "Green"),
+            Ui.Text(L("已启用：侧边栏出现「工单」入口，手机上同步显示"), 11.5, color: "Text2").Trim().Shrink(),
+            new Spacer(),
+            Form.Button(L("打开工单"), () => DeskWindow.Open()));
+        status.Margin = new Thickness(40, 10, 0, 0);
+        status.IsVisible = on;
+        var toggle = new MacSwitch(on, value =>
+        {
+            status.IsVisible = value;
+            Paint(value);
+            Post("/api/desktop/config", new JsonObject { ["deskOn"] = value }, __ => { _ = DeskState.Shared.Refresh(); });
+            // 打开时弹使用说明（12-06 起；说明左下角勾了「不再提示」就不弹）
+            if (value) DeskGuideWindow.ShowIfWanted();
+        }) { VerticalAlignment = VerticalAlignment.Top };
+        toggle.Tip(L("启用工单"));
+        var card = new StackPanel();
+        card.Children.Add(Ui.HTop(12, glyph, lines.Grow(), toggle));
+        card.Children.Add(status);
+        return card.Pad(10, 12);
     }
 
     // MARK: 通用
@@ -248,6 +303,10 @@ public sealed class SettingsWindow : Window
             Form.Row(L("最多同时开启"), deviceBox),
             Form.Row(L("多久没用就关闭"), deviceIdleBox),
         ], L("Agent 需要 iOS 模拟器或安卓模拟器时向 Kiteline 申请，会话中会显示模拟器的实时画面。模拟器占用内存较多（iOS 约 1.5 GB，安卓约 3 GB）：达到上限或可用内存不足时，后来的申请排队等候，前面的用完后依次轮到；每开一台前都会检查当时的可用内存，确保开启后仍有余量。会话结束、或持续设定时间没有使用的模拟器会自动关闭。「自动」按每台电脑的内存给出建议数量，远端电脑按它自己的内存计算。只会关闭 Kiteline 或 Agent 开启的模拟器，你自己打开的不受影响。")));
+        // 12-05 反馈：使用 Git 控制版本，默认开、可关（同 Mac 设置 → 版本控制）
+        form.Children.Add(Form.Section(L("版本控制"), [
+            Form.Toggle(L("使用 Git 控制版本"), config["gitAuto"] is null || config.Truthy("gitAuto"), on => Set("gitAuto", on)),
+        ], L("Agent 在还没有使用 Git 的项目里工作时，自动在项目文件夹里建立本地 Git 仓库（不连接任何远端），并先提交一次当前文件作为初始快照；之后 Agent 改坏了，可以在「改动」「历史」里查看和回滚。没有 .gitignore 的项目会补一份常见的忽略规则（依赖、构建产物等）。主目录、临时目录和文件特别多的文件夹不会自动建立。新建项目时也可以对单个项目关闭。")));
         form.Children.Add(StorageSection(config, Set));
         form.Children.Add(Form.Section(L("启动"), [
             Form.Toggle(OperatingSystem.IsWindows() ? L("开机时自动启动 Kiteline") : L("登录时自动启动 Kiteline"), status.Truthy("autostart"),
@@ -1020,73 +1079,12 @@ public sealed class SettingsWindow : Window
             page.Children.Add(Card.Make(box, 12, 10).Margin(0, 12, 0, 0));
         }
 
-        // 手动添加：主机写法同 ssh 命令
-        var form = new StackPanel { Spacing = 10, IsVisible = false };
-        var hostBox = Form.Field("", L("主机（与 ssh 命令中的写法一致，如 my-server 或 10.0.0.5）"), 460);
-        var nameBox = Form.Field("", L("显示名（可选）"), 460);
-        var confirm = Form.Button(L("添加"), () => { }, prominent: true);
-        var openForm = new Tap(Ui.H(6, Ui.Sym("plus", 12, "Text"), Ui.Text(L("添加 Remote-SSH 主机"), 13)).Pad(12, 0), null, 6) { Height = 28 }.Keys("Fill10", "Fill15");
+        // 添加都走引导（12-05，同 Mac 版 AddSourceWizard）：选类型 → 安装 Agent / SSH 服务器（用户名、IP、密码 → 一键免密）/ Kiteline 电脑
+        var openGuide = Form.Button(L("添加设备 / Agent"), () => AddSourceGuide.Open("choose", Reload), prominent: true);
+        var openAgents = Form.Button(L("一键安装 Agent"), () => AddSourceGuide.Open("agents", Reload))
+            .Tip(L("在本机或已添加的设备上安装 Claude Code、Codex 等编程 Agent"));
         var reconnect = Form.Button(L("全部重新连接"), () => Post("/api/desktop/sources/reconnect", new JsonObject(), _ => { AppModel.Shared.Flash(L("正在重新连接")); Reload(); }));
-        // 添加 Kiteline 电脑：输那台电脑的地址和它「手机访问」页上的 6 位验证码，那台电脑上点「允许」（同 Mac 版 AddPeerCard）
-        var peerForm = new StackPanel { Spacing = 10, IsVisible = false };
-        var addressBox = Form.Field("", L("地址（IP 或域名，如 192.168.1.20；端口不是 8766 时写成 IP:端口；留空则经中继）"), 460);
-        var codeBox = Form.Field("", L("6 位验证码"), 460);
-        var peerConfirm = Form.Button(L("添加"), () => { }, prominent: true);
-        var openPeer = new Tap(Ui.H(6, Ui.Sym("desktopcomputer", 12, "Text"), Ui.Text(L("添加 Kiteline 电脑"), 13)).Pad(12, 0), null, 6) { Height = 28 }.Keys("Fill10", "Fill15")
-            .Tip(L("添加另一台安装了 Kiteline 的电脑，在这里查看并操作它的会话"));
-        var bottom = Ui.H(10, openForm, openPeer, new Spacer(), reconnect);
-        peerConfirm.Click = async () =>
-        {
-            var address = (addressBox.Text ?? "").Trim();
-            var code = new string((codeBox.Text ?? "").Where(char.IsDigit).ToArray());
-            if (code.Length != 6) { message.IsVisible = true; message.Text = L("请输入对方电脑上显示的 6 位验证码"); return; }
-            peerConfirm.IsEnabled = false;
-            if (peerConfirm.Child is TextBlock t) t.Text = L("等待对方电脑确认…");
-            message.IsVisible = true;
-            message.Text = address.Length == 0 ? L("正在经 Kiteline 中继查找这个验证码对应的电脑…") : L("已发出请求，请在那台电脑上点「允许」（60 秒内）");
-            try
-            {
-                await Api.Post("/api/desktop/sources/peer/add", new JsonObject { ["address"] = address, ["code"] = code });
-                Reload();
-            }
-            catch (Exception e)
-            {
-                message.Text = e.Message;
-                peerConfirm.IsEnabled = true;
-                if (peerConfirm.Child is TextBlock t2) t2.Text = L("添加");
-            }
-        };
-        codeBox.KeyDown += (_, e) => { if (e.Key == Key.Enter) peerConfirm.Click?.Invoke(); };
-        peerForm.Children.Add(Ui.Text(L("添加 Kiteline 电脑"), 13, FontWeight.SemiBold));
-        peerForm.Children.Add(Ui.Text(L("在那台电脑上打开 Kiteline「设置 → 手机访问」，填入它的地址和页面上显示的 6 位验证码，再到那台电脑上点「允许」。两台电脑之间先直接连接（局域网、公网 IP 或你自己的组网，免费），都连不上（不在同一网络、对方没有公网地址）时，开通了 Kiteline Pro 的电脑会自动经 Kiteline 中继连接；不知道地址时，地址留空、只填验证码，也会经中继添加。"), 11.5, color: "Text2", lines: 0).Wrap());
-        peerForm.Children.Add(addressBox);
-        peerForm.Children.Add(codeBox);
-        peerForm.Children.Add(Ui.H(10, new Spacer(), Form.Button(L("取消"), () => { peerForm.IsVisible = false; bottom.IsVisible = true; message.IsVisible = false; }), peerConfirm));
-        openPeer.Click = () => { peerForm.IsVisible = true; bottom.IsVisible = false; addressBox.Focus(); };
-        var peerCard = Card.Make(peerForm, 14, 12);
-        peerCard.Margin = new Thickness(0, 12, 0, 0);
-        peerCard.Bind(IsVisibleProperty, peerForm.GetObservable(IsVisibleProperty));
-        page.Children.Add(peerCard);
-        confirm.Click = () =>
-        {
-            var host = (hostBox.Text ?? "").Trim();
-            if (host.Length == 0) return;
-            Add(host, (nameBox.Text ?? "").Trim(), on =>
-            {
-                confirm.IsEnabled = !on;
-                if (confirm.Child is TextBlock t) t.Text = on ? L("正在检查连接…") : L("添加");
-            });
-        };
-        hostBox.KeyDown += (_, e) => { if (e.Key == Key.Enter) confirm.Click?.Invoke(); };
-        form.Children.Add(Ui.Text(L("添加 Remote-SSH 主机"), 13, FontWeight.SemiBold));
-        form.Children.Add(hostBox);
-        form.Children.Add(nameBox);
-        form.Children.Add(Ui.H(10, new Spacer(), Form.Button(L("取消"), () => { form.IsVisible = false; bottom.IsVisible = true; message.IsVisible = false; }), confirm));
-        openForm.Click = () => { form.IsVisible = true; bottom.IsVisible = false; hostBox.Focus(); };
-        var formCard = Card.Make(form, 14, 12);
-        formCard.Margin = new Thickness(0, 12, 0, 0);
-        formCard.Bind(IsVisibleProperty, form.GetObservable(IsVisibleProperty));
-        page.Children.Add(formCard);
+        var bottom = Ui.H(10, openGuide, openAgents, new Spacer(), reconnect);
         page.Children.Add(message.Margin(4, 10, 4, 0));
         page.Children.Add(bottom.Margin(0, 12, 0, 0));
         return page;
@@ -1279,6 +1277,7 @@ public sealed class SettingsWindow : Window
             // 在客户端里看（时间轴，同 Mac 版「更新记录」）
             Link(L("更新记录"), ChangelogWindow.Open),
             Link(L("新手引导"), () => OnboardingWindow.Open()),
+            Link(L("多 Agent 协作"), () => TeamGuideWindow.Open()),
             Link(L("检查更新"), () => { _ = UpdateState.Shared.Check(); UpdateDialog.Open(); }),
             Link(L("打开数据目录"), () => OpenPath(dataDir)),
             Link(L("打开配置文件"), () => OpenPath(System.IO.Path.Combine(dataDir, "config.json"))),

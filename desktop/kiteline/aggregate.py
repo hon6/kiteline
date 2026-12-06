@@ -34,7 +34,7 @@ def _ask_all(sources, request, timeout):
     """并行问各来源，返回 [(来源, 应答 or None, 错误 or None)]"""
     def one(source):
         try:
-            return source, source.request(request, timeout=timeout), None
+            return source, source.request(request(source) if callable(request) else request, timeout=timeout), None
         except Exception as exc:  # noqa: BLE001
             return source, None, "%s：%s" % (source.name, exc)
     if not sources:
@@ -46,12 +46,15 @@ def _ask_all(sources, request, timeout):
 def _gather(store, request, field, timeout, only=None):
     items, errors, truncated = [], [], False
     sources = [s for s in _live_sources(store) if only is None or s.id == only]
+    hidden = [] if request.get("cwd") else hidden_list(store)
     for source, response, error in _ask_all(sources, request, timeout):
         if error:
             errors.append(error)
             continue
         truncated = truncated or bool(response.get("truncated"))
         for item in response.get(field) or []:
+            if hidden_covers(hidden, source.id, item.get("cwd") or ""):
+                continue   # 隐藏的项目的历史会话、搜索结果也不列（点名要某个目录的除外）
             key = "%s#%s" % (source.id, item.get("sessionId", ""))
             item.update({"key": key, "sourceId": source.id, "sourceName": source.name, "sourceKind": source.kind})
             record = store.record(key)
@@ -183,6 +186,54 @@ def project_root(cwd):
     return cwd
 
 
+def hidden_covers(entries, source_id, cwd):
+    """这个目录是不是落在隐藏的项目里（项目本身、子目录、worktree）。entries：配置里的 hiddenProjects（「来源 id\n项目目录」）"""
+    if not entries or not cwd:
+        return False
+    root = project_root(cwd)
+    for entry in entries:
+        sid, _, path = str(entry).partition("\n")
+        if sid == source_id and path and (root == path or root.startswith(path + "/") or root.startswith(path + "\\")):
+            return True
+    return False
+
+
+def hidden_roots(entries, source_id):
+    """这台来源上隐藏了的项目目录（发给 watcher 让它统计用量时跳过）"""
+    out = []
+    for entry in entries or []:
+        sid, _, path = str(entry).partition("\n")
+        if sid == source_id and path:
+            out.append(path)
+    return out
+
+
+def reset_caches():
+    """隐藏 / 取消隐藏项目后：动态、用量重新汇总"""
+    with _digest_lock:
+        _digest_cache.clear()
+    _usage_cache.clear()
+
+
+def hidden_list(store):
+    """配置里隐藏的项目（「来源 id\n项目目录」）"""
+    cfg = getattr(store, "cfg", None)
+    return list((getattr(cfg, "mobile", None) or {}).get("hiddenProjects") or [])
+
+
+def hidden_payload(store):
+    """项目列表「已隐藏」一节：隐藏的项目（名字、哪台电脑）"""
+    out = []
+    for entry in hidden_list(store):
+        sid, _, path = str(entry).partition("\n")
+        if not path:
+            continue
+        source = store.sources.get(sid)
+        out.append({"sourceId": sid, "sourceName": source.name if source else sid, "kind": source.kind if source else "",
+                    "cwd": path, "name": re.split(r"[\\/]", path.rstrip("/\\"))[-1] or path, "hidden": True})
+    return out
+
+
 def projects(store, detail=False, fresh=False):
     """fresh：不用缓存，每台机器都当场问（日报要最新的 git 状态）"""
     items, order, errors = {}, [], []
@@ -253,11 +304,13 @@ def projects(store, detail=False, fresh=False):
         if updated > number(item["lastActive"]):
             item["lastActive"] = updated
         item.setdefault("title", record.snap.get("title") or record.snap.get("name"))
-    listing = [items[k] for k in order]
+    # 隐藏的项目不放进列表，另给一份 hiddenProjects 让项目页能取消隐藏
+    hidden = hidden_list(store)
+    listing = [items[k] for k in order if not hidden_covers(hidden, items[k]["sourceId"], items[k]["cwd"])]
     listing.sort(key=lambda x: (-((2 if x.get("live") else 0) + (1 if x.get("open") else 0)), -number(x.get("lastActive"))))
     # answered：这次给出了项目的电脑（没连上、超时的不在里面，客户端据此留着它们上次的项目）；
     # refreshing：用的是缓存、后台还在问新的（客户端过几秒再读一次）
-    return {"ok": True, "projects": listing, "errors": errors,
+    return {"ok": True, "projects": listing, "hiddenProjects": hidden_payload(store), "errors": errors,
             "answered": [source.id for source, _, error in results if not error],
             "refreshing": projects_refreshing(detail)}
 
@@ -278,11 +331,14 @@ def digest(store, since, until=None, fresh=False):
     if until:
         request["until"] = until
     sessions = []
+    hidden = hidden_list(store)
     for source, response, error in _ask_all(_live_sources(store), request, 60):
         if error:
             errors.append(error)
             continue
         for item in response.get("sessions") or []:
+            if hidden_covers(hidden, source.id, item.get("cwd") or ""):   # 隐藏的项目不进动态
+                continue
             item["sourceId"], item["sourceName"] = source.id, source.name
             key = "%s#%s" % (source.id, item.get("sessionId", ""))
             record = store.record(key)
@@ -339,7 +395,12 @@ def usage(store, days, fresh=False):
     totals = _blank()
     errors = _offline_errors(store)
     complete = not errors
-    for source, r, error in _ask_all(_live_sources(store), {"cmd": "usage_report", "since": since, "tz": tz}, 90):
+    hidden = hidden_list(store)
+
+    def ask(source):
+        # skip：这台电脑上隐藏了的项目，watcher 统计时整个跳过；老版本 watcher 不认，下面至少去掉按项目那一栏里的
+        return {"cmd": "usage_report", "since": since, "tz": tz, "skip": hidden_roots(hidden, source.id)}
+    for source, r, error in _ask_all(_live_sources(store), ask, 90):
         if error:
             errors.append(error)
             continue
@@ -351,6 +412,8 @@ def usage(store, days, fresh=False):
             by_model[key] = _add(by_model.get(key) or _blank({"model": key}), model)
         for project in r.get("projects") or []:
             cwd = project.get("cwd", "")
+            if hidden_covers(hidden, source.id, cwd):
+                continue
             key = "%s\n%s" % (source.id, cwd)
             by_project[key] = _add(by_project.get(key) or _blank({"cwd": cwd, "name": os.path.basename(cwd.rstrip("/\\")),
                                                                   "sourceName": source.name, "sourceId": source.id}), project)

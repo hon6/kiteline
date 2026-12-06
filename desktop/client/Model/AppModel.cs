@@ -44,7 +44,7 @@ public sealed partial class AppModel : ObservableObject
     /// 正在看的会话（分屏时是当前块）
     public string? Current { get; set; }
     readonly Dictionary<string, int> openCounts = new();
-    /// 不是你点开、自己出现的对话页（启动、切项目 / 会话组时恢复出来的分屏，见 RestoredPanes）：不算「打开过」，
+    /// 不是你点开、自己出现的对话页（启动、切项目时恢复出来的分屏，见 RestoredPanes）：不算「打开过」，
     /// 不让后台当成看过而一直不自动关闭；在这页发消息、离开再点进来才算（11-29 起，同 Mac / iPhone）
     readonly HashSet<string> passiveKeys = new();
 
@@ -298,6 +298,7 @@ public sealed partial class AppModel : ObservableObject
         _ = RefreshInbox();
         _ = PeerBoard.Shared.Load(Api);
         Avalonia.Threading.Dispatcher.UIThread.Post(() => _ = GroupState.Shared.Load());   // 会话群（老版本后台没有这个接口：取不到就不给入口）
+        Avalonia.Threading.Dispatcher.UIThread.Post(() => _ = DeskState.Shared.Refresh());   // 工单：角标、在不在线
         if (needResync)
         {
             needResync = false;
@@ -344,11 +345,12 @@ public sealed partial class AppModel : ObservableObject
             case "favorites":
                 FavoritesEvent?.Invoke(name, json);
                 break;
-            case "tabgroups":
-                Avalonia.Threading.Dispatcher.UIThread.Post(() => TabGroupState.Shared.Apply(json));
-                break;
             case "peers":
                 PeerBoard.Shared.Receive(json);
+                break;
+            case "desk":
+                // 工单模式（只带角标、配没配好、在不在线；工单窗口开着时再拉整份）
+                Avalonia.Threading.Dispatcher.UIThread.Post(() => DeskState.Shared.Receive(json));
                 break;
             case "groups":
                 Avalonia.Threading.Dispatcher.UIThread.Post(() => GroupState.Shared.Apply(json));
@@ -405,7 +407,6 @@ public sealed partial class AppModel : ObservableObject
         if (state.Features is { } features)
         {
             Features = features;
-            if (TabGroupState.Shared.Supported && !TabGroupState.Shared.Loaded) _ = TabGroupState.Shared.Load();
             // 消息翻译先交给这台电脑（见 Translator.HostTranslate）
             Translator.HostTranslate = features.Contains("translate") ? async (text, source, target, cancel) =>
             {
@@ -430,9 +431,13 @@ public sealed partial class AppModel : ObservableObject
         var changed = false;
         foreach (var s in Sessions)
             if (!seen.ContainsKey(s.Key)) { seen[s.Key] = s.UpdatedAt ?? Format.NowMs; changed = true; }
-        if (changed) Prefs.Set("seen", seen);
+        // 开着的对话「看过」的时间跟着往后推，但每个最多一分钟记一次：以前每次推来状态都记、整份写进偏好文件，
+        // 会话在输出时一秒好几次（12-05 Mac 量出来的同一个问题）。开着的本来就不算未读，关的时候 Close 会记准
+        var now = Format.NowMs;
         foreach (var key in openCounts.Keys.ToList())
-            if (Session(key) is not null) MarkSeen(key);
+            if (Session(key) is not null && now - (seen.TryGetValue(key, out var last) ? last : 0) > 60_000)
+            { seen[key] = Math.Max(now, Session(key)?.UpdatedAt ?? 0); changed = true; }
+        if (changed) Prefs.Set("seen", seen);
         CheckAwaitNew();
         ReviveFailedChats();
     }
@@ -632,15 +637,40 @@ public sealed partial class AppModel : ObservableObject
     /// 发消息（可带图）。会话已经结束的，后台会先在 VS Code 里恢复这段对话再发。返回这条的 id
     public string Send(string key, string text, IReadOnlyList<ComposeAttachment> images)
     {
+        // 关闭的会话页选了启动设置（ResumeChips）：恢复的那一条带上；设了目标先发 /goal，写的话随后发（后台按会话排队，接上后按顺序送）
+        var chat = Chat(key);
+        if (Session(key) is null && chat.ResumeTune.IsSet)
+        {
+            var tune = chat.ResumeTune;
+            chat.ResumeTune = new ResumeTune();
+            if (tune.Goal is string goal)
+            {
+                // 一行发出去：终端里的会话按行投递，换行会提前提交
+                var line = string.Join(" ", goal.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0));
+                if (text.Trim().Length == 0 && images.Count == 0) return Send(key, "/goal " + line, [], tune with { Goal = null });
+                // 写的话等 /goal 那条后台回过再发：两条同时发出去谁先到不一定，正文先到就不带设置恢复了（12-05 实测）
+                var first = Send(key, "/goal " + line, [], tune with { Goal = null }, deliver: false);
+                var second = Send(key, text, images, null, deliver: false);
+                _ = Sequence();
+                return second;
+                async Task Sequence() { await Deliver(key, first); await Deliver(key, second); }
+            }
+            return Send(key, text, images, tune);
+        }
+        return Send(key, text, images, null);
+    }
+
+    string Send(string key, string text, IReadOnlyList<ComposeAttachment> images, ResumeTune? tune, bool deliver = true)
+    {
         Engaged(key);
         var id = NewId();
         Chat(key).AddPending(new PendingSend
         {
-            Id = id, Text = text, Previews = images.Select(i => i.Preview).ToList(),
+            Id = id, Text = text, Previews = images.Select(i => i.Preview).ToList(), Tune = tune,
             Payload = images.Select(i => new Dictionary<string, string> { ["name"] = i.Name, ["data"] = Convert.ToBase64String(i.Data) }).ToList(),
             BusyAtSend = Session(key) is { } s && (s.IsBusy || s.IsWaiting),
         });
-        _ = Deliver(key, id);
+        if (deliver) _ = Deliver(key, id);
         return id;
     }
 
@@ -865,6 +895,24 @@ public sealed partial class AppModel : ObservableObject
         }
     }
 
+    /// 恢复的会话接上（列表里出现、能回复）后按选的切权限模式、模型、思考等级、Ultracode（同 iOS 版 LaunchPlan）；最多等 3 分钟
+    async Task ApplyResumeTune(string key, ResumeTune tune, bool launched)
+    {
+        var until = DateTime.Now.AddMinutes(3);
+        while (Session(key) is not { CanReply: true })
+        {
+            if (DateTime.Now > until) return;
+            await Task.Delay(1000);
+        }
+        if (!launched)
+        {
+            if (tune.Model is string m) SendSetting(key, "/model " + m, L("已切换为 %@", Tools.ModelName(m)), () => { });
+            if (tune.Effort is string e) SendSetting(key, "/effort " + e, L("已切换为 %@", Views.Effort.Name(e)), () => { });
+            if (tune.Mode is string mode && Views.PermissionMode.From(mode) is { } target) await Views.ChatSheets.SetMode(key, target);
+        }
+        if (tune.Ultracode) SendSetting(key, "/effort ultracode on", L("Ultracode 已开"), () => { });
+    }
+
     async Task Deliver(string key, string id)
     {
         var chat = Chat(key);
@@ -894,9 +942,12 @@ public sealed partial class AppModel : ObservableObject
                     ["text"] = p.Text, ["images"] = p.Payload, ["override"] = p.Override, ["cid"] = p.Cid,
                 };
                 if (p.Recheck is long recheck) body["recheck"] = recheck;
+                if (!live && p.Tune?.Launch is { Count: > 0 } launch) body["launch"] = launch;
                 reply = await Api.Post(live ? "/api/send" : "/api/resume", body, new Dictionary<string, string> { ["key"] = key });
             }
             queuedAttempts.Remove(id);
+            // 恢复时选的启动设置：后台恢复时已当启动参数带上的（launched）不用再切；没带上的等会话接上后再切，Ultracode 一律接上后再发
+            if (p.Tune is { IsSet: true } tune) _ = ApplyResumeTune(key, tune, !live && reply.Bool("launched") == true);
             // 重新发送时电脑核对出这条早已在对话里（没有再投递）：占位撤掉，说一声（同 iOS）
             if (reply.Bool("landed") == true)
             {

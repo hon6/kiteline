@@ -760,6 +760,10 @@ struct MachineInfoSheet: KLView {
             if let detail {
                 MachineHeader(detail: detail)
                 SourceAliasRow(sourceId: sourceId, fallback: detail.name)
+                #if !KITELINE_MAC
+                // 看这台设备能装哪些 Agent、已装哪些，一键安装（12-05 反馈：设置里点设备就能看、能装）；放在上面，不用翻到底
+                if detail.online { AgentInstallRow(sourceId: sourceId, hasAgents: detail.agents.contains(where: \.installed)) }
+                #endif
                 MachineSections(detail: detail, compact: false)
             } else if let error {
                 LoadFailed(error: error) { await load() }.padding(.top, 20)

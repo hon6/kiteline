@@ -755,8 +755,8 @@ private struct IDEFileMenu: KLView {
         Button("全部展开") { ws.editor.command("unfoldAll") }
         Button("切换注释") { ws.editor.command("toggleComment") }
         Divider()
-        Toggle("自动换行", isOn: $wrap)
-        Toggle("小地图", isOn: $minimap)
+        SwiftUI.Toggle("自动换行", isOn: $wrap)
+        SwiftUI.Toggle("小地图", isOn: $minimap)
         Menu(L("字号 %@", "\(Int(fontSize))")) {
             Button("放大") { fontSize = min(24, fontSize + 1) }
             Button("缩小") { fontSize = max(9, fontSize - 1) }

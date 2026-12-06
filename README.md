@@ -94,7 +94,7 @@ Your existing agent sessions show up on the phone right away. More in the [insta
 | **Reply your way** | Type, hold to talk (on-device speech recognition), attach photos and screenshots, or start a new task in any project. |
 | **See the work, not just the chat** | Live steps, commands, diffs, test output and images, plus a code editor with Git and a terminal that runs inside each session. When an agent needs a terminal, its command runs in that session's terminal too, labelled with the device. |
 | **Background sessions** | On a Mac or Linux computer, new tasks and resumed sessions run Claude Code in the background by default, with no VS Code window. Messages and approvals never take the foreground and still work with the computer locked; move a session into VS Code with one click. Remote hosts over SSH can be turned on device by device. |
-| **Session groups and execution trace** | On the computer, put related sessions into a group: group tabs sit along the top of the window and switching to a group lays its sessions out in columns. On Mac and iPad, the execution trace shows agents, turns and every step on a timeline, jumps to the first error and replays the run. |
+| **Tabs by project and execution trace** | On the computer, the new layout puts your projects along the top of the window, each with its own set of tabs and columns; one click switches the whole set. On Mac and iPad, the execution trace shows agents, turns and every step on a timeline, jumps to the first error and replays the run. |
 | **Every step in the open** | Edits show their changed lines and failed commands their last two lines of error under the step. Deleting files, rewriting Git history, running downloaded scripts, changing databases, admin rights, pushing and installing software are flagged on the step and the approval card — flagged, never blocked. Tap the context percentage to see the tokens and cost share of the system prompt, files, command output, web pages and conversation. |
 | **Undo changes** | Hold one of your messages (right-click on the computer) to put back every file Claude Code changed from that turn on. Kiteline lists the files to restore and delete first, and saves the current versions so you can restore them. |
 | **Simulators** | Agents request an iOS Simulator (Mac) or Android emulator from Kiteline; watch it live in the session and take over Android directly. How many run at once follows the computer’s memory (adjustable in Settings); requests queue when full, idle devices close, and only devices Kiteline opened are ever closed. |
@@ -232,7 +232,7 @@ flowchart LR
 
 ## Screenshots
 
-![Mac app: session groups along the top, two sessions side by side, a plan waiting for approval and two sessions messaging each other](assets/images/mac-main-en.jpg)
+![Mac app: two sessions side by side, a plan waiting for approval and two sessions messaging each other](assets/images/mac-main-en.jpg)
 
 <table>
 <tr>
@@ -471,7 +471,7 @@ Screens are framed by device: iPhone, iPad, Apple Watch and the desktop window. 
 ### Desktop
 
 <table><tr>
-<td align="center" valign="top"><img src="assets/images/gallery/en/mac-main.webp" width="900" alt="Session groups, split view, sessions messaging each other"><br><sub>Session groups, split view, sessions messaging each other</sub></td>
+<td align="center" valign="top"><img src="assets/images/gallery/en/mac-main.webp" width="900" alt="Split view, sessions messaging each other"><br><sub>Split view, sessions messaging each other</sub></td>
 </tr></table>
 
 <table><tr>

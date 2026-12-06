@@ -68,8 +68,8 @@ enum Readiness {
                           fix: "在电脑菜单栏中右键 Kiteline →「重新连接」；并确认可免密 ssh 登录远端主机"))
 
         let editor = Delivery.Editor.running()
-        items.append(Item(id: "vscode", title: "VS Code", level: editor != nil ? "ok" : "warn",
-                          detail: editor != nil ? "运行中" : "未运行：新建任务时将自动打开；向 VS Code 中的会话发送消息需保持其运行",
+        items.append(Item(id: "vscode", title: "VS Code", level: "ok",
+                          detail: editor != nil ? "运行中" : "未运行也没关系：新建任务、发送消息时 Kiteline 会自动打开",
                           fix: "在电脑上打开 VS Code"))
 
         // 扩展链接免确认（见 EditorSettings）：查的时候顺手设好；没装过 VS Code 的不列，测试实例只查不写

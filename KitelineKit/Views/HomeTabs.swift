@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 
 // 竖着的 iPhone 底部的 Tab 栏（11-13）：首页像微信一样只是会话列表，原来堆在列表上面的用量、战绩、入口方格分到别的页签。
-//   会话：会话 / 群 / 会话组、筛选；顶栏左边搜索（点开在顶栏里展开）、右边「新建会话」
+//   会话：会话和群、筛选；顶栏左边搜索（点开在顶栏里展开）、右边「新建会话」
 //   项目：各项目，顶上历史会话、定时任务
 //   待办：我的待办、Agent 的待办、要你处理的提醒
 //   概览：今日用量（额度条）、今日战绩、今日动态、世界和数据流
@@ -13,7 +13,8 @@ import UIKit
 /// 11-29 改版：会话 / 项目 / 中间深色「+」（新建会话，不是页面）/ 待办收藏 / 概览；「我」不再是页签，改成会话页左上角头像拉出的左侧抽屉
 /// （me 还留着：调试遥控、截图版 tab me 打开抽屉）
 enum HomeTab: String, Hashable {
-    case sessions, projects, create, todos, overview, me
+    /// desk：工单（12-03，电脑端配好工单才有；Tab 栏右边独立的圆钮，见 DeskTab.swift）
+    case sessions, projects, create, todos, overview, me, desk
 }
 
 extension EnvironmentValues {
@@ -25,6 +26,8 @@ extension EnvironmentValues {
 /// （已在清单里的未完成待办，进页签就看得到，不另挂角标）。「会话」不挂数字（11-13），有事的会话行上有小点
 struct TabBadges: Equatable {
     var todos = 0
+    /// 底部工单按钮：出不出现、角标、状态点
+    var desk = DeskTabState()
 
     /// 「待办」格的角标：Agent 提醒你做、还没决定加不加的件数
     @MainActor static func todoBadge(_ model: AppModel) -> Int { model.todos.suggestions.reduce(0) { $0 + $1.asks.count } }
@@ -39,9 +42,17 @@ struct TabBadgeProbe: KLView {
 
     var klBody: some View {
         // 「待办收藏」页签上的数 = 待办格 + 收藏格的角标
-        let now = TabBadges(todos: TabBadges.todoBadge(model) + TabBadges.favoriteBadge(model))
-        Color.clear.klOnChange(of: now, initial: true) { _, value in
-            if badges != value { badges = value }
+        // 工单的状态点按工作时间变：一分钟对一次
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            let desk = model.desk
+            let now = TabBadges(todos: TabBadges.todoBadge(model) + TabBadges.favoriteBadge(model),
+                                desk: DeskTabState(shown: desk.configured, badge: desk.badge, phase: desk.phase(at: context.date)))
+            Color.clear.klOnChange(of: now, initial: true) { _, value in
+                #if !KITELINE_MAC
+                LegacyTabBar.forDesk = value.desk.shown
+                #endif
+                if badges != value { badges = value }
+            }
         }
     }
 }
@@ -413,7 +424,7 @@ private struct TimelineEntry: KLView {
                         .shadow(color: tone.opacity(0.6), radius: 4)   // 11-29 反馈：节点别跳（原来进行中的会呼吸，带着位置一起晃）
                 }
                 Text(s.lastAt.map { Format.clock($0) } ?? "")
-                    .font(.app(size: 10.5, weight: .medium).monospacedDigit()).foregroundStyle(.secondary)
+                    .font(.app(size: 12, weight: .medium).monospacedDigit()).foregroundStyle(.secondary)
                     .padding(.top, 4)
                 Rectangle()
                     .fill(LinearGradient(colors: [Theme.claude.opacity(0.28), Theme.claude.opacity(last ? 0 : 0.28)], startPoint: .top, endPoint: .bottom))
@@ -430,20 +441,20 @@ private struct TimelineEntry: KLView {
     private func card(_ s: DigestSession) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(s.title).font(.ui(.subheadline).weight(.semibold)).lineLimit(1)
+                Text(s.title).font(.app(size: 16.5, weight: .semibold)).lineLimit(1)   // 12-05 反馈：字号同会话卡片（标题 16.5、正文 14、时间 12）
                 Spacer(minLength: 4)
-                Text(statusText(s)).font(.ui(.caption2).weight(.semibold)).foregroundStyle(tone)
+                Text(statusText(s)).font(.app(size: 12, weight: .semibold)).foregroundStyle(tone)
                     .padding(.horizontal, 7).padding(.vertical, 2)
                     .background(tone.opacity(0.12), in: Capsule())
             }
             if let raw = s.conclusion, case let note = Self.prose(raw), !note.isEmpty {
                 let plain = (try? AttributedString(markdown: note, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(note)
-                Text(plain).font(.ui(.footnote)).foregroundStyle(.primary.opacity(0.85))
+                Text(plain).font(.app(size: 14)).foregroundStyle(.primary.opacity(0.85))
                     .lineLimit(expanded ? nil : 4)
                     .fixedSize(horizontal: false, vertical: true)
                 if note.count > 100 {
                     Button(expanded ? L("收起") : L("全文")) { withAnimation(.klSnappy) { expanded.toggle() } }
-                        .font(.ui(.footnote).weight(.medium)).foregroundStyle(Theme.claude).buttonStyle(.plain)
+                        .font(.app(size: 14, weight: .medium)).foregroundStyle(Theme.claude).buttonStyle(.plain)
                 }
             }
             if !s.shots.isEmpty {
@@ -526,6 +537,13 @@ struct WidgetGallery: KLView {
             VStack(alignment: .leading, spacing: 16) {
                 Text(stored.map { "钥匙串里读到 \(WidgetTone.clock($0.at)) 写的摘要：\($0.sessions.count) 个会话、\($0.limits.count) 项额度" } ?? ("钥匙串里还没有摘要（画的是现算的）" + (probe ?? "")))
                     .font(.caption).foregroundStyle(.white)
+                // 状态概览（12-03）
+                HStack(spacing: 16) {
+                    tile(OverviewWidgetView(snapshot: snapshot, family: .systemSmall), width: 170, height: 170)
+                    lock(OverviewWidgetView(snapshot: snapshot, family: .accessoryRectangular), width: 170)
+                }
+                tile(OverviewWidgetView(snapshot: snapshot, family: .systemMedium), width: 356, height: 170)
+                tile(OverviewWidgetView(snapshot: snapshot, family: .systemLarge), width: 356, height: 380)
                 HStack(spacing: 16) {
                     tile(SessionsWidgetView(snapshot: snapshot, family: .systemSmall), width: 170, height: 170)
                     tile(UsageWidgetView(snapshot: snapshot, family: .systemSmall), width: 170, height: 170)
@@ -612,6 +630,8 @@ struct LegacyTabBar: KLView {
     let shown: Bool
     let scroll: TabBarScroll
     let pick: (HomeTab) -> Void
+    /// 工单按钮（电脑端配好工单才出现）：Tab 栏右边并排一颗圆钮，Tab 栏跟着变窄
+    var desk = DeskTabState()
     @Environment(\.colorScheme) private var scheme
 
     /// 收起 / 展开：同小程序 cubic-bezier(0.32, 0.72, 0, 1) 0.36 秒，不回弹
@@ -620,8 +640,14 @@ struct LegacyTabBar: KLView {
     /// 页签第一层的列表底下留多少（悬浮栏高出安全区底边的部分 + 一点空隙）
     static let reserve: CGFloat = 56
 
+    /// 用自己画的这条：iOS 26 以前一直用；iOS 26 起电脑端开了工单时也用（右边要并排一颗工单圆钮，
+    /// 系统 Tab 栏连同搜索格最多 5 格，放不下第 6 个，多出来的会收进「更多」）
+    static var active: Bool { always || forDesk }
+    /// 工单圆钮要不要出来（TabBadgeProbe 按电脑端的工单设置改）
+    static var forDesk = false
+
     /// iOS 26 起用系统的液态玻璃 Tab 栏；调试版、截图版可以用 KITELINE_LEGACY_TABBAR=1 在新系统上也换成这条（对照用）
-    static let active: Bool = {
+    static let always: Bool = {
         #if DEBUG || SNAPSHOT
         if ProcessInfo.processInfo.environment["KITELINE_LEGACY_TABBAR"] == "1" { return true }
         #endif
@@ -648,9 +674,30 @@ struct LegacyTabBar: KLView {
     private static let ink = Color(red: 0.067, green: 0.067, blue: 0.075)
 
     var klBody: some View {
+        HStack(spacing: 8) {
+            bar
+            if desk.shown {
+                DeskLegacyButton(state: desk, on: selected == .desk) { pick(.desk) }
+            }
+        }
+        .padding(.horizontal, 16)
+        // 底下贴着 Home 横条：安全区往下压 14（没有 Home 横条的机型留 8），同小程序
+        .padding(.bottom, max(8, bottomInset - 14))
+        .offset(y: shown ? 0 : Self.height + 40)
+        .opacity(shown ? 1 : 0)
+        .animation(.spring(response: 0.38, dampingFraction: 0.9), value: shown)
+        .allowsHitTesting(shown)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .ignoresSafeArea(.all, edges: .bottom)
+        .ignoresSafeArea(.keyboard)
+    }
+
+    private var bar: some View {
+        // 选中的是工单（Tab 栏外的圆钮）：Tab 栏里哪格都不亮
+        let inBar = Self.items.contains { $0.tab == selected }
         let index = Self.items.firstIndex { $0.tab == selected } ?? 0
         let mini = scroll.collapsed
-        GeometryReader { geo in
+        return GeometryReader { geo in
             let full = geo.size.width
             let cell = (full - 8) / CGFloat(Self.items.count)
             ZStack(alignment: .topLeading) {
@@ -659,11 +706,11 @@ struct LegacyTabBar: KLView {
                     .fill(dark ? Color.white.opacity(0.12) : Color(red: 120 / 255, green: 120 / 255, blue: 128 / 255).opacity(0.14))
                     .frame(width: cell, height: Self.height - 8)
                     .offset(x: CGFloat(index) * cell)
-                    .opacity(mini ? 0 : 1)
+                    .opacity(mini || !inBar ? 0 : 1)
                     .animation(Liquid.flow, value: index)
                 HStack(spacing: 0) {
                     ForEach(Array(Self.items.enumerated()), id: \.offset) { i, item in
-                        cellView(item, on: i == index, mini: mini)
+                        cellView(item, on: i == index && inBar, mini: mini)
                             .frame(width: cell, height: Self.height - 8)
                     }
                 }
@@ -683,16 +730,6 @@ struct LegacyTabBar: KLView {
             .shadow(color: .black.opacity(dark ? 0.55 : 0.12), radius: 12, y: 6)
         }
         .frame(height: Self.height)
-        .padding(.horizontal, 16)
-        // 底下贴着 Home 横条：安全区往下压 14（没有 Home 横条的机型留 8），同小程序
-        .padding(.bottom, max(8, bottomInset - 14))
-        .offset(y: shown ? 0 : Self.height + 40)
-        .opacity(shown ? 1 : 0)
-        .animation(.spring(response: 0.38, dampingFraction: 0.9), value: shown)
-        .allowsHitTesting(shown)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-        .ignoresSafeArea(.all, edges: .bottom)
-        .ignoresSafeArea(.keyboard)
     }
 
     private var bottomInset: CGFloat {
@@ -701,7 +738,17 @@ struct LegacyTabBar: KLView {
     }
 
     /// 玻璃底：磨砂 + 半透明底色 + 细边 + 顶上一道高光（iOS 26 液态玻璃的边缘）
+    @ViewBuilder
     private var glass: some View {
+        if #available(iOS 26.0, *) {
+            // iOS 26 起（开了工单时也用这条）：系统的液态玻璃，和系统 Tab 栏一个质感
+            Capsule().fill(.clear).glassEffect(.regular, in: Capsule())
+        } else {
+            legacyGlass
+        }
+    }
+
+    private var legacyGlass: some View {
         ZStack {
             Capsule().fill(.regularMaterial)
             Capsule().fill(dark ? Color(red: 30 / 255, green: 30 / 255, blue: 32 / 255).opacity(0.6) : Color(red: 249 / 255, green: 249 / 255, blue: 251 / 255).opacity(0.6))

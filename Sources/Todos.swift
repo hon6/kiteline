@@ -224,14 +224,33 @@ final class Todos {
     // MARK: - 接口
 
     func payload() -> [String: Any] {
+        // 隐藏了的项目（几个人共用一台电脑时别人的项目）：它的会话记的待办、冒出来的提示都不显示（数据留着，取消隐藏就回来）
+        let hidden = Self.hiddenFilter()
         lock.lock(); defer { lock.unlock() }
         let cutoff = Self.now - Self.suggestionTTL
         return [
             "ok": true,
-            "items": store.items.map(Self.itemPayload),
-            "suggestions": store.suggestions.filter { $0.at >= cutoff }.map(Self.suggestionPayload),
+            "items": store.items.filter { !hidden($0.source) && !hidden($0.handler) }.map(Self.itemPayload),
+            "suggestions": store.suggestions.filter { $0.at >= cutoff && !hidden(Source(key: $0.key, itemId: $0.itemId, title: $0.title)) }
+                .map(Self.suggestionPayload),
             "handled": store.handled,
         ]
+    }
+
+    /// 这条来源是不是落在隐藏的项目里：按会话（正在跑的看 store.hiddenKeys）或记下的项目目录认
+    private static func hiddenFilter() -> (Source?) -> Bool {
+        let read = { () -> ([String], Set<String>) in
+            let state = AppState.shared
+            return (state.config.mobile.hiddenProjects, state.store.hiddenKeys)
+        }
+        let (list, keys) = Thread.isMainThread ? read() : DispatchQueue.main.sync(execute: read)
+        guard !list.isEmpty else { return { _ in false } }
+        return { source in
+            guard let source else { return false }
+            if keys.contains(source.key) { return true }
+            guard let cwd = source.cwd, !cwd.isEmpty, let hash = source.key.firstIndex(of: "#") else { return false }
+            return ProjectHide.covers(list, sourceId: String(source.key[..<hash]), cwd: cwd)
+        }
     }
 
     /// /api/todos…（MobileServer 转过来）

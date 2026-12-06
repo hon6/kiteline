@@ -169,7 +169,7 @@ struct GroupRosterPanel: KLView {
             .onAppear { follow(group) }
             .klOnChange(of: route) { _, _ in follow(group) }
             .sheetPanel(isPresented: $pickFolder) {
-                FolderPicker(sourceId: sourceId, machine: deviceName(group), cancel: { pickFolder = false }) { path in
+                FolderPicker(sourceId: sourceId, machine: deviceName(group), opensSession: false, cancel: { pickFolder = false }) { path in
                     draft.cwd = path
                     pickFolder = false
                 }

@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Text.Json.Nodes;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -707,6 +708,12 @@ public static class GroupPicker
         var existing = groupId is null ? [] : GroupState.Shared.Group(groupId)?.Members.Select(m => m.Key).ToHashSet() ?? [];
         var seed = preselected.ToList();
         var picked = seed.ToHashSet();
+        // 新拉的 agent（Kiteline 在那台电脑的项目里后台新开会话加入群）：一个在跑的会话都没有也能建群（同 iOS 版 seats）
+        var canSeat = groupId is null && GroupState.TemplatesSupported;
+        var seats = new List<(string Agent, string AgentName, string SourceId, string Cwd)>();
+        string? seatSlot = null;
+        var agentsRead = false;
+        List<(string SourceId, string Cwd, string Name)> seatProjects = [];
         Window? window = null;
         var stack = new StackPanel { Spacing = 12 };
         stack.Children.Add(Ui.Text(groupId is null ? L("拉群协作") : L("添加成员"), 15, FontWeight.SemiBold));
@@ -714,8 +721,10 @@ public static class GroupPicker
         void UpdateButton()
         {
             var fresh = picked.Count(k => !existing.Contains(k));
-            var ready = groupId is null ? picked.Count >= 2 : fresh > 0;
+            var members = picked.Count + seats.Count;
+            var ready = groupId is null ? members >= 2 : fresh > 0;
             var title = groupId is not null ? (fresh == 0 ? L("请选择要添加的会话") : L("添加 %@ 个会话", fresh))
+                : canSeat ? (members >= 2 ? L("建群（%@ 个成员）", members) : L("至少选择两个成员"))
                 : picked.Count >= 2 ? L("建群（%@ 个会话）", picked.Count) : L("至少选择两个会话");
             confirm.Child = Ui.Text(title, 13, FontWeight.SemiBold, "White").HAlign(HorizontalAlignment.Center).VAlign(VerticalAlignment.Center);
             confirm.IsEnabled = ready;
@@ -723,7 +732,8 @@ public static class GroupPicker
         }
         if (groupId is null)
         {
-            stack.Children.Add(Ui.Text(L("把几个会话拉进一个群，它们可以在不同设备、不同项目里互相发消息协作；你在群里能看到全部往来，也能直接发话。"), 12, color: "Text2", lines: 0).Wrap());
+            stack.Children.Add(Ui.Text(canSeat ? L("勾选在跑的会话，或者选电脑上的 Agent 和项目新开会话，拉进一个群；它们可以在不同设备、不同项目里互相发消息协作，你在群里能看到全部往来，也能直接发话。")
+                : L("把几个会话拉进一个群，它们可以在不同设备、不同项目里互相发消息协作；你在群里能看到全部往来，也能直接发话。"), 12, color: "Text2", lines: 0).Wrap());
             if (seed.Count == 1 && GroupState.Shared.Items.Where(g => g.Live && g.Member(seed[0]) is null).ToList() is { Count: > 0 } joinable)
             {
                 stack.Children.Add(Ui.Text(L("加入已有的群"), 11.5, FontWeight.SemiBold, "Text2"));
@@ -795,14 +805,25 @@ public static class GroupPicker
             filterHost.IsVisible = filterHost.Children.Count > 0;
             listHost.Children.Clear();
             var shown = sessions.Where(s => (source is null || s.SourceId == source) && (project is null || s.Folder == project)).ToList();
-            if (shown.Count == 0) listHost.Children.Add(Ui.Text(sessions.Count == 0 ? L("没有运行中的会话") : L("没有符合筛选条件的会话"), 12, color: "Text2"));
             var machines = shown.Select(s => (s.SourceId, s.SourceName)).Distinct().ToList();
+            // 能拉 agent 时，装着 agent 的电脑也列出来（哪怕上面没有在跑的会话）；在线但暂时开不了的也列，灰着写原因
+            if (canSeat)
+                foreach (var d in GroupState.Shared.Agents.SelectMany(a => a.Devices).Where(d => (d.Ok || d.Live) && (source is null || d.SourceId == source)))
+                    if (machines.All(m => m.SourceId != d.SourceId)) machines.Add((d.SourceId, d.Name));
+            if (machines.Count == 0)
+                listHost.Children.Add(Ui.Text(canSeat && !agentsRead ? L("正在读取电脑上的会话和 Agent…")
+                    : canSeat ? L("没有在跑的会话，电脑上也没有能在后台开会话的 Agent")
+                    : sessions.Count == 0 ? L("没有运行中的会话") : L("没有符合筛选条件的会话"), 12, color: "Text2", lines: 0).Wrap());
+            var headed = allMachines.Count > 1 || canSeat;
             foreach (var (sourceId, sourceName) in machines)
             {
-                if (allMachines.Count > 1)
+                if (headed)
                     listHost.Children.Add(Ui.H(5, Ui.Sym("desktopcomputer", 11, "Text2"), Ui.Text(sourceName.Length == 0 ? L("未知设备") : Lang.Machine(sourceName), 11.5, FontWeight.SemiBold, "Text2")));
+                if (canSeat) AgentBlock(sourceId, sourceName, project);
+                var list = shown.Where(x => x.SourceId == sourceId).ToList();
+                if (list.Count == 0) continue;
                 var card = new StackPanel { Spacing = 0 };
-                foreach (var s in shown.Where(x => x.SourceId == sourceId))
+                foreach (var s in list)
                 {
                     var key = s.Key;
                     var member = existing.Contains(key);
@@ -826,6 +847,85 @@ public static class GroupPicker
                 }
                 listHost.Children.Add(new Border { Child = card, CornerRadius = new CornerRadius(12), Padding = new Thickness(2) }.Res(Border.BackgroundProperty, "Fill045"));
             }
+        }
+        // 一台电脑的 agent：每个一行，点了在下面选项目（上面筛了项目、这台电脑上有它就直接拉进去）；选好的一行一个、能删
+        void AgentBlock(string sourceId, string machine, string? project)
+        {
+            // 能开会话的在前；装着但开不了的（比如这台没开后台运行）在后，灰着写原因
+            var all = GroupState.Shared.Agents.Select(a => (Agent: a, Device: a.Devices.FirstOrDefault(d => d.SourceId == sourceId))).Where(x => x.Device is not null).ToList();
+            var agents = all.Where(x => x.Device!.Ok).Select(x => x.Agent).ToList();
+            var blocked = all.Where(x => !x.Device!.Ok).ToList();
+            if (agents.Count == 0 && blocked.Count == 0) return;
+            var card = new StackPanel { Spacing = 0 };
+            void Add(GroupAgent agent, string cwd)
+            {
+                seats.Add((agent.Id, agent.Name, sourceId, cwd));
+                seatSlot = null;
+                UpdateButton();
+                Rebuild();
+            }
+            foreach (var agent in agents)
+            {
+                var a = agent;
+                var slot = sourceId + "|" + a.Id;
+                var open = seatSlot == slot;
+                card.Children.Add(new Tap(Ui.H(10, Ui.Sym(open ? "minus.circle" : "plus.circle", 16, "Action"),
+                    new Border { Width = 30, Height = 30, CornerRadius = new CornerRadius(7), Child = new AgentGlyph(a.Id, 15, "Text").HAlign(HorizontalAlignment.Center).VAlign(VerticalAlignment.Center) }.Res(Border.BackgroundProperty, "Fill06"),
+                    Ui.VFill(1, Ui.Text(a.Name, 13).Trim(), Ui.Text(open ? L("选择在哪个项目里开") : L("新开一个会话加入群"), 11, color: "Text2").Trim()).Shrink()).Pad(10, 7), () =>
+                {
+                    if (project is not null && seatProjects.FirstOrDefault(p => p.SourceId == sourceId && p.Name == project) is { Cwd.Length: > 0 } hit) { Add(a, hit.Cwd); return; }
+                    seatSlot = seatSlot == slot ? null : slot;
+                    Rebuild();
+                }, 8).Keys("Transparent", "Fill05"));
+                foreach (var seat in seats.Where(x => x.Agent == a.Id && x.SourceId == sourceId).ToList())
+                {
+                    var one = seat;
+                    var name = System.IO.Path.GetFileName(one.Cwd.TrimEnd('/', '\\'));
+                    card.Children.Add(Ui.H(10, new Border { Width = 16 }, new Border { Width = 30, Child = Ui.Sym("checkmark.circle.fill", 16, "Action").HAlign(HorizontalAlignment.Center) },
+                        Ui.VFill(1, Ui.Text(name.Length == 0 ? one.Cwd : name, 13).Trim(), Ui.Text(L("加入群时新开会话"), 11, color: "Text2").Trim()).Shrink().Grow(),
+                        new Tap(Ui.Sym("xmark.circle.fill", 14, "Text2").Pad(6, 4), () => { seats.Remove(one); UpdateButton(); Rebuild(); }, 6).Keys("Transparent", "Fill08").Tip(L("移除"))).Pad(10, 5));
+                }
+                if (open)
+                {
+                    var mine = seatProjects.Where(p => p.SourceId == sourceId).Take(8).ToList();
+                    var options = mine.Select(p => (p.Name, false, (Action)(() => Add(a, p.Cwd)))).ToList();
+                    options.Add((L("其他文件夹…"), false, async () =>
+                    {
+                        if (await FolderPicker.Pick(sourceId, machine, FolderPicker.UsualStart(mine.Select(p => p.Cwd))) is string path) Add(a, path);
+                    }));
+                    card.Children.Add(GroupRosterPanel.Options(options).Margin(66, 4, 10, 10));
+                }
+            }
+            foreach (var (agent, device) in blocked)
+            {
+                var hosted = AppModel.Shared.Sources.FirstOrDefault(x => x.Id == sourceId)?.Hosted;
+                var canEnable = agent.Id == "claude-code" && device!.Live && hosted is not null && hosted != "on";
+                var line = Ui.H(10, Ui.Sym("plus.circle", 16, "Text3"),
+                    new Border { Width = 30, Height = 30, CornerRadius = new CornerRadius(7), Opacity = 0.55, Child = new AgentGlyph(agent.Id, 15, "Text").HAlign(HorizontalAlignment.Center).VAlign(VerticalAlignment.Center) }.Res(Border.BackgroundProperty, "Fill06"),
+                    Ui.VFill(1, Ui.Text(agent.Name, 13, color: "Text2").Trim(),
+                        Ui.Text(canEnable ? L("这台电脑没有开启后台运行，开启后才能新开会话加入群") : L(device!.Reason ?? "暂时不能加入群"), 11, color: "Text2", lines: 0).Wrap()).Shrink().Grow());
+                if (canEnable)
+                    line.Children.Add(Form.Button(L("开启"), () => HostedSetup.Open(sourceId, changed: async () => { await GroupState.Shared.LoadAgents(); Rebuild(); }), prominent: true));
+                card.Children.Add(line.Pad(10, 7));
+            }
+            listHost.Children.Add(new Border { Child = card, CornerRadius = new CornerRadius(12), Padding = new Thickness(2) }.Res(Border.BackgroundProperty, "Fill045"));
+        }
+        if (canSeat)
+        {
+            async void LoadSeatChoices()
+            {
+                await GroupState.Shared.LoadAgents();
+                try
+                {
+                    var reply = await AppModel.Shared.Api.Get("/api/projects");
+                    seatProjects = reply.Arr("projects").Items().Where(p => p.Str("cwd") is not null)
+                        .Select(p => (p.Str("sourceId") ?? "", p.Str("cwd")!, p.Str("name") ?? System.IO.Path.GetFileName(p.Str("cwd")!.TrimEnd('/', '\\')))).ToList();
+                }
+                catch (Exception) { }
+                agentsRead = true;
+                Rebuild();
+            }
+            LoadSeatChoices();
         }
         Rebuild();
         TextBox? topic = null;
@@ -851,7 +951,8 @@ public static class GroupPicker
             {
                 if (await GroupState.Shared.Add(groupId, picked.Where(k => !existing.Contains(k)).ToList())) { window?.Close(); MainModel.Shared.Selection = MainModel.GroupPrefix + groupId; }
             }
-            else if (await GroupState.Shared.Create(picked, (topic?.Text ?? "").Trim()) is string id)
+            else if (await GroupState.Shared.Create(picked, (topic?.Text ?? "").Trim(), null,
+                         seats.Count == 0 ? null : new JsonArray(seats.Select(x => (JsonNode)new JsonObject { ["agent"] = x.Agent, ["sourceId"] = x.SourceId, ["cwd"] = x.Cwd }).ToArray())) is string id)
             {
                 window?.Close();
                 MainModel.Shared.Selection = MainModel.GroupPrefix + id;

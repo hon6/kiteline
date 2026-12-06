@@ -256,10 +256,9 @@ enum Hosted {
         if let sessionId { payload["sessionId"] = sessionId }
         if let agent { payload["agent"] = agent }
         payload.merge(extra) { _, new in new }   // handoffFrom：额度用完移交时 watcher 先写交接文件（见 LimitResume）
-        if agent == nil, sessionId == nil {
-            if let launch, !launch.isEmpty { payload["launch"] = launch }
-            if let newSessionId { payload["newSessionId"] = newSessionId }
-        }
+        // 启动设置：新开的、恢复的都带（恢复时 watcher 照样加在 --resume 后面）；预先定的编号只给新开的
+        if agent == nil, let launch, !launch.isEmpty { payload["launch"] = launch }
+        if agent == nil, sessionId == nil, let newSessionId { payload["newSessionId"] = newSessionId }
         Log.write("新会话：在 \(source.displayName) 后台运行 \(agent ?? "Claude Code")（\(cwd)）\(sessionId.map { "，恢复 \($0)" } ?? "")")
         var done = false
         if submit, !prompt.isEmpty, let accepted {

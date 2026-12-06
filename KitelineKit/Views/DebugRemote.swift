@@ -31,6 +31,7 @@ import Translation
 ///   tap <按钮上的字> = 点一下这个按钮（同 VoiceOver 双击，走无障碍的「激活」；先找字完全一样的，没有再找以它开头的）；
 ///   pair <配对链接> = 照扫码配对；mac = 现在连的电脑和同组的其他电脑记进 remote-notes.txt（电脑互联）
 ///   labels = 屏幕上能点的东西的字记进 remote-notes.txt（tap 找不到时看看叫什么）；type <文字> = 往第一个输入框里打字（筛选框、搜索框）
+///   hit <x> <y> = 这一点上命中测试落到哪个视图（往上几层带位置）记进 remote-notes.txt：排查「按钮点不动、被透明层挡住」
 private extension UIView {
     func superview<T: UIView>(of type: T.Type) -> T? {
         var view = superview
@@ -109,6 +110,104 @@ enum DebugRemote {
     }
 
     /// 从上往下找东西的起点：各窗口里弹出的页面（新任务这类 sheet，最上面那层在前），再是窗口本身
+    /// menus 命令：找出挂着下拉菜单的按钮（UIButton.menu、工具栏的 UIBarButtonItem.menu），逐层写出菜单项和状态
+    @MainActor private static func dumpMenus(_ only: String?) async {
+        var menus: [(String, UIMenu)] = []
+        func walk(_ view: UIView) {
+            if let button = view as? UIButton, let menu = button.menu {
+                menus.append((button.accessibilityLabel ?? button.currentTitle ?? "\(type(of: button))", menu))
+            }
+            if let bar = view as? UINavigationBar {
+                for item in bar.items ?? [] {
+                    for bbi in (item.leftBarButtonItems ?? []) + (item.rightBarButtonItems ?? []) {
+                        if let menu = bbi.menu { menus.append((bbi.accessibilityLabel ?? bbi.title ?? "barItem", menu)) }
+                    }
+                }
+            }
+            view.subviews.forEach(walk)
+        }
+        roots().forEach(walk)
+        var out: [String] = []
+        func elements(_ menu: UIMenu) async -> [UIMenuElement] {
+            var list: [UIMenuElement] = []
+            for child in menu.children { list.append(child) }
+            return list
+        }
+        func dump(_ menu: UIMenu, depth: Int) async {
+            for child in await elements(menu) {
+                let pad = String(repeating: "  ", count: depth)
+                if let sub = child as? UIMenu {
+                    out.append("\(pad)▸ \(sub.title.isEmpty ? "（分组）" : sub.title)" + (sub.options.contains(.displayInline) ? "（内联）" : ""))
+                    await dump(sub, depth: depth + 1)
+                } else if let action = child as? UIAction {
+                    out.append("\(pad)- \(action.title)" + (action.attributes.contains(.disabled) ? " [禁用]" : "") + (action.state == .on ? " [✓]" : ""))
+                } else if let command = child as? UICommand {
+                    out.append("\(pad)- \(command.title)" + (command.attributes.contains(.disabled) ? " [禁用]" : "") + (command.state == .on ? " [✓]" : ""))
+                } else {
+                    out.append("\(pad)- \(type(of: child))")
+                }
+            }
+        }
+        for (label, menu) in menus where (only == nil || label.hasPrefix(only!)) && !menu.children.isEmpty {
+            out.append("【\(label)】")
+            await dump(menu, depth: 1)
+        }
+        // 已经弹出来的菜单（SwiftUI 的菜单打开时才生成）：逐行写出，禁用的标 [禁用]
+        for (cell, _, _) in menuCells() {
+            let traits = cell.accessibilityTraits
+            let label = menuLabel(cell)
+            out.append("· \(label)" + (traits.contains(.notEnabled) ? " [禁用]" : "") + (traits.contains(.selected) ? " [✓]" : "")
+                       + (cell.isUserInteractionEnabled ? "" : " [不接点击]"))
+        }
+        // 开关是不是系统 UISwitch（防误触靠窗口手势判断它）
+        var switches: [String] = []
+        func findSwitches(_ view: UIView) {
+            if let control = view as? UISwitch {
+                switches.append("\(type(of: control)) on=\(control.isOn) tint=\(control.onTintColor.map { "\($0)" } ?? "nil")")
+            }
+            view.subviews.forEach(findSwitches)
+        }
+        roots().forEach(findSwitches)
+        out.append("UISwitch ×\(switches.count)：" + switches.prefix(3).joined(separator: " | "))
+        note("menus\n" + (out.isEmpty ? "没找到挂菜单的按钮" : out.joined(separator: "\n")))
+    }
+
+    /// 弹出来的下拉菜单里的每一行（系统的 _UIContextMenuCell），连同所在的列表和位置
+    @MainActor private static func menuCells() -> [(UICollectionViewCell, UICollectionView, IndexPath)] {
+        var out: [(UICollectionViewCell, UICollectionView, IndexPath)] = []
+        func walk(_ view: UIView) {
+            if let list = view as? UICollectionView, "\(type(of: list))".contains("ContextMenu") || list.visibleCells.contains(where: { "\(type(of: $0))".contains("ContextMenu") }) {
+                for cell in list.visibleCells.sorted(by: { $0.frame.minY < $1.frame.minY }) {
+                    if let path = list.indexPath(for: cell) { out.append((cell, list, path)) }
+                }
+                return
+            }
+            view.subviews.forEach(walk)
+        }
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).forEach(walk)
+        return out
+    }
+
+    /// 菜单一行上的字（系统把字放在行里的 _UIContextMenuCellContentView 上）
+    @MainActor private static func menuLabel(_ cell: UIView) -> String {
+        func find(_ view: UIView) -> String? {
+            if "\(type(of: view))".contains("ContentView"), let label = view.accessibilityLabel, !label.isEmpty { return label }
+            return view.subviews.lazy.compactMap(find).first
+        }
+        return cell.accessibilityLabel ?? find(cell) ?? ""
+    }
+
+    /// menutap <字>：在弹出的菜单里选这一行（子菜单就展开它），同手指点
+    @MainActor private static func menuTap(_ text: String) {
+        guard let (cell, list, path) = menuCells().first(where: { menuLabel($0.0).hasPrefix(text) }) else {
+            note("menutap \(text)：没找到（菜单里有：\(menuCells().map { menuLabel($0.0) }.joined(separator: " | "))）"); return
+        }
+        let allowed = list.delegate?.collectionView?(list, shouldSelectItemAt: path) ?? true
+        list.selectItem(at: path, animated: false, scrollPosition: [])
+        list.delegate?.collectionView?(list, didSelectItemAt: path)
+        note("menutap \(text)：\(allowed ? "已选" : "系统不让选（禁用）")（\(menuLabel(cell))）")
+    }
+
     @MainActor private static func roots() -> [UIView] {
         var out: [UIView] = []
         let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).filter { !$0.isHidden }
@@ -330,6 +429,13 @@ enum DebugRemote {
                 Task { await Self.live(String(line.dropFirst("live ".count))) }
             } else if parts.first == "tap", parts.count >= 2 {
                 withAccessibility { tap(String(line.dropFirst("tap ".count))) }
+            } else if parts.first == "menus" {
+                // menus [按钮上的字] = 把屏幕上按钮挂的下拉菜单（含子菜单）逐项写进 remote-notes.txt，标出禁用的 [禁用] 和打勾的 [✓]
+                // （模拟器里点不开子菜单，看「发灰」靠它，12-03 反馈筛选菜单发灰）
+                let only = parts.count >= 2 ? String(line.dropFirst("menus ".count)) : nil
+                Task { @MainActor in await dumpMenus(only) }
+            } else if parts.first == "menutap", parts.count >= 2 {
+                menuTap(String(line.dropFirst("menutap ".count)))
             } else if parts.first == "type", parts.count >= 2 {
                 // 往第一个输入框里打字（筛选框、搜索框、多行的任务内容框）：type 关键词
                 withAccessibility {
@@ -347,6 +453,38 @@ enum DebugRemote {
             } else if parts.first == "labels" {
                 withAccessibility {
                     note("labels " + accessibilityNodes().compactMap(\.accessibilityLabel).map { $0.replacingOccurrences(of: "\n", with: " ") }.joined(separator: " | "))
+                }
+            } else if parts.first == "hit", parts.count == 3, let x = Double(parts[1]), let y = Double(parts[2]) {
+                // hit <x> <y> = 这一点（窗口坐标，单位点）上系统命中测试落到哪个视图，连同往上几层、各自的位置记进 remote-notes.txt（排查「点不动」）
+                let point = CGPoint(x: x, y: y)
+                var chain: [String] = []
+                var view = window.hitTest(point, with: nil)
+                while let current = view, chain.count < 14 {
+                    let frame = current.convert(current.bounds, to: window)
+                    chain.append("\(type(of: current)) \(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))×\(Int(frame.height))")
+                    view = current.superview
+                }
+                note("hit \(Int(x)),\(Int(y))：" + chain.joined(separator: " ← "))
+                // SwiftUI 里的东西在 UIKit 那层只看得到宿主视图：再列出盖着这一点的无障碍元素（框住这一点的，带位置和字）
+                withAccessibility {
+                    var found: [String] = []
+                    var seen = Set<ObjectIdentifier>()
+                    func walk(_ node: NSObject, _ depth: Int) {
+                        guard depth < 300, found.count < 40, seen.insert(ObjectIdentifier(node)).inserted else { return }
+                        let frame = node.accessibilityFrame
+                        if frame.contains(point), !(node is UIView) || node.accessibilityLabel?.isEmpty == false {
+                            found.append("\(type(of: node))「\(node.accessibilityLabel ?? "")」\(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))×\(Int(frame.height))")
+                        }
+                        var kids = (node.accessibilityElements as? [NSObject]) ?? []
+                        if kids.isEmpty {
+                            let count = node.accessibilityElementCount()
+                            if count != NSNotFound, count > 0 { kids = (0..<count).compactMap { node.accessibilityElement(at: $0) as? NSObject } }
+                        }
+                        if let view = node as? UIView { kids += view.subviews.filter { !$0.isHidden && $0.alpha > 0.01 } }
+                        for kid in kids { walk(kid, depth + 1) }
+                    }
+                    walk(window, 0)
+                    note("hit \(Int(x)),\(Int(y)) 无障碍：" + found.joined(separator: " | "))
                 }
             } else if parts.first == "media", parts.count >= 2 {
                 // media <第几个>:play / rate=1.5 / seek=10 / turn / full / state（同 Mac 自检的 media 步骤），结果记进 remote-notes.txt

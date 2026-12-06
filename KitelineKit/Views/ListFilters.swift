@@ -19,7 +19,9 @@ public struct FilterBar<Content: View>: KLView {
         let row = HStack(spacing: 6) { content }
             .padding(.leading, bleed).padding(.trailing, trailingBleed)
         #if os(macOS)
-            .padding(.top, 9).padding(.bottom, 1)   // 上面给角标留地方（横着滚的一排会裁掉超出自己的部分）
+            // 上面、右边给角标留地方（横着滚的一排会裁掉超出自己的部分）：角标往右伸出 6，
+            // 不留的话滚到最右时最后一个胶囊的角标被切掉一半（12-05 截图）
+            .padding(.top, 9).padding(.bottom, 1).padding(.trailing, 8)
         #else
             .padding(.vertical, 1)
         #endif
@@ -328,55 +330,6 @@ public struct ScopeChip: KLView {
 }
 
 /// 「显示方式」菜单的按钮：上面写着现在怎么分、怎么排；改过默认的用品牌色
-/// 「建群」按钮：会话标题行里「显示方式」左边，样子同它（默认态）
-public struct NewGroupLabel: KLView {
-    public init() {}
-
-    public var klBody: some View {
-        HStack(spacing: 5) {
-            Image(systemName: "person.2.badge.plus").font(.app(size: 12, weight: .semibold))
-            Text(L("建群")).lineLimit(1)
-        }
-        #if os(macOS)
-        .kiteLook()
-        #else
-        .font(.ui(.footnote).weight(.medium))
-        .foregroundStyle(Color.secondary)
-        .padding(.horizontal, 11)
-        .frame(height: 30)
-        .background(Color.primary.opacity(0.06), in: Capsule())
-        .contentShape(Capsule())
-        #endif
-        // Mac 侧栏窄：「显示方式」写着「按项目」这类长字时别把「建群」挤成「…」
-        .fixedSize()
-    }
-}
-
-/// 「+ 新建」：标签组页签那一行右边，样子同「建群」
-public struct TabPlusLabel: KLView {
-    let title: String
-
-    public init(title: String) { self.title = title }
-
-    public var klBody: some View {
-        HStack(spacing: 5) {
-            Image(systemName: "plus").font(.app(size: 12, weight: .semibold))
-            Text(title).lineLimit(1)
-        }
-        #if os(macOS)
-        .kiteLook()
-        #else
-        .font(.ui(.footnote).weight(.medium))
-        .foregroundStyle(Color.secondary)
-        .padding(.horizontal, 11)
-        .frame(height: 30)
-        .background(Color.primary.opacity(0.06), in: Capsule())
-        .contentShape(Capsule())
-        #endif
-        .fixedSize()
-    }
-}
-
 public struct ViewMenuLabel: KLView {
     let summary: String
     let isDefault: Bool
@@ -418,5 +371,41 @@ struct MarkStar: KLView {
             .accessibilityLabel(L("已标记"))
             .padding(.horizontal, -5)
             .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
+    }
+}
+
+/// 设备、项目筛选收起成的一行：「🖥 全部设备 · 📁 ccpulse ⌄」，筛着的那项用主题色；点了展开 / 收起两排胶囊
+struct ScopeSummary: KLView {
+    let source: String?
+    let project: String?
+    let narrowedSource: Bool
+    let narrowedProject: Bool
+    let open: Bool
+    let toggle: () -> Void
+
+    var klBody: some View {
+        let narrowed = narrowedSource || narrowedProject
+        Button(action: toggle) {
+            HStack(spacing: 6) {
+                if let source {
+                    Image(systemName: "desktopcomputer").font(.app(size: 12, weight: .semibold))
+                    Text(source).lineLimit(1).foregroundStyle(narrowedSource ? Theme.claude : Color.primary)
+                }
+                if source != nil && project != nil { Text("·").foregroundStyle(.tertiary) }
+                if let project {
+                    Image(systemName: "folder").font(.app(size: 12, weight: .semibold))
+                    Text(project).lineLimit(1).truncationMode(.middle).foregroundStyle(narrowedProject ? Theme.claude : Color.primary)
+                }
+                Image(systemName: open ? "chevron.up" : "chevron.down").font(.app(size: 9, weight: .bold)).foregroundStyle(.secondary)
+            }
+            .font(.ui(.footnote).weight(.semibold))
+            .padding(.horizontal, 11)
+            .frame(height: 30)
+            .background(narrowed ? Theme.claude.opacity(0.12) : Color.primary.opacity(0.06), in: Capsule(style: .circular))
+            .overlay { if narrowed { Capsule(style: .circular).strokeBorder(Theme.claude.opacity(0.3), lineWidth: 1) } }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityLabel(open ? L("收起设备、项目筛选") : L("按设备、项目筛选会话"))
     }
 }

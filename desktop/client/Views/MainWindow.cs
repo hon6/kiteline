@@ -100,6 +100,8 @@ public sealed class MainWindow : Window
             UpdateFrame();
             // 第一次打开（还没配过手机）：四步新手引导，压在主窗口上面
             OnboardingWindow.ShowOnFirstLaunch();
+            // 第一次打开主窗口：弹一次「多 Agent 协作」教程（新手引导开着时等它走完）
+            TeamGuideWindow.ShowOnce();
         };
         PropertyChanged += (_, e) => { if (e.Property == ActualTransparencyLevelProperty) UpdateGlass(); };
 
@@ -684,7 +686,8 @@ public sealed class WelcomeView : Panel
         var buttons = Ui.H(12,
             first is null ? null : new GlassButton(L("打开「%@」", first.Title), "bubble.left.and.text.bubble.right", () => main.Selection = first.Key, prominent: true, height: 32),
             new GlassButton(L("在手机上使用"), "iphone.gen3", () => SettingsWindow.Open("phone"), height: 32),
-            new GlassButton(L("新手引导"), "list.bullet", () => OnboardingWindow.Open(), height: 32));
+            new GlassButton(L("新手引导"), "list.bullet", () => OnboardingWindow.Open(), height: 32),
+            new GlassButton(L("多 Agent 协作"), "person.2", () => TeamGuideWindow.Open(), height: 32));
         var stack = Ui.Stack(Orientation.Vertical, 18, Align.Center, [
             icon,
             Ui.Stack(Orientation.Vertical, 6, Align.Center, [Ui.Text("Kiteline", 30, FontWeight.Bold), Ui.Text(MainModel.Summary(model.Sessions), 15, color: "Text2")]),

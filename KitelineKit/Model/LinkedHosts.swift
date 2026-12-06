@@ -216,7 +216,7 @@ extension AppModel {
             guard let out = try? JSONSerialization.data(withJSONObject: object) else { return }
             handleEventFromLinked(event, out)
         default:
-            // 待办、收藏、会话组、会话群是主电脑上的；增量状态不会来（要的是整份）
+            // 待办、收藏、会话群是主电脑上的；增量状态不会来（要的是整份）
             break
         }
     }

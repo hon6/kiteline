@@ -289,6 +289,8 @@ class MobileServer:
         """english：源头按语言拼好的英文版 (标题, 正文)（日报、早安简报）；没给就在出口逐句查表"""
         """提醒：正开着 Kiteline 的设备只弹 App 里的横幅；在后台的设备收系统通知"""
         app = self.app
+        if key and key in app.store.hidden_keys:
+            return   # 隐藏的项目里的会话：什么提醒都不发（见 aggregate.hidden_covers）
         in_app = self.in_app_devices()
         wants = app.cfg.should_push(kind, key)
         delivery_state = "quiet"
@@ -544,9 +546,6 @@ class MobileServer:
             # 会话用 ?key= 指定：互联电脑上的会话整条转给那台（forward_target 认的是 query 里的 key）
             status, result = self.app.limit_resume.handle(method, dict(request.json or {}, key=request.query.get("key", "")))
             return Response.json(result, status)
-        if path == "/api/tabgroups" or path.startswith("/api/tabgroups/"):
-            status, result = self.app.tab_groups.handle(method, path, request.json)
-            return Response.json(result, status)
         if path == "/api/storage" and method == "GET":
             days = int(request.query.get("days") or self.app.cfg.mobile.get("storageDays") or 14)
             return Response.json(storage.scan(self.app.media, max(1, days)))
@@ -558,6 +557,16 @@ class MobileServer:
             status, result = self.app.favorites.handle(method, path, request.json, request.query)
             if isinstance(result, tuple):
                 return thumb_reply(result[0], result[1], request, "favorite|%s" % request.query.get("ref", ""))
+            return Response.json(result, status)
+        if path.startswith("/api/desk/"):
+            # 工单模式：对话、工单、客服设置（见 desk.py）
+            status, result = self.app.desk.handle(method, path, request.json, request.query)
+            if isinstance(result, tuple):
+                # 对话里的图片给缩略图（同 /api/media），文件原样
+                if result[1].startswith("image/"):
+                    return thumb_reply(result[0], result[1], request, "desk|%s|%s" % (request.query.get("key", ""), request.query.get("ref", "")))
+                return Response(200, {"Content-Type": result[1], "Cache-Control": "private, max-age=31536000, immutable",
+                                      "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox; default-src 'none'"}, result[0])
             return Response.json(result, status)
         if path == "/api/groups" or path.startswith("/api/groups/"):
             # 会话群（见 groups.py）：群里的图给缩略图，文件原样
@@ -725,6 +734,9 @@ class MobileServer:
             cwd = (info.get("session") or {}).get("cwd")
         except Exception:  # noqa: BLE001
             cwd = None
+        if not cwd:
+            # 还没有会话的终端（一键安装 Agent 的 kl-setup-…）：按请求给的目录开（同 Mac 版 withSessionCwd 的 fallback）
+            cwd = (request.json or {}).get("cwd") if isinstance(request.json, dict) else None
         if not cwd:
             return Response.error("未找到该会话的工作目录", 404)
         return session_id, source, cwd
@@ -968,6 +980,7 @@ def r_digest_media(s, request, *_):
 
 def r_send(s, request, *_):
     s.app.idle_close.touch([request.query.get("key", "")])   # 从对话页发消息 = 打开过（自动关闭闲置会话，见 idleclose.py）
+    s.app.desk.sent(request.query.get("key", ""))   # 待发版工单的处理会话又收到消息：回到处理中
     blocked = s.cap_check(request)
     if blocked:
         return blocked
@@ -1366,6 +1379,25 @@ def r_browser(s, request, *_):
     response.pop("event", None)
     response.pop("id", None)
     return Response.json(response)
+
+
+def r_agent_setup(s, request, *_):
+    """一键安装 Agent：那台设备上能装哪些 agent、装没装、安装 / 登录命令（watcher 的 agent_setup；安装本身经 /api/term 的 setup 开终端跑）"""
+    source = s.app.store.source(request.query.get("source") or "local")
+    if not source or not source.live:
+        return Response.error("这台设备当前离线", 502)
+    try:
+        ask = {"cmd": "agent_setup"}
+        if request.query.get("auth") == "1":
+            ask["auth"] = True   # 顺带查装了的是否已登录（面板打开时才带，要跑各家的状态命令）
+        response = source.request(ask, timeout=30)
+    except Exception as exc:  # noqa: BLE001
+        if "未知请求" in str(exc):
+            return Response.json({"ok": True, "agents": []})   # 老 watcher：面板提示先更新
+        return Response.error(str(exc), 502)
+    response.pop("event", None)
+    response.pop("id", None)
+    return Response.json(dict(response, ok=True))
 
 
 def r_term(s, request, *_):
@@ -1769,6 +1801,26 @@ def r_projects(s, request, *_):
     return Response.json(aggregate.projects(s.app.store, request.query.get("detail") == "1", request.query.get("fresh") == "1"))
 
 
+def r_projects_hide(s, request, *_):
+    """隐藏 / 取消隐藏项目：{sourceId, cwd, hidden}。隐藏后这个项目的会话不进列表、不提醒（同 Mac 版 ProjectHide）"""
+    body = request.json or {}
+    source_id, cwd = str(body.get("sourceId") or ""), str(body.get("cwd") or "")
+    if not source_id or not cwd:
+        return Response.error("缺少 sourceId / cwd", 400)
+    entry = "%s\n%s" % (source_id, aggregate.project_root(cwd))
+    hide = body.get("hidden", True) is not False
+
+    def change(data):
+        items = [e for e in data["mobile"].get("hiddenProjects") or [] if e != entry]
+        data["mobile"]["hiddenProjects"] = items + [entry] if hide else items
+    s.app.cfg.update(change)
+    log.write("%s项目：%s %s" % ("隐藏" if hide else "取消隐藏", source_id, cwd))
+    s.app.store.refilter()
+    aggregate.reset_caches()
+    s.publish("projects", {"hidden": s.app.cfg.mobile.get("hiddenProjects") or []})
+    return Response.json({"ok": True, "hiddenProjects": aggregate.hidden_payload(s.app.store)})
+
+
 def r_dirs(s, request, *_):
     """新任务「打开其他文件夹」：列某台电脑上一个目录里的子文件夹（不限项目目录，空 = 主目录）；POST 带 mkdir = 先在里面新建再列（同 Mac 版 MobileServer.dirs）"""
     body = request.json or {}
@@ -1784,6 +1836,25 @@ def r_dirs(s, request, *_):
     except Exception as exc:  # noqa: BLE001
         # 旧版 watcher 不认 dirs
         return Response.error("该电脑上的 Kiteline 组件版本较旧，请更新后重试" if "未知请求" in str(exc) else str(exc), 400)
+    response.pop("event", None)
+    response.pop("id", None)
+    return Response.json(response)
+
+
+def r_git_enable(s, request, *_):
+    """使用 Git 控制版本（新建项目页的开关、项目卡片的「启用 Git」）：on = 建本地仓库并提交初始快照，off = 这个文件夹以后不自动建（同 Mac 版）"""
+    body = request.json or {}
+    source = s.app.store.source(body.get("sourceId") or "")
+    if not source or not source.live:
+        return Response.error("该机器当前离线", 404)
+    try:
+        response = source.request({"cmd": "git_enable", "cwd": body.get("cwd") or "", "on": body.get("on") is not False}, timeout=180)
+    except Exception as exc:  # noqa: BLE001
+        return Response.error(str(exc), 502)
+    from . import aggregate
+    with aggregate._PROJECTS_LOCK:
+        for kind in ("detail", "brief"):   # 项目列表马上看到新建的仓库（不然先回缓存里的「没有 Git」）
+            aggregate._PROJECTS_CACHE.pop((source.id, kind), None)
     response.pop("event", None)
     response.pop("id", None)
     return Response.json(response)
@@ -1953,6 +2024,23 @@ def r_quiet(s, request, *_):
         return Response.error("时间格式应为 HH:mm", 400)
     s.app.cfg.update(lambda d: d["mobile"].update({"quietStart": start, "quietEnd": end}))
     return Response.json({"ok": True, "start": start, "end": end, "active": s.app.cfg.in_quiet_hours()})
+
+
+PREF_FIELDS = {"digestTime": str, "morningTime": str, "remindWaiting": bool, "autoCloseIdle": bool, "submitOnSend": bool}
+
+
+def r_prefs(s, request, *_):
+    """手机设置里改日报 / 早安简报时间、超时再次提醒、发送方式、自动关闭闲置会话（12-02 反馈：手机上改不了）。
+    只改带了的项；时间为空 = 关闭"""
+    body = request.json or {}
+    change = {k: body[k] for k, kind in PREF_FIELDS.items() if isinstance(body.get(k), kind)}
+    for key in ("digestTime", "morningTime"):
+        if change.get(key) and not config.parse_hm(change[key]):
+            return Response.error("时间格式应为 HH:mm", 400)
+    if change:
+        s.app.cfg.update(lambda d: d["mobile"].update(change))
+    m = s.app.cfg.mobile
+    return Response.json({"ok": True, **{k: m.get(k) for k in PREF_FIELDS}})
 
 
 def _toggle_list(s, request, field, value_key, front):
@@ -2413,6 +2501,15 @@ def r_alerts_reconnect(s, request, *_):
     return Response.json({"ok": ok, "message": message, "error": "" if ok else message}, status=200 if ok else 409)
 
 
+def r_alerts_close_window(s, request, *_):
+    """重连没成功、手机上确认关闭：关掉这个 VS Code 窗口（见 alerts.close_window）"""
+    alert_id = (request.json or {}).get("id") or ""
+    if not alert_id:
+        return Response.error("缺少提示", 400)
+    ok, message = s.app.alerts.close_window(alert_id)
+    return Response.json({"ok": ok, "message": message, "error": "" if ok else message}, status=200 if ok else 409)
+
+
 def r_notify_test(s, request, *_):
     if not delivery.DRY_RUN:
         return Response.error("接口不存在", 404)
@@ -2464,17 +2561,17 @@ ROUTES = {
     ("GET", "/api/editor/windows"): r_editor_windows, ("POST", "/api/editor/windows/close"): r_editor_windows_close,
     ("POST", "/api/answer"): r_answer, ("POST", "/api/voice"): r_voice, ("GET", "/api/voices"): r_voices,
     ("GET", "/api/voice-audio"): r_voice_audio, ("GET", "/api/git"): r_git, ("GET", "/api/git/diff"): r_git_diff,
-    ("GET", "/api/repo"): r_repo_get, ("POST", "/api/repo"): r_repo_post, ("POST", "/api/fs"): r_fs, ("POST", "/api/term"): r_term, ("POST", "/api/restart"): r_restart, ("POST", "/api/browser"): r_browser,
+    ("GET", "/api/repo"): r_repo_get, ("POST", "/api/repo"): r_repo_post, ("POST", "/api/fs"): r_fs, ("POST", "/api/term"): r_term, ("GET", "/api/agent-setup"): r_agent_setup, ("POST", "/api/restart"): r_restart, ("POST", "/api/browser"): r_browser,
     ("GET", "/api/files"): r_files, ("GET", "/api/file"): r_file, ("GET", "/api/files/find"): r_files_find, ("GET", "/api/download"): r_download, ("GET", "/api/stream"): r_stream, ("GET", "/api/fileinfo"): r_fileinfo, ("GET", "/api/folder"): r_folder, ("GET", "/api/filethumb"): r_filethumb,
     ("GET", "/api/tests"): r_tests, ("GET", "/api/session-meta"): r_session_meta, ("GET", "/api/sessions"): r_sessions,
-    ("GET", "/api/search"): r_search, ("GET", "/api/finds"): r_finds, ("GET", "/api/projects"): r_projects, ("GET", "/api/dirs"): r_dirs, ("POST", "/api/dirs"): r_dirs, ("GET", "/api/repo-info"): r_repo_info,
+    ("GET", "/api/search"): r_search, ("GET", "/api/finds"): r_finds, ("GET", "/api/projects"): r_projects, ("POST", "/api/projects/hide"): r_projects_hide, ("GET", "/api/dirs"): r_dirs, ("POST", "/api/dirs"): r_dirs, ("GET", "/api/repo-info"): r_repo_info, ("POST", "/api/git-enable"): r_git_enable,
     ("GET", "/api/digest"): r_digest, ("POST", "/api/digest/push"): r_digest_push, ("POST", "/api/morning/push"): r_morning_push,
     ("GET", "/api/usage"): r_usage, ("GET", "/api/brag"): r_brag, ("POST", "/api/brag/shared"): r_brag_shared, ("GET", "/api/limits"): r_limits, ("GET", "/api/budget"): r_budget, ("POST", "/api/budget"): r_budget_set,
     ("POST", "/api/budget/check"): r_budget_check, ("GET", "/api/ping"): r_ping, ("GET", "/api/info"): r_info,
     ("GET", "/api/whoami"): r_whoami, ("GET", "/api/devices"): r_devices, ("POST", "/api/devices/link"): r_devices_link,
     ("POST", "/api/devices/register"): r_devices_register, ("POST", "/api/devices/revoke"): r_devices_revoke,
     ("POST", "/api/devices/rename"): r_devices_rename, ("GET", "/api/audit"): r_audit, ("GET", "/api/inbox"): r_inbox,
-    ("POST", "/api/quiet"): r_quiet, ("POST", "/api/pin"): r_pin, ("POST", "/api/mark"): r_mark, ("POST", "/api/mute"): r_mute,
+    ("POST", "/api/quiet"): r_quiet, ("POST", "/api/prefs"): r_prefs, ("POST", "/api/pin"): r_pin, ("POST", "/api/mark"): r_mark, ("POST", "/api/mute"): r_mute,
     ("POST", "/api/quick-replies"): r_quick_replies, ("GET", "/api/profile"): r_profile, ("POST", "/api/profile"): r_profile_set,
     ("GET", "/api/avatar"): r_avatar, ("GET", "/api/watch"): r_watch, ("POST", "/api/watch"): r_watch_set,
     ("POST", "/api/agent-face"): r_agent_face, ("GET", "/api/agent-avatar"): r_agent_avatar,
@@ -2489,7 +2586,7 @@ ROUTES = {
     ("POST", "/api/schedules/delete"): r_schedules_delete, ("POST", "/api/schedules/run"): r_schedules_run,
     ("POST", "/api/new-session"): r_new_session, ("GET", "/api/launchable"): r_launchable, ("POST", "/api/resume"): r_resume, ("POST", "/api/viewed"): r_viewed, ("GET", "/api/tts/voices"): r_tts_voices,
     ("POST", "/api/tts"): r_tts, ("POST", "/api/translate"): r_translate, ("GET", "/api/bark"): r_bark, ("POST", "/api/bark"): r_bark_set, ("POST", "/api/bark/test"): r_bark_test,
-    ("POST", "/api/alerts/reconnect"): r_alerts_reconnect, ("POST", "/api/world/intent"): r_world_intent,
+    ("POST", "/api/alerts/reconnect"): r_alerts_reconnect, ("POST", "/api/alerts/close-window"): r_alerts_close_window, ("POST", "/api/world/intent"): r_world_intent,
     ("POST", "/api/notify/test"): r_notify_test, ("POST", "/api/stuck/tick"): r_stuck_tick, ("POST", "/api/idleclose/tick"): r_idleclose_tick,
     ("POST", "/api/reminders/tick"): r_reminders_tick, ("POST", "/api/schedules/tick"): r_schedules_tick,
 }

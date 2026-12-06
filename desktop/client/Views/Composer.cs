@@ -34,13 +34,18 @@ public sealed class Composer : StackPanel
     readonly ComposeGroup? group;
     /// 群聊页的输入栏：发给谁（成员面板里「@ 这位成员」改它）
     public ComposeGroup? Group => group;
+    /// 工单对话（12-06 反馈：工单窗口的输入栏「尺寸，按钮样式，和全局不一样，要保持一致」，同 Mac 的 MacComposer desk）：
+    /// 以客服身份发给提问人；常用语换成接待话术，下面那排放 DeskChips 给的（发图片或文件、语音、发给谁）
+    readonly string? deskConv;
+    public Func<IEnumerable<Control>>? DeskChips;
 
     public Action? OnStop, OnMode, OnModel, OnCompact, OnTodos, OnAgents;
 
-    public Composer(string key, ComposeGroup? group = null)
+    public Composer(string key, ComposeGroup? group = null, string? deskConv = null)
     {
         this.key = key;
         this.group = group;
+        this.deskConv = deskConv;
         chat = AppModel.Shared.Chat(key);
         Spacing = Spacing0;
         MaxWidth = 832;
@@ -71,10 +76,18 @@ public sealed class Composer : StackPanel
         Children.Add(chipRow);
         DragDrop.SetAllowDrop(this, true);
         AddHandler(DragDrop.DropEvent, OnDrop);
-        Update(group is null ? AppModel.Shared.Session(key) : null);
+        Update(group is null && deskConv is null ? AppModel.Shared.Session(key) : null);
     }
 
     public void Focus() => input.Focus();
+
+    /// 语音转好的字接在输入框里（工单对话的「语音输入」）
+    public void AppendText(string words)
+    {
+        input.Text = (input.Text ?? "").Length == 0 ? words : input.Text + words;
+        input.CaretIndex = input.Text.Length;
+        input.Focus();
+    }
 
     /// 群：末尾在打「@xx」就在上面浮出对得上的成员，选了补全名字、加进收件人
     void UpdateMention()
@@ -98,18 +111,24 @@ public sealed class Composer : StackPanel
     /// 自测用（步骤 grouptype）：只填字、不发送（看「@」浮出的成员）
     internal void Fill(string text) { input.Text = text; input.CaretIndex = text.Length; }
 
-    bool Enabled => group is not null || (session?.CanReply ?? true);
+    bool Enabled => deskConv is not null ? DeskState.Shared.Online : group is not null || (session?.CanReply ?? true);
     /// 能附图：会话都能；群要后台收得了群里的图（老版本只收文字）
     bool CanAttach => group is null || GroupState.MediaSupported;
-    bool HasContent => (input.Text ?? "").Trim().Length > 0 || chat.Attachments.Count > 0;
-    bool QuickAvailable => Enabled && AppModel.Shared.QuickReplies.Count > 0;
+    bool HasContent => (input.Text ?? "").Trim().Length > 0 || chat.Attachments.Count > 0 || GoalOnly;
+    /// 关闭的会话（已进历史）：输入框下面照样一排按钮（ResumeChips），发消息即恢复
+    bool Closed => session is null && group is null && deskConv is null;
+    /// 关闭的会话设了目标、输入框空着：也能发（恢复时只发 /goal）
+    bool GoalOnly => Closed && chat.ResumeTune.Goal is not null;
+    IReadOnlyList<string> Phrases => deskConv is not null ? DeskConvPane.PhraseList : AppModel.Shared.QuickReplies;
+    bool QuickAvailable => Enabled && Phrases.Count > 0;
 
     /// 会话状态变了（在忙 / 能不能回复 / 用量……）：重画按钮和下面那排
     public void Update(SessionInfo? s)
     {
         session = s;
         input.IsEnabled = Enabled;
-        input.Watermark = group is not null
+        input.Watermark = deskConv is not null ? (DeskState.Shared.Online ? L("以客服身份回复") : L("客服不在线"))
+            : group is not null
             ? (GroupState.Shared.Group(group.Id) is { Live: false } ? L("发消息，恢复成员会话接着协作") : L("在群里发消息，成员都会收到"))
             : s is null ? L("发送消息即可在 VS Code 中继续对话") : s.CanReply ? L("发消息给 %@", s.Speaker) : s.ReadOnlyNote;
         UpdateButtons();
@@ -138,7 +157,7 @@ public sealed class Composer : StackPanel
     void UpdateChips()
     {
         chipRow.Children.Clear();
-        if (!(session?.CanReply ?? false) && group is null && !QuickAvailable) { chipRow.IsVisible = false; return; }
+        if (!(session?.CanReply ?? false) && group is null && deskConv is null && !Closed && !QuickAvailable) { chipRow.IsVisible = false; return; }
         chipRow.IsVisible = true;
         if (QuickAvailable)
         {
@@ -154,7 +173,20 @@ public sealed class Composer : StackPanel
             DockPanel.SetDock(toggle, Dock.Right);
             chipRow.Children.Add(toggle);
         }
-        if (group is not null) chipRow.Children.Add(RecipientsChip(group));
+        if (deskConv is not null)
+        {
+            var chips = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Spacing0 };
+            foreach (var c in DeskChips?.Invoke() ?? []) chips.Children.Add(c);
+            chipRow.Children.Add(FilterBar.WheelScroll(new ScrollViewer { Content = chips, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled }));
+        }
+        else if (group is not null) chipRow.Children.Add(RecipientsChip(group));
+        else if (Closed)
+        {
+            // 关闭的会话：权限模式、模型和思考等级、目标（同在跑的会话那排，发消息恢复时带上）
+            var chips = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Spacing0 };
+            foreach (var c in ResumeChips.Make(key, chat, () => { UpdateChips(); UpdateButtons(); }, () => input.Text ?? "", () => input.Text = "")) chips.Children.Add(c);
+            chipRow.Children.Add(FilterBar.WheelScroll(new ScrollViewer { Content = chips, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled }));
+        }
         else if (session is { CanReply: true } s)
         {
             // 上方给终端按钮的角标留地方：横着滚的一排会裁掉超出自己的部分，内容往下挪、整排再往上提回来
@@ -207,7 +239,7 @@ public sealed class Composer : StackPanel
                 }, check: target.Recipients.Contains(ComposeGroup.Steer) ? "checkmark" : null)] : Array.Empty<Control>(),
             ];
         });
-        chip.Click = () => chip.ContextMenu?.Open(chip);
+        chip.Click = () => chip.OpenMenu();
         chip.Tip(L("选择发给哪些成员"));
         return chip;
     }
@@ -215,6 +247,12 @@ public sealed class Composer : StackPanel
     /// 发一段字（常用语、发送键）：会话、群
     void SendText(string text, IReadOnlyList<ComposeAttachment> images)
     {
+        if (deskConv is not null)
+        {
+            foreach (var image in images) DeskState.Shared.SendFile(deskConv, image.Name, image.Data);
+            if (text.Length > 0) DeskState.Shared.Say(deskConv, text);
+            return;
+        }
         if (group is null) { AppModel.Shared.Send(key, text, images); return; }
         var target = group;
         // 有负责人的群：不点名时只发给负责人（由它拆任务、派活）；选了「全部成员」才发给所有人
@@ -242,7 +280,7 @@ public sealed class Composer : StackPanel
         if (!show) return;
         quickRow.Children.Clear();
         var wrap = new WrapPanel();
-        foreach (var phrase in AppModel.Shared.QuickReplies)
+        foreach (var phrase in Phrases)
         {
             var text = phrase;
             var chip = new Tap(Ui.Text(text, 13).Pad(12, 0), () => SendText(text, []), 15) { Height = 30, MaxWidth = 360, Margin = new Thickness(0, 0, Spacing0, Spacing0) };
@@ -255,7 +293,7 @@ public sealed class Composer : StackPanel
         edit.Keys("Field", "Fill10");
         edit.Child!.VerticalAlignment = VerticalAlignment.Center;
         edit.Tip(L("编辑快捷短语"));
-        wrap.Children.Add(edit);
+        if (deskConv is null) wrap.Children.Add(edit);
         quickRow.Children.Add(wrap);
     }
 
@@ -344,11 +382,11 @@ public sealed class Composer : StackPanel
     {
         var text = (input.Text ?? "").Trim();
         if (!Enabled) return;
-        if (text.Length == 0 && chat.Attachments.Count == 0)
+        if (text.Length == 0 && chat.Attachments.Count == 0 && !GoalOnly)
         {
             // 空着输入框按回车：有排队的消息就把最前面一条马上发出去（强插），再按再发下一条；没有排队的什么也不做（同 iOS）
             // 还在发往电脑的那条（Sending）跳过：它还没进电脑的队列，强插只会回「已发给 Claude」（12-01）
-            if (group is null && !jumping && chat.QueueRows(session).FirstOrDefault(r => !r.Sending) is { } first) _ = Jump(first.Id);
+            if (group is null && deskConv is null && !jumping && chat.QueueRows(session).FirstOrDefault(r => !r.Sending) is { } first) _ = Jump(first.Id);
             return;
         }
         if (chat.Quote is string quote) { text = string.Join("\n", quote.Split('\n').Select(l => "> " + l)) + "\n\n" + text; chat.Quote = null; }
@@ -358,6 +396,7 @@ public sealed class Composer : StackPanel
         chat.Attachments.Clear();
         UpdateAttachments();
         UpdateButtons();
+        if (Closed) UpdateChips();   // 恢复时带上的设置已清掉：那排回到默认
     }
 }
 
@@ -487,6 +526,105 @@ public sealed class ContextRing : Control
             ctx.EndFigure(false);
         }
         context.DrawGeometry(null, new Pen(color, 2.5, lineCap: PenLineCap.Round), g);
+    }
+}
+
+/// 关闭的会话（已进历史、还没恢复）输入框下面那排（同 iOS / Mac 版 ResumeChips，12-05 反馈：和在跑的会话一样有这排，只是输入框里的提示不同）：
+/// 权限模式、模型和思考等级、目标。选的记在 ChatStore.ResumeTune，发消息恢复会话时带上（见 AppModel.Send）
+public static class ResumeChips
+{
+    public static IEnumerable<Control> Make(string key, ChatStore chat, Action changed, Func<string> draft, Action clearDraft)
+    {
+        var tune = chat.ResumeTune;
+        void Set(ResumeTune next) { chat.ResumeTune = next; changed(); }
+
+        var mode = tune.Mode is string id ? PermissionMode.Cycle.FirstOrDefault(m => m.Id == id) : null;
+        var modeChip = Chip(Ui.H(4, Ui.Sym(mode?.Symbol ?? "shield", 11, "Text"), Ui.Text(mode?.Name ?? L("默认模式"), 11.5)), 0.75);
+        modeChip.Menu(() => [
+            Ui.Item(L("默认模式"), () => Set(chat.ResumeTune with { Mode = null }), check: chat.ResumeTune.Mode is null ? "" : null),
+            Ui.Divider(),
+            .. PermissionMode.Cycle.Select(m => (Control)Ui.Item(m.Name, () => Set(chat.ResumeTune with { Mode = m.Id }), check: chat.ResumeTune.Mode == m.Id ? "" : null)),
+        ]);
+        modeChip.Click = () => modeChip.OpenMenu();
+        modeChip.Tip(L("发送消息恢复此会话时即使用所选模式。"));
+        yield return modeChip;
+
+        var effort = new[] { tune.Effort is string e ? Effort.Name(e) : null, tune.Ultracode ? "Ultracode" : null }.OfType<string>().ToList();
+        var modelChip = Chip(Ui.H(4, Ui.Text(tune.Model is string mid ? Tools.ModelName(mid) : L("默认模型"), 11.5),
+            effort.Count > 0 ? Ui.Text(string.Join(" · ", effort), 11.5, color: "Text2") : null), 0.75);
+        modelChip.Menu(() =>
+        {
+            var now = chat.ResumeTune;
+            var models = ChatSheets.ModelChoices(now.Model, AppModel.Shared.Sessions.Select(s => s.Usage?.Model).OfType<string>());
+            return [
+                Ui.Item(L("默认模型"), () => Set(chat.ResumeTune with { Model = null }), check: now.Model is null ? "" : null),
+                .. models.Select(m => (Control)Ui.Item(m.Name, () => Set(chat.ResumeTune with { Model = m.Id }), check: now.Model == m.Id ? "" : null)),
+                Ui.Divider(),
+                Ui.Submenu(L("思考等级"), Effort.Levels.Select(l => (Control)Ui.Item(L(l.Name),
+                    () => Set(chat.ResumeTune with { Effort = l.Id == "auto" ? null : l.Id }), check: (now.Effort ?? "auto") == l.Id ? "" : null))),
+                Ui.Item("Ultracode", () => Set(chat.ResumeTune with { Ultracode = !chat.ResumeTune.Ultracode }), check: now.Ultracode ? "" : null),
+            ];
+        });
+        modelChip.Click = () => modelChip.OpenMenu();
+        modelChip.Tip(L("发送消息恢复此会话时即使用所选模型和思考等级，仅作用于此会话。"));
+        yield return modelChip;
+
+        var goalChip = Chip(Ui.H(4, Ui.Sym("flag", 11, tune.Goal is null ? "Text" : "Accent"),
+            Ui.Text(tune.Goal is null ? L("目标") : L("已设目标"), 11.5, color: tune.Goal is null ? "Text" : "Accent")), tune.Goal is null ? 0.75 : 1);
+        goalChip.Click = () => GoalEditor(chat, Set, draft, clearDraft);
+        yield return goalChip;
+    }
+
+    static Tap Chip(Control content, double opacity)
+    {
+        content.Opacity = opacity;
+        content.VerticalAlignment = VerticalAlignment.Center;
+        var chip = new Tap(content, null, 14) { Height = 28, Padding = new Thickness(9, 0), HorizontalAlignment = HorizontalAlignment.Left };
+        chip.Keys("Field", "Fill12");
+        return chip;
+    }
+
+    /// 写目标（同 iOS / Mac 版 DraftGoalSheet）：恢复此会话时第一句发 /goal；输入框里写着字、还没设目标时拿它当底稿，设好后清掉输入框
+    static void GoalEditor(ChatStore chat, Action<ResumeTune> set, Func<string> draft, Action clearDraft)
+    {
+        NavSheet.Open(L("目标"), sheet =>
+        {
+            var typed = draft().Trim();
+            var fromDraft = chat.ResumeTune.Goal is null && typed.Length > 0;
+            var input = new TextBox
+            {
+                AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 110, MaxHeight = 260, FontSize = Look.Pt(14),
+                Padding = new Thickness(10, 8), Background = Brushes.Transparent, BorderThickness = new Thickness(0),
+                Watermark = L("例如：把登录模块的单元测试全部跑通，并修复发现的问题"), Text = chat.ResumeTune.Goal ?? (fromDraft ? typed : ""),
+            };
+            input.Classes.Add("plain");
+            var field = new Border { CornerRadius = new CornerRadius(10), BorderThickness = new Thickness(0.5), Child = input }
+                .Res(Border.BackgroundProperty, "Surface").Res(Border.BorderBrushProperty, "Separator");
+            Tap? ok = null;
+            void Changed()
+            {
+                if (ok is null) return;
+                ok.IsEnabled = (input.Text ?? "").Trim().Length > 0;
+                ok.Opacity = ok.IsEnabled ? 1 : 0.4;
+            }
+            ok = Form.Button(L("设为目标"), () =>
+            {
+                var text = (input.Text ?? "").Trim();
+                if (text.Length == 0) return;
+                set(chat.ResumeTune with { Goal = text.Length > 4000 ? text[..4000] : text });
+                if (fromDraft && text == typed) clearDraft();
+                sheet.Close();
+            }, prominent: true);
+            input.TextChanged += (_, _) => Changed();
+            Changed();
+            Avalonia.Threading.Dispatcher.UIThread.Post(() => input.Focus(), Avalonia.Threading.DispatcherPriority.Background);
+            var stack = new StackPanel { Spacing = 8, Margin = new Thickness(14, 4, 14, 16) };
+            stack.Children.Add(field);
+            stack.Children.Add(ChatSheets.Note(L("恢复此会话时第一句发送 /goal，Claude 围绕目标持续工作，确认达成才停；输入框中的内容随后发送。")));
+            var clear = chat.ResumeTune.Goal is null ? null : Form.Button(L("清除目标"), () => { set(chat.ResumeTune with { Goal = null }); sheet.Close(); });
+            stack.Children.Add(Ui.H(8, clear, new Spacer(), ok));
+            return NavSheet.Scroll(stack);
+        }, 540, 420);
     }
 }
 

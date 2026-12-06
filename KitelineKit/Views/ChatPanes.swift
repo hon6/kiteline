@@ -394,6 +394,47 @@ public final class ChatPanes: KLObservable {
         focusID = id
     }
 
+    #if os(macOS)
+    /// 侧栏多选后「并排打开」（12-06 反馈：多选打开自动多列）：选中的会话每个一列、平分宽度；按分屏宽度一排放不下（每列不窄于 280）
+    /// （每列不窄于 280）就排成几行，每行列数尽量一样。原来开着、没选中的标签不扔：放进第一列后面（切过去还在）。
+    /// 已经在某块里显示着的会话沿用那块的 id（视图不重建，少卡一下）
+    public func arrange(_ keys: [String]) {
+        var order: [String] = []
+        for key in keys where !key.isEmpty && !order.contains(key) { order.append(key) }
+        guard !order.isEmpty else { return }
+        let old = panes
+        var used = Set<UUID>()
+        var columns: [Pane] = order.map { key in
+            var pane: Pane
+            if let reuse = old.first(where: { $0.key == key && !used.contains($0.id) }) {
+                pane = Pane(id: reuse.id, key: key)
+            } else {
+                pane = Pane(id: UUID(), key: key)
+            }
+            used.insert(pane.id)
+            return pane
+        }
+        let rest = old.flatMap(\.tabs).filter { !order.contains($0) }
+        var seen = Set<String>()
+        columns[0].tabs += rest.filter { seen.insert($0).inserted }
+        let width = bounds.width > 0 ? bounds.width : 1280
+        // 每列最窄按 280 算（比平时分屏的 320 宽松一点：用户要的就是多列并排，挤一点也先排成一排）
+        let fit = max(1, Int((width + PaneDivider.thickness) / (min(Self.minSize.width, 280) + PaneDivider.thickness)))
+        let rows = Int((Double(columns.count) / Double(min(fit, columns.count))).rounded(.up))
+        let perRow = Int((Double(columns.count) / Double(rows)).rounded(.up))
+        func row(_ items: ArraySlice<Pane>) -> Node {
+            items.count == 1 ? .pane(items.first!)
+                : .split(Split(id: UUID(), axis: .horizontal, items: items.map { .pane($0) },
+                               fractions: Array(repeating: 1 / CGFloat(items.count), count: items.count)))
+        }
+        let lines = stride(from: 0, to: columns.count, by: perRow).map { row(columns[$0..<min($0 + perRow, columns.count)]) }
+        root = lines.count == 1 ? lines[0]
+            : .split(Split(id: UUID(), axis: .vertical, items: lines, fractions: Array(repeating: 1 / CGFloat(lines.count), count: lines.count)))
+        focusID = columns[0].id
+        for key in order { RestoredPanes.picked?(key) }
+    }
+    #endif
+
     /// 把一块一分为二，新的一半在 edge 那边、放 key（空 = 先选会话），新的一半成为当前块。块数到顶了返回 nil
     @discardableResult
     func split(_ id: UUID, edge: Edge, key: String?) -> UUID? {
@@ -784,11 +825,7 @@ public final class ChatPanes: KLObservable {
         saving = nil
         guard let store, let data = try? JSONEncoder().encode(Saved(root: Self.stored(root), focus: focusID)) else { return }
         store.defaults.set(data, forKey: store.key)
-        onSave?()
     }
-
-    /// 存完以后（Mac 标签组跟着给正显示的那组存一份副本）
-    var onSave: (() -> Void)?
 
     /// 拖分隔条时每一帧都在变：停下半秒再存
     private func scheduleSave() {
@@ -832,9 +869,9 @@ public final class ChatPanes: KLObservable {
         return normalized(root)
     }
 
-    // MARK: 标签组（整套分屏换一套，Mac）
+    // MARK: 整套分屏换一套（Mac 切项目）
 
-    /// 现在的分屏（怎么分、每块开着哪些标签、比例、当前块）存成一份：切到别的标签组前存下
+    /// 现在的分屏（怎么分、每块开着哪些标签、比例、当前块）存成一份：切到别的项目前存下
     func layout() -> Data? { try? JSONEncoder().encode(Saved(root: Self.stored(root), focus: focusID)) }
 
     /// 存着的一份分屏里把标签 old 换成 new（位置不动）；这份里没有 old 就返回 nil。
@@ -860,7 +897,7 @@ public final class ChatPanes: KLObservable {
     #if os(macOS)
     // MARK: 切走的那几套先留着不拆（Mac）
 
-    /// 切走的一套分屏（切项目、切会话组）：视图留着不拆，只是藏起来、不接鼠标、对话内容冻住（见 ChatPanesView.spaces、paneDormant）。
+    /// 切走的一套分屏（切项目）：视图留着不拆，只是藏起来、不接鼠标、对话内容冻住（见 ChatPanesView.spaces、paneDormant）。
     /// 12-02 反馈：多列时切项目标签要等一小会儿——实测每个项目三列长对话，切一次主线程一轮卡 0.4–0.5 秒，全花在把每列对话重新建一遍、排一遍上；
     /// 留着以后切回来只是把它重新显示出来。size = 切走时整个分屏的大小：藏着的时候按它排着，窗口变大变小不跟着重排
     struct Warm: Identifiable {
@@ -869,7 +906,7 @@ public final class ChatPanes: KLObservable {
         let size: CGSize
         let since: Date
     }
-    /// 正显示的这套是谁的（"p:<项目 id>"、"g:<会话组 id>"；空 = 不分套，切走时不留）
+    /// 正显示的这套是谁的（"p:<项目 id>"；空 = 不分套，切走时不留）
     @Tracked private(set) var spaceID = ""
     /// 每套一个「藏没藏着」的开关，经环境给到里面的视图（paneSpace）。不直接把 Bool 放进环境：环境里的值一变，
     /// 整套几百行消息的环境都要重传一遍（切一次多花一百多毫秒）；放一个不变的对象，只有真读它的那几处跟着变
@@ -957,7 +994,7 @@ public final class ChatPanes: KLObservable {
             root = node
             let ids = panes.map(\.id)
             focusID = ids.contains(saved.focus) ? saved.focus : ids[0]
-            RestoredPanes.note(panes.compactMap(\.key))   // 切项目 / 标签组换回的那套：不算点开过
+            RestoredPanes.note(panes.compactMap(\.key))   // 切项目换回的那套：不算点开过
         } else {
             let pane = Pane(id: UUID(), key: nil)
             root = .pane(pane)
@@ -983,47 +1020,6 @@ public final class ChatPanes: KLObservable {
         hoveredTabs = []
         if peek != nil { peek = nil }
         #endif
-    }
-
-    /// 在最右边加一列放这个会话（标签组里加会话 = 多一列，11-10：组里的会话多列摆出来）；已经开着就切过去，空白时直接放进去
-    func appendColumn(_ key: String) {
-        if let open = pane(holding: key) { activate(open.id, key); return }
-        if isPristine { setKey(focusID, key); return }
-        let new = Pane(id: UUID(), key: key)
-        if case .split(var split) = root, split.axis == .horizontal {
-            let n = CGFloat(split.items.count)
-            split.fractions = split.fractions.map { $0 * n / (n + 1) }
-            split.items.append(.pane(new))
-            split.fractions.append(1 / (n + 1))
-            root = .split(split)
-        } else {
-            root = .split(Split(id: UUID(), axis: .horizontal, items: [root, .pane(new)], fractions: [0.5, 0.5]))
-        }
-        focusID = new.id
-    }
-
-    /// 每个标签各占一列、平分（标签组右键「每个会话一列」）：按现在的先后（从左上到右下、块里从左到右），当前会话还是当前块
-    func arrangeColumns() {
-        guard keys.count > 1 else { return }
-        let current = focused
-        // 每块正显示的那个留在原来的块里（块 id 不变，SwiftUI 不用重建它的对话），别的标签各开一块新的
-        let items: [Node] = panes.flatMap { pane in pane.tabs.map { key in Node.pane(Pane(id: key == pane.key ? pane.id : UUID(), key: key)) } }
-        root = .split(Split(id: UUID(), axis: .horizontal, items: items, fractions: Array(repeating: 1 / CGFloat(items.count), count: items.count)))
-        focusID = items.first { if case .pane(let p) = $0 { return p.key == current } else { return false } }?.id ?? items[0].id
-    }
-
-    /// 改一份存着的分屏（不是正显示的那套）：读进一份不画的分屏里改完再存回去
-    static func edited(_ data: Data?, _ change: (ChatPanes) -> Void) -> Data? {
-        let scratch = ChatPanes()
-        scratch.load(data)
-        change(scratch)
-        return scratch.layout()
-    }
-
-    /// 存着的那份里开着哪些会话（从左上到右下）
-    static func keys(in data: Data?) -> [String] {
-        guard let data, let saved = try? JSONDecoder().decode(Saved.self, from: data), let node = restored(saved.root) else { return [] }
-        return leaves(node).flatMap(\.tabs)
     }
 
     // MARK: 树的操作
@@ -1215,6 +1211,14 @@ final class SpaceState: KLObservable {
     @Tracked var dormant = false
 }
 
+/// 每秒走一格的时钟（「正在工作」计时、任务进展条）：起点对齐整秒，几列同时在跑时合成同一次刷新，不各走各的相位——
+/// 原来各自从出现那一刻起算，四五个计时错开着走，一秒里整窗要更新好几次（12-03 追踪 Mac 版）。
+/// 藏着的那套分屏里（Mac 保活，见 ChatPanes.Warm）一小时才走一格：没人看，切回来时按现在的时间重画
+enum SecondTick {
+    private static let origin = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970))
+    static func schedule(hidden: Bool) -> PeriodicTimelineSchedule { .periodic(from: origin, by: hidden ? 3600 : 1) }
+}
+
 extension EnvironmentValues {
     @Entry var chatPane: ChatPaneContext?
     /// 这一块所在的那套分屏（见 SpaceState；不在 Mac 主窗口的分屏里是 nil）
@@ -1225,7 +1229,7 @@ extension EnvironmentValues {
     @Entry var paneAccessory: TarsPaneAccessory?
     /// 分屏铺进了窗口工具栏那一带（Mac 主窗口）：工具栏多高。最上面一排的标题条往上长到窗口顶
     @Entry var paneBand: CGFloat = 0
-    /// 顶上那排项目 / 会话组单独占了一行（画在分屏外面）：最上面一排标题条少往上长这么多，分屏的分隔线就不会穿过那一行
+    /// 顶上那排项目单独占了一行（画在分屏外面）：最上面一排标题条少往上长这么多，分屏的分隔线就不会穿过那一行
     @Entry var paneRiseTaken: CGFloat = 0
     #endif
 }
@@ -1451,7 +1455,7 @@ struct ChatPanesView<Content: View>: KLView {
     #if os(macOS)
     /// 窗口标题栏 + 工具栏多高
     @State private var band: CGFloat = 52
-    /// 窗口左上角的红绿灯：左边栏收起、分屏贴着窗口左边时，顶上那排会话组让开
+    /// 窗口左上角的红绿灯：左边栏收起、分屏贴着窗口左边时，顶上那排项目让开
     @State private var lightsInset: CGFloat = 0
     #endif
 
@@ -1477,7 +1481,7 @@ struct ChatPanesView<Content: View>: KLView {
 
     @ViewBuilder private var tree: some View {
         #if KITELINE_MAC
-        // 顶上那排项目 / 会话组是独立的一行（11-25 反馈：分屏之间的分隔线不要穿到这一行里）：画在分屏上面，分屏整个排在它下面
+        // 顶上那排项目是独立的一行（11-25 反馈：分屏之间的分隔线不要穿到这一行里）：画在分屏上面，分屏整个排在它下面
         if let strip = stripHeight {
             // 那一排照旧浮在最上面画（直接放进 VStack 里时横向滚动视图整个画不出来，11-25 自测），VStack 里只占住它的高
             VStack(spacing: 0) {
@@ -1503,8 +1507,7 @@ struct ChatPanesView<Content: View>: KLView {
     private var stripHeight: CGFloat? {
         let rise = fillsTitlebar ? PaneHeader.rise(band: band, panes: panes) : 0
         guard panes === KitelineKit.panes, rise >= PaneHeader.groupStrip else { return nil }
-        let groups = KitelineKit.tabGroupsInTitlebar && KitelineKit.tabGroupCount > 0
-        guard groups || (KitelineKit.showsProjectStrip && KitelineKit.projectStrip != nil) else { return nil }
+        guard KitelineKit.showsProjectStrip, KitelineKit.projectStrip != nil else { return nil }
         return rise - 1
     }
     #endif
@@ -1538,7 +1541,7 @@ struct ChatPanesView<Content: View>: KLView {
             }
     }
 
-    /// 正显示的那套分屏。Mac：切走的那几套（切项目、切会话组，见 ChatPanes.Warm）也留在这儿、叠在底下藏着——
+    /// 正显示的那套分屏。Mac：切走的那几套（切项目，见 ChatPanes.Warm）也留在这儿、叠在底下藏着——
     /// 同一个 ForEach 里按「谁的一套」认，切回来时 SwiftUI 认得出是原来那批视图，直接显示，不用把每列对话重建、重排一遍
     @ViewBuilder private var spaces: some View {
         #if os(macOS)
@@ -1579,16 +1582,12 @@ struct ChatPanesView<Content: View>: KLView {
     #endif
 
     #if KITELINE_MAC
-    /// 会话组：一排倒挂在窗口顶边的组标签，横跨整个分屏那么宽（最上面一排各块的标签栏都往上留出了这一带，见 PaneHeader.rise）。
-    /// 挂在整个分屏上，不挂在最左上那一块里：那一块窄了，组标签就只剩一两个看得见（11-19）。
-    /// 顶上那一带不够高（没铺进工具栏）时不画，最左上那一块的标签栏最前面退回色块菜单
+    /// 新版界面顶上那排项目：横跨整个分屏那么宽（最上面一排各块的标签栏都往上留出了这一带，见 PaneHeader.rise）。
+    /// 挂在整个分屏上，不挂在最左上那一块里：那一块窄了，就只剩一两个看得见（11-19）。顶上那一带不够高（没铺进工具栏）时不画
     @ViewBuilder
     private var groupStrip: some View {
         let rise = fillsTitlebar ? PaneHeader.rise(band: band, panes: panes) : 0
-        if KitelineKit.tabGroupsInTitlebar, panes === KitelineKit.panes, KitelineKit.tabGroupCount > 0, rise >= PaneHeader.groupStrip {
-            TarsTabGroupStrip(height: rise - 1)
-                .padding(.leading, 6 + lightsInset).padding(.trailing, 6)
-        } else if KitelineKit.showsProjectStrip, panes === KitelineKit.panes, rise >= PaneHeader.groupStrip, let strip = KitelineKit.projectStrip {
+        if KitelineKit.showsProjectStrip, panes === KitelineKit.panes, rise >= PaneHeader.groupStrip, let strip = KitelineKit.projectStrip {
             // 新版界面：这一排是项目（点了切项目，中间的标签整套跟着换，见 ProjectSpaces）
             strip(rise - 1)
                 .padding(.leading, 6 + lightsInset).padding(.trailing, 6 + KitelineKit.panes.trailingReserve)
@@ -2091,10 +2090,6 @@ private struct PaneHeader: KLView {
         // 指着展开了一个标签：会话和分屏的按钮先收进「更多」、「+」也收起，地方让给它（标签按平时的档算宽度，展开的时候不跟着变）
         let expand = panes.peek.flatMap { $0.pane == pane.id ? entries.firstIndex(of: $0.key.isEmpty ? nil : $0.key) : nil }
         return HStack(alignment: .bottom, spacing: 4) {
-            #if KITELINE_MAC
-            // 顶上放不下倒挂的组标签（工具栏那一带太矮）时，退回标签栏最前面的色块菜单
-            if showsGroupChip, !showsGroupStrip { TarsTabGroupChip().frame(height: Self.tabRow) }
-            #endif
             // 标签占按钮剩下的地方（靠左）；按钮保持完整
             tabs(several: several, level: level, expand: expand)
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
@@ -2127,12 +2122,8 @@ private struct PaneHeader: KLView {
             ZStack(alignment: .bottom) {
                 Theme.chatBackground
                 MacPalette.tabStrip
-                // 标签栏底边一道细线，正显示的标签盖住自己那一段（和下面的对话连成一片）；正显示标签组时是组的颜色
-                if let groupTint {
-                    Rectangle().fill(groupTint).frame(height: 2)
-                } else {
-                    Rectangle().fill(MacPalette.separator).frame(height: 0.5)
-                }
+                // 标签栏底边一道细线，正显示的标签盖住自己那一段（和下面的对话连成一片）
+                Rectangle().fill(MacPalette.separator).frame(height: 0.5)
             }
             // 空白处：按住拖窗口、双击缩放（工具栏那一带被标签栏占了）
             .modifier(WindowDragArea())
@@ -2155,46 +2146,31 @@ private struct PaneHeader: KLView {
 
     /// 最上面一排往上长到窗口顶（工具栏那一带）多出来的高；多 1 点：对话的滚动视图贴着工具栏底边时会往上伸到工具栏底下，盖住标签栏
     private var rise: CGFloat { max(0, fullRise - riseTaken) }
-    /// 连顶上那排项目 / 会话组在内往上长的高（那一排单独画在分屏上面时，标题条自己只长剩下的）
+    /// 连顶上那排项目在内往上长的高（那一排单独画在分屏上面时，标题条自己只长剩下的）
     private var fullRise: CGFloat { atTop ? Self.rise(band: paneBand, panes: panes) : 0 }
 
-    /// band：窗口标题栏 + 工具栏多高（没铺进工具栏时是 0）。整个分屏顶上那排会话组也按这个高度画（ChatPanesView.groupStrip）
+    /// band：窗口标题栏 + 工具栏多高（没铺进工具栏时是 0）。整个分屏顶上那排项目也按这个高度画（ChatPanesView.groupStrip）
     static func rise(band: CGFloat, panes: ChatPanes) -> CGFloat {
         guard band > 0 else { return 0 }
         let base = max(0, band - tabRow) + 1
         #if KITELINE_MAC
-        // 有会话组时顶上留够一排倒挂组标签的高（最上面一排的各块一起加高，标签栏照样齐平）
-        if KitelineKit.tabGroupsInTitlebar, panes === KitelineKit.panes, KitelineKit.tabGroupCount > 0 { return max(base, groupStrip + 1) }
-        // 新版界面顶上那排项目同样留高
+        // 新版界面顶上那排项目：留够一排的高（最上面一排的各块一起加高，标签栏照样齐平）
         if KitelineKit.showsProjectStrip, panes === KitelineKit.panes { return max(base, groupStrip + 1) }
         #endif
         return base
     }
-    /// 倒挂在窗口顶边的会话组标签那一排的高
+    /// 倒挂在窗口顶边的那排项目的高
     static let groupStrip: CGFloat = 24
 
     /// 标签：开着的会话，再加上 nil = 「选择会话」新标签（点了「+」、或空的一块）
     private var entries: [String?] { pane.tabs.map(Optional.some) + (pane.key == nil ? [nil] : []) }
 
     /// 按钮放到第 level 档时，标签一共能有多宽
-    private func tabRoom(_ level: Int) -> CGFloat { max(0, width - 12 - lightsInset - trailInset - actionsWidth(level) - 30 - groupChipWidth) }
+    private func tabRoom(_ level: Int) -> CGFloat { max(0, width - 12 - lightsInset - trailInset - actionsWidth(level) - 30) }
 
     /// 贴着窗口右上角时右边让出来的宽度（工具栏最右边主程序的按钮）
     /// 新版界面顶上那排项目单独成行时，右上角的按钮在那一行里（那一排自己让位），标签栏不用让；经典版按钮在标签栏这一行，照让
     private var trailInset: CGFloat { atTrailingCorner && !(riseTaken > 0 && KitelineKit.showsProjectStrip) ? panes.trailingReserve : 0 }
-
-    #if KITELINE_MAC
-    /// 主窗口最左上那一块：标签栏最前面放标签组的色块组名（同 Edge 标签栏上的组名），点开切组、改名改色
-    private var showsGroupChip: Bool { KitelineKit.tabGroupsInTitlebar && panes === KitelineKit.panes && KitelineKit.tabGroupCount > 0 && panes.panes.first?.id == pane.id }
-    /// 标签栏上面那一带够高就把组画成一排倒挂在窗口顶边的标签（横跨整个分屏，由 ChatPanesView.groupStrip 画）；不够高退回色块菜单
-    private var showsGroupStrip: Bool { showsGroupChip && fullRise >= Self.groupStrip }
-    private var groupChipWidth: CGFloat { showsGroupChip && !showsGroupStrip ? 112 : 0 }
-    /// 正显示某个标签组时，标签栏底边那道线用组的颜色（同 Edge 组里标签下面的色线）
-    private var groupTint: Color? { KitelineKit.tabGroupsInTitlebar && panes === KitelineKit.panes ? KitelineKit.activeTabGroupTint : nil }
-    #else
-    private var groupChipWidth: CGFloat { 0 }
-    private var groupTint: Color? { nil }
-    #endif
 
     /// 一排标签 + 「+」。标签按标题的宽度来（最宽 240），放不下时一起变窄，窄到 96 还放不下就横着滚。
     /// expand：指着展开的是第几个（它按完整标题变宽，见 TabsLayout）
@@ -2483,10 +2459,6 @@ private struct PaneTab: KLView {
                 Button(L("移到右侧分屏")) { panes.drop(key, from: pane.id, on: pane.id, zone: .trailing) }
                 Button(L("移到下方分屏")) { panes.drop(key, from: pane.id, on: pane.id, zone: .bottom) }
             }
-            #if KITELINE_MAC
-            // 主窗口的分屏才有标签组（世界模式里浮着的那张卡片不是）
-            if panes === KitelineKit.panes { TarsTabGroupMenu(key: key, moving: true) }
-            #endif
             if let id = GroupKey.id(key) {
                 Divider()
                 GroupPaneMenu(id: id, folded: false)
@@ -3429,7 +3401,7 @@ final class PressWatcherView: NSView {
 #endif
 
 #if os(macOS)
-/// 换了一套分屏（切项目、切会话组）：窗口的输入焦点先收回来。切走的那套视图留着（见 ChatPanes.Warm），
+/// 换了一套分屏（切项目）：窗口的输入焦点先收回来。切走的那套视图留着（见 ChatPanes.Warm），
 /// 它里面正打着字的输入框、终端不收的话，接着敲的键会进到看不见的那套里；正显示的当前块随后自己再要焦点（MacComposer）
 private struct SpaceFocusReset: NSViewRepresentable {
     let space: String
@@ -3459,6 +3431,15 @@ private struct SpaceFocusReset: NSViewRepresentable {
 extension KitelineKit {
     /// Mac 主窗口右边的分屏（左边栏选中的是当前块的会话）
     public static let panes = ChatPanes()
+
+    /// 自测用：亮着未读红点的会话、开着的会话（unread 步骤；12-05 改了开着的对话多久记一次「看过」后核对红点）
+    public static var unreadSummary: String {
+        guard let model = KitelineKit.model else { return "没有 model" }
+        let unread = model.sessions.filter { model.isUnread($0) }.map(\.title)
+        let open = model.sessions.filter { model.isOpen($0.key) }.map(\.title)
+        let busy = model.sessions.filter(\.isBusy).map(\.title)
+        return "未读 \(unread.sorted())；开着 \(open.sorted())；在忙 \(busy.sorted())"
+    }
 
     /// 自测用：切走后留着的那几套分屏（见 ChatPanes.Warm）——正显示的是哪套、留着哪几套各几个会话、对话页占用、弹着几个面板
     public static var warmSummary: String {

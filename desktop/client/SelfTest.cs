@@ -14,6 +14,7 @@ namespace Kiteline;
 
 /// 自测（同 Mac 版 SelfTest）：离屏起一个主窗口连本机后台，按步骤操作、截图（没有屏幕的机器上也能跑）。
 ///   --render <png> [--dark] [--lang en] [--size 1120x760] [--steps "title:首页卡片间距;wait:2;shot:a.png;select:@today;shot:b.png"]
+///   （--steps @步骤文件.txt：从 UTF-8 文件读，一行一步）
 /// 不读写这台电脑上的偏好（截图之间互不影响）
 static class SelfTest
 {
@@ -23,6 +24,9 @@ static class SelfTest
         var png = Arg("--render") ?? "shot.png";
         var size = (Arg("--size") ?? "1120x760").Split('x').Select(double.Parse).ToArray();
         var steps = Arg("--steps") ?? $"wait:3;shot:{png}";
+        // --steps @文件：从 UTF-8 文件读步骤（经 ssh 往 Windows 传中文参数会乱码），一行一步或分号隔开，# 开头的行跳过
+        if (steps.StartsWith('@') && File.Exists(steps[1..]))
+            steps = string.Join(";", File.ReadAllLines(steps[1..]).Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith('#')));
 
         AppBuilder.Configure<App>().UseSkia().UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false }).SetupWithoutStarting();
         Window.WindowOpenedEvent.AddClassHandler<Window>((w, _) => { if (!opened.Contains(w)) opened.Add(w); });
@@ -56,13 +60,10 @@ static class SelfTest
                 // warm 打印留着几套、对话页几份（几份停着）；warm:limit:<几套>（0 = 不留，当基线）、warm:keep:<秒>
                 case "swbench":
                 {
-                    // swbench:group:<会话组名>：切会话组（经典界面）
-                    var benchGroup = arg.StartsWith("group:") ? TabGroupState.Shared.Items.FirstOrDefault(x => x.Name == arg[6..])?.Id : null;
-                    var target = benchGroup is not null ? "" : arg == "off" ? "" : Model.ProjectList.Items.FirstOrDefault(x => x.Name == arg)?.Id;
-                    if (target is null || (arg.StartsWith("group:") && benchGroup is null)) { Console.WriteLine("[capture] swbench：没有 " + arg); break; }
+                    var target = arg == "off" ? "" : Model.ProjectList.Items.FirstOrDefault(x => x.Name == arg)?.Id;
+                    if (target is null) { Console.WriteLine("[capture] swbench：没有 " + arg); break; }
                     var benchWatch = System.Diagnostics.Stopwatch.StartNew();
-                    if (benchGroup is not null) TabGroupState.Shared.Activate(benchGroup);
-                    else { Model.Layout.OpenProject = target; Model.ProjectSpaces.Switch(target); }
+                    Model.Layout.OpenProject = target; Model.ProjectSpaces.Switch(target);
                     Dispatcher.UIThread.RunJobs();
                     var layoutMs = benchWatch.Elapsed.TotalMilliseconds;   // 切换 + 建 / 换对话页 + 排版
                     AvaloniaHeadlessPlatform.ForceRenderTimerTick(); Dispatcher.UIThread.RunJobs();
@@ -126,26 +127,19 @@ static class SelfTest
                     foreach (var bar in bars) Console.WriteLine($"[capture] 额度面板：{bar.HoverReport()}");
                     break;
                 }
+                // 工单窗口（12-03）：desk = 打开；desk:tab:convs|tickets|settings、desk:conv:<名字或 id>、desk:ticket:T-0001、desk:pick:T-0001、
+                // desk:complete（勾着的标记完成，弹确认框）、desk:side（并排接待）、desk:say:<文字>（以客服身份插话）、desk:upload:<路径>（同选了这个文件发给提问人）、desk:close；deskshot:<png> 截工单窗口
+                case "desk":
+                    if (arg.Length == 0) { Views.DeskWindow.Open(); Pump(1.5); }
+                    else if (arg == "close") Views.DeskWindow.Current?.Close();
+                    else { Views.DeskWindow.SelfTest(arg); Pump(0.8); }
+                    break;
+                case "deskshot":
+                    Pump(0.6);
+                    if (Views.DeskWindow.Current is Window deskWindow) Shot(deskWindow, arg); else Console.Error.WriteLine("工单窗口没开");
+                    break;
                 case "popup": Views.PagePopup.Show(arg == "usage" ? Model.MainModel.UsageId : Model.MainModel.TodayId); break;
-                case "tab": main.ListTab = arg; break;                                                          // 左边栏页签：sessions / groups / tabgroups
-                // tabgroup:new:<名>:<会话标题,会话标题>：建一个会话组（同 Mac 的自测步骤）
-                case "tabgroup" when arg.StartsWith("new:"):
-                {
-                    var spec = arg[4..].Split(':', 2);
-                    var groupKeys = (spec.Length > 1 ? spec[1] : "").Split(',').Select(t => model.Sessions.FirstOrDefault(x => x.Title == t)?.Key).OfType<string>().ToList();
-                    Console.WriteLine($"[capture] 建会话组 {spec[0]}（{groupKeys.Count} 个会话）：{TabGroupState.Shared.Create(spec[0], groupKeys)}");
-                    break;
-                }
-                // tabgroup:dump：各组现在有哪些会话（* = 正显示的那组）
-                case "tabgroup" when arg == "dump":
-                    Console.WriteLine("[capture] 会话组：" + string.Join(" | ", TabGroupState.Shared.Items.Select(x => (x.Id == TabGroupState.Shared.Active ? "*" : "") + x.Name + "[" +
-                        string.Join(",", x.Keys.Select(k => model.Sessions.FirstOrDefault(y => y.Key == k)?.Title ?? "?")) + "]")));
-                    break;
-                case "tabgroup": if (TabGroupState.Shared.Items.FirstOrDefault(x => x.Name == arg) is { } tg) TabGroupState.Shared.Activate(tg.Id); break;   // 切到这组（按名字）
-                case "tabcolor": { var parts2 = arg.Split(':'); if (TabGroupState.Shared.Items.FirstOrDefault(x => x.Name == parts2[0]) is { } tc) TabGroupState.Shared.Update(tc.Id, tc.Name, parts2[1]); break; }   // 改组的颜色（组名:颜色id）
-                case "tabedit": if (TabGroupState.Shared.Items.FirstOrDefault(x => x.Name == arg) is { } tEd) TabGroupEdit.Open(tEd.Id); break;   // 打开编辑弹窗
-                case "tabpicker": TabGroupPicker.Open(null, []); break;   // 打开「新建会话组」选会话弹窗
-                case "tabexpand": if (TabGroupState.Shared.Items.FirstOrDefault(x => x.Name == arg) is { } te) TabGroupState.Shared.ToggleExpanded(te.Id); break;   // 展开 / 收起这组
+                case "tab": main.ListTab = arg; break;                                                          // 左边栏页签：sessions / groups
                 case "groupmembers": Views.GroupChatPage.StartWithMembers = true; break;   // 之后打开的群聊页直接展开成员面板
                 case "grouppick": Views.GroupPicker.Open([], null); break;                  // 点「建群」：拉群面板（什么都没勾）
                 // 第一个群的输入栏（同会话的输入栏）：groupattach:<图片路径>[*张数] = 附图（同粘贴截图）；groupsend:<文字> = 打字后点发送；grouptype:<文字> = 只填字（看 @ 浮层）
@@ -181,6 +175,33 @@ static class SelfTest
                     break;
                 case "split" or "splitdown":
                     if (model.Sessions.FirstOrDefault(x => x.Title == arg) is SessionInfo t) SessionMenu.OpenSplit(t.Key, name == "splitdown");
+                    break;
+                // 侧栏多选（12-06）：mclick:ctrl|shift|none:<会话标题>，同按着 Ctrl / Shift 点侧栏那一行（顺序按左边栏里的会话行）
+                case "mclick":
+                    {
+                        var mparts = arg.Split(':', 2);
+                        if (mparts.Length == 2 && model.Sessions.FirstOrDefault(x => x.Title == mparts[1]) is SessionInfo mc)
+                        {
+                            var order = window.GetVisualDescendants().OfType<Views.SessionRowView>().Select(r => r.ShownKey).OfType<string>().Distinct().ToList();
+                            main.Click(mc.Key, order.Count > 0 ? order : model.Sessions.Select(x => x.Key).ToList(), mparts[0] == "ctrl", mparts[0] == "shift");
+                            Pump(0.3);
+                            Console.WriteLine("[capture] 多选：" + string.Join("、", main.Multi.Select(k => model.Session(k)?.Title)) + $"（行序 {order.Count} 行）");
+                        }
+                        else Console.WriteLine($"[capture] 没找到会话「{arg}」");
+                        break;
+                    }
+                // batchdump:<会话标题>：在多选里右键这一行，打出批量菜单的各项
+                case "batchdump":
+                    if (model.Sessions.FirstOrDefault(x => x.Title == arg) is SessionInfo bd)
+                        Console.WriteLine("[capture] 批量菜单：" + string.Join(" / ", SessionMenu.Items(model, main, bd.Key, batchable: true).Select(c => c is MenuItem mi ? mi.Header?.ToString() + (mi.IsEnabled ? "" : "（灰）") : "—")));
+                    break;
+                // sidebyside：多选的几个并排打开（同右键「并排打开」）
+                case "sidebyside": main.OpenSideBySide(main.Multi.ToList()); Pump(0.5); Console.WriteLine($"[capture] 分屏：{ChatPanes.Shared.Summary}"); break;
+                // menudump:<会话标题>：打出这个会话右键菜单的各项（核对菜单里有什么、没什么）
+                case "menudump":
+                    if (model.Sessions.FirstOrDefault(x => x.Title == arg) is SessionInfo md)
+                        Console.WriteLine("[capture] 会话菜单：" + string.Join(" / ", SessionMenu.Items(model, main, md.Key).Select(c => c is MenuItem mi ? mi.Header?.ToString() ?? "" : "—")));
+                    else Console.WriteLine($"[capture] 没找到会话「{arg}」");
                     break;
                 case "query": main.Query = arg; break;
                 // 会话浏览器画面放多大：browser:half / session / app / fullscreen / mini（对当前选中的会话）；browser:control 接管；collapse / expand 小窗收起成小圆钮、恢复
@@ -262,6 +283,44 @@ static class SelfTest
                     }
                     break;
                 // composerenter：输入框空着时按回车（Composer.Send），测「强插排队的第一条」跳过还在发送中的
+                // chipmenu:<按钮上的字>|<菜单项>[|<子菜单项>]：点开按钮挂的下拉菜单（Menu()），按标题点其中一项（子菜单里的写第三段）
+                case "chipmenu":
+                {
+                    var cmParts = arg.Split('|');
+                    var chip = Windows().Reverse().SelectMany(w => w.GetVisualDescendants().OfType<Tap>())
+                        .FirstOrDefault(t => t.IsEffectivelyVisible && t.GetVisualDescendants().OfType<TextBlock>().Any(b => b.Text == cmParts[0]));
+                    if (chip?.ContextMenu is not { } cm) { Console.WriteLine($"[capture] 没找到带菜单的按钮「{cmParts[0]}」"); break; }
+                    if (cm.Tag is Action fill) fill();
+                    var items = cm.Items.OfType<MenuItem>().ToList();
+                    var hit = items.FirstOrDefault(i => i.Header?.ToString() == cmParts[1]);
+                    if (hit is not null && cmParts.Length > 2) hit = hit.Items.OfType<MenuItem>().FirstOrDefault(i => i.Header?.ToString() == cmParts[2]);
+                    Console.WriteLine(hit is null ? $"[capture] 菜单里没有「{string.Join(" > ", cmParts[1..])}」：{string.Join(" / ", items.Select(i => i.Header))}"
+                                                  : $"[capture] 点了菜单「{string.Join(" > ", cmParts)}」");
+                    hit?.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
+                    break;
+                }
+                // dialogtype:<文字>：往最上面那个弹窗的第一个输入框里写字（写目标这类）
+                case "dialogtype":
+                {
+                    var dlgBox = (Views.Dialog.Last as Window)?.GetVisualDescendants().OfType<TextBox>().FirstOrDefault(t => t.IsEffectivelyVisible);
+                    if (dlgBox is not null) dlgBox.Text = arg;
+                    Console.WriteLine(dlgBox is null ? "[capture] 弹窗里没有输入框" : $"[capture] 弹窗里写了「{arg}」");
+                    break;
+                }
+                // dialogfill:<第几个，从 0 起>:<文字>：往最上面那个弹窗的第 N 个输入框写字（引导式添加服务器这类多栏表单）
+                case "dialogfill":
+                {
+                    var fillParts = arg.Split(':', 2);
+                    var boxes = (Views.Dialog.Last as Window)?.GetVisualDescendants().OfType<TextBox>().Where(t => t.IsEffectivelyVisible).ToList() ?? [];
+                    var at = int.Parse(fillParts[0]);
+                    if (at < boxes.Count && fillParts.Length > 1) boxes[at].Text = fillParts[1];
+                    Console.WriteLine(at < boxes.Count ? $"[capture] 弹窗第 {at} 个输入框写了字" : $"[capture] 弹窗里只有 {boxes.Count} 个输入框");
+                    break;
+                }
+                // composerfill:<文字>：往当前对话页的输入框里写字（不发送）
+                case "composerfill":
+                    window.GetVisualDescendants().OfType<Views.Composer>().FirstOrDefault(c => c.IsEffectivelyVisible)?.Fill(arg);
+                    break;
                 case "composerenter":
                 {
                     var composer = window.GetVisualDescendants().OfType<Views.Composer>().FirstOrDefault(c => c.IsEffectivelyVisible);
@@ -385,6 +444,13 @@ static class SelfTest
                     Pump(4);
                     break;
                 case "onboardingshot": Pump(0.4); if (Views.OnboardingWindow.Current is Window onboarding) Shot(onboarding, arg); break;
+                // 「多 Agent 协作」教程：teamguide:<第几页，0～4>，teamguideshot:<png> 截它；teamguidestart 走「开始组队」（关掉教程、打开拉群面板）
+                // 工单使用说明：deskguide:<第几页，0～4>，deskguideshot:<png> 截它；deskguidehide 勾「不再提示」
+                case "deskguide": Views.DeskGuideWindow.Open(int.Parse(arg)); Pump(1.5); break;
+                case "deskguideshot": Pump(0.4); if (Views.DeskGuideWindow.Current is Window deskGuide) Shot(deskGuide, arg); break;
+                case "teamguide": Views.TeamGuideWindow.Open(int.Parse(arg)); Pump(1.5); break;
+                case "teamguideshot": Pump(0.4); if (Views.TeamGuideWindow.Current is Window guide) Shot(guide, arg); break;
+                case "teamguidestart": (Views.TeamGuideWindow.Current as Views.TeamGuideWindow)?.StartTeam(); Pump(1.5); break;
                 // 放一只纸鸢：peerfly:发信标题>收信标题（按会话标题找 key；收信写不存在的标题 = 对方不在列表里，看「发给」小胶囊）
                 case "peerfly":
                     var ends = arg.Split('>');
@@ -521,6 +587,34 @@ static class SelfTest
                     }
                     break;
                 case "tree": Tree(window, arg); break;
+                // checks：打印最上层弹窗（没有就主窗口）里每个勾选框的文字、勾没勾、能不能点（新任务的「使用 Git 控制版本」等）
+                case "checks":
+                    Pump(0.4);
+                    foreach (var check in ((Control?)Views.Dialog.Last ?? window).GetVisualDescendants().OfType<CheckBox>())
+                        Console.Error.WriteLine($"[selftest] 勾选框「{(check.Content as TextBlock)?.Text ?? check.Content?.ToString()}」 checked={check.IsChecked} enabled={check.IsEnabled} visible={check.IsVisible}");
+                    break;
+                // checkset:<勾选框的字>=0|1：改最上层弹窗里的勾选框（灰掉的不改，打印出来）
+                case "checkset":
+                    var checkArg = arg.Split('=');
+                    foreach (var check in ((Control?)Views.Dialog.Last ?? window).GetVisualDescendants().OfType<CheckBox>()
+                                 .Where(c => ((c.Content as TextBlock)?.Text ?? "") == checkArg[0]))
+                    {
+                        if (check.IsEnabled) check.IsChecked = checkArg.Length > 1 && checkArg[1] == "1";
+                        Console.Error.WriteLine($"[selftest] checkset {checkArg[0]} → checked={check.IsChecked} enabled={check.IsEnabled}");
+                    }
+                    break;
+                // dialogsend:<文字>：在最上层弹窗的第一个输入框里填字、按 Ctrl+Enter（新任务「开始」）
+                case "dialogsend":
+                    if (Views.Dialog.Last is Window sendDialog && sendDialog.GetVisualDescendants().OfType<TextBox>().FirstOrDefault(t => t.IsEffectivelyVisible && t.AcceptsReturn) is { } sendBox)
+                    {
+                        sendBox.Text = arg;
+                        sendBox.Focus();
+                        Pump(0.1);
+                        sendDialog.KeyPress(Avalonia.Input.Key.Enter, Avalonia.Input.RawInputModifiers.Control, Avalonia.Input.PhysicalKey.None, null);
+                        sendDialog.KeyRelease(Avalonia.Input.Key.Enter, Avalonia.Input.RawInputModifiers.Control, Avalonia.Input.PhysicalKey.None, null);
+                    }
+                    else Console.Error.WriteLine("[selftest] dialogsend：没有弹窗或输入框");
+                    break;
                 case "scrollpos":   // 对话区滚在哪：scrollpos:<标签>
                     foreach (var view in window.GetVisualDescendants().OfType<Views.ChatView>()) Console.Error.WriteLine($"[selftest] 滚动位置 {arg}：{view.SelfTestScroll()}");
                     break;
@@ -556,6 +650,37 @@ static class SelfTest
                     Console.WriteLine(tapped is null ? $"[capture] 没找到按钮「{arg}」" : $"[capture] 点了「{arg}」");
                     tapped?.Click?.Invoke();
                     break;
+                case "taptip":
+                {
+                    // 点悬停提示是这段字的图标按钮（只有图标、没字的）：taptip:工单使用说明
+                    var tipped = Windows().Reverse().SelectMany(w => w.GetVisualDescendants().OfType<Tap>())
+                        .FirstOrDefault(t => t.IsEffectivelyVisible && ToolTip.GetTip(t) as string == arg);
+                    Console.WriteLine(tipped is null ? $"[capture] 没找到按钮「{arg}」" : $"[capture] 点了「{arg}」");
+                    tipped?.Click?.Invoke();
+                    break;
+                }
+                case "taprow":
+                {
+                    // 点某一行里的按钮：taprow:OpenCode|一键安装（行里有「OpenCode」这几个字、按钮写着「一键安装」）
+                    var rowParts = arg.Split('|', 2);
+                    var rowTap = Windows().Reverse().SelectMany(w => w.GetVisualDescendants().OfType<Tap>())
+                        .Where(t => t.IsEffectivelyVisible && t.GetVisualDescendants().OfType<TextBlock>().Any(b => b.Text == rowParts[1]))
+                        .Select(t =>
+                        {
+                            // 往上找到第一个含行名的祖先：层数最少的那个按钮才是这一行的（再往上就是整张列表了）
+                            Visual? up = t;
+                            for (var level = 0; level < 6 && up is not null; level++)
+                            {
+                                up = up.GetVisualParent();
+                                if (up?.GetVisualDescendants().OfType<TextBlock>().Any(b => b.Text == rowParts[0]) == true) return (Tap: t, Level: level);
+                            }
+                            return (Tap: t, Level: 99);
+                        })
+                        .Where(x => x.Level < 99).OrderBy(x => x.Level).Select(x => x.Tap).FirstOrDefault();
+                    Console.WriteLine(rowTap is null ? $"[capture] 没找到「{arg}」" : $"[capture] 点了「{arg}」");
+                    rowTap?.Click?.Invoke();
+                    break;
+                }
                 case "seldrag":
                 {
                     // 跨段选字：模拟鼠标从含「起点字」那段的这几个字按下，拖到含「终点字」那段的这几个字后面松开；打印选中的文字。seldrag:原因找到|这里

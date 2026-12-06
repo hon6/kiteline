@@ -30,8 +30,6 @@ enum Route: Hashable {
     /// 会话群：全部群（进行中 + 历史群）、某个群的群聊页
     case groups
     case group(String)
-    /// 标签组：组里的会话（iPhone / iPad 一次看一个）
-    case tabGroup(String)
     case schedules
     case project(ProjectInfo)
     /// 新会话（iPhone / iPad 推进 NewSessionPage，不弹面板）：带着从哪进来、定了哪个项目
@@ -49,6 +47,12 @@ enum Route: Hashable {
     case codeDiff(key: String, path: String, mode: String?, commit: String?, oldPath: String?)
     case commit(key: String, hash: String)
     case fileHistory(key: String, path: String)
+    /// 工单模式（Views/DeskViews.swift）：工单页、某位提问人的对话、某张工单
+    case desk
+    case deskConv(String)
+    case deskTicket(String)
+    /// 某位提问人对话页右上角进来的工单列表（参数是对话 id）
+    case deskTickets(String)
 
     /// Mac 面板里按 IDE 的大小打开（宽屏布局要 760 以上）
     var wideIDE: Bool {
@@ -68,6 +72,8 @@ struct NewTaskSeed: Hashable {
     var initialText: String? = nil
     var match: TaskOrigin? = nil
     var hint: String? = nil
+    /// 预选的 Agent（项目详情「新建会话」带这个项目最近在用的；这台电脑上没有就还是 Claude Code）
+    var agent: String? = nil
 }
 
 // MARK: 今日动态（/api/digest）
@@ -419,11 +425,14 @@ final class HomeStats: KLObservable {
 
 struct ProjectsReply: Decodable {
     var projects: [ProjectInfo]
+    /// 电脑上隐藏了的项目（不显示会话、不提醒）：项目页最下面「已隐藏」，可取消隐藏。老版本电脑没有这项
+    var hidden: [ProjectInfo]
     var errors: [String]
 
     init(from decoder: Decoder) throws {
         let c = try decoder.fields()
         projects = c.list("projects")
+        hidden = c.list("hiddenProjects")
         errors = c.list("errors")
     }
 }

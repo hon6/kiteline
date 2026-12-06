@@ -41,6 +41,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        // 第一次看到主窗口：弹一次「多 Agent 协作」教程（新手引导开着时等它走完）
+        TeamGuideWindowController.showOnce()
     }
 
     var isVisible: Bool { window?.isVisible == true }
@@ -135,7 +137,7 @@ struct MainView: KLView {
 /// 窗口右上角的「新版界面 / 经典界面」切换：浮在内容最上面工具栏那一带，样子同工具栏按钮（玻璃胶囊，高 36，在那一带里上下居中）。
 /// 不放进窗口工具栏：放进去要在前面垫一个弹性空位才推得到最右边，而这个空位在工具栏里是一整块横跨右侧的视图，
 /// 分屏标签栏铺进工具栏那一带时，标签上的 ×、「+」按下去被它接走、没有反应（11-20 反馈：经典界面关不掉标签、新增列点了没反应；
-/// 有会话组时标签行被顶上那排组标签压低，整行落在它上面，最明显）。标签栏右边按这个按钮实际多宽让位。
+/// 标签行被顶上那排压低时整行落在它上面，最明显）。标签栏右边按这个按钮实际多宽让位。
 /// 用法：`.overlay(alignment: .topTrailing) { LayoutSwitchCorner(model:) }` 挂在贴着窗口右上角的那一栏自己身上——
 /// 两套界面的分栏都是系统的分栏视图（NSSplitView），挂在窗口最外层的浮层会被它盖住，看不见也点不着
 struct LayoutSwitchCorner: KLView {
@@ -164,7 +166,7 @@ struct LayoutSwitchCorner: KLView {
                 // 右上角那一块标签栏让出：按钮宽 + 右边 6 + 和标签栏按钮之间留 8（中英文字数不同，按实际宽度）
                 .klOnGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0; reserve() }
                 .klOnChange(of: overTabs) { reserve() }
-                // 在标签栏那一行里上下居中（11-25）：标签栏高 36，顶边 = 往上长的高（工具栏那一带 - 36 + 1；有会话组时至少 25，
+                // 在标签栏那一行里上下居中（11-25）：标签栏高 36，顶边 = 往上长的高（工具栏那一带 - 36 + 1，
                 // 同 KitelineKit 的 PaneHeader.rise）
                 .frame(height: 36)
                 .padding(.top, tabRowTop)
@@ -175,8 +177,7 @@ struct LayoutSwitchCorner: KLView {
     }
 
     private var tabRowTop: CGFloat {
-        let base = max(0, TitlebarInset.band - 36) + 1
-        return KitelineKit.tabGroupCount > 0 ? max(base, 25) : base
+        max(0, TitlebarInset.band - 36) + 1
     }
 
     private func reserve() { KitelineKit.reserveTitlebarTrailing(overTabs ? ceil(width) + 14 : 0) }
@@ -231,8 +232,6 @@ struct MainChrome: KLViewModifier {
         .sheetPanel(isPresented: Binding(get: { model.groupSeed != nil }, set: { if !$0 { model.groupSeed = nil } })) {
             if let keys = model.groupSeed { TarsGroupPicker(keys: keys) { id in model.selection = KitelineModel.groupID(id) } }
         }
-        // 新建标签组面板（⌃⌘N、会话右键「新建标签组」）
-        .modifier(TarsTabGroupPickerHost())
         .tint(.tarsBrand)   // 选中、开关、链接都用品牌橙，不跟系统的强调色（默认蓝）
     }
 }
@@ -261,7 +260,7 @@ struct SidebarView: KLView {
     /// 现在看的页签（存的是「群」但这台电脑不支持群时回到「会话」）
     private var currentTab: String {
         switch listTab {
-        case "groups" where groupsOn, "tabgroups": return listTab
+        case "groups" where groupsOn: return listTab
         default: return "sessions"
         }
     }
@@ -275,34 +274,25 @@ struct SidebarView: KLView {
             if model.query.isEmpty, !embedded {
                 SidebarTiles(model: model).klSelectionDisabled()
             }
-            // 「会话」「群」「标签组」三个页签（11-10 起分开）：状态 / 设备 / 项目筛选和「显示方式」只在「会话」里，
-            // 「建群」在「群」里，「新建标签组」在「标签组」里。搜索时不分页签：会话和名字对得上的群一起列，免得搜群名还要先切过去
+            // 「会话」「群」两个页签（11-10 起分开；会话组 12-03 去掉了，用项目代替）：状态 / 设备 / 项目筛选和「显示方式」只在「会话」里，
+            // 建群在「群」里。搜索时不分页签：会话和名字对得上的群一起列，免得搜群名还要先切过去
             let searching = !model.query.isEmpty
             let tab = searching ? "sessions" : currentTab
             let groupsTab = tab == "groups"
             let allGroups = TarsGroupFilter(keys: nil, markedOnly: false, query: "")
-            // 改版说明（看过一次就不再出）：会话列表去哪了、会话 / 群 / 会话组有什么不同
-            if !searching {
-                ListTabsGuide(groups: groupsOn) { withAnimation(.klSnappy) { listTab = "tabgroups" } }
-                    .padding(.top, 8)
-                    .klSelectionDisabled()
-            }
             controls(base, count: shown.count, tab: tab).klSelectionDisabled()
-            if tab == "tabgroups" {
-                // 标签组：一个阶段的几个会话一组，切到哪组右边就多列显示哪组（KitelineKit/Views/TabGroups.swift）
-                TarsTabGroupSection(headerless: true).klSelectionDisabled()
-            } else if groupsTab {
+            if groupsTab {
+                // 第一行：创建多 Agent 协作群（弹拉群面板）
+                NewTeamGroupRow { model.groupSeed = [] }.klSelectionDisabled()
                 if !KitelineKit.groupSectionShown(allGroups) {
-                    Label("还没有会话群。点「建群」，或把一个会话拖到另一个会话上，让它们互相沟通。", systemImage: "person.2")
+                    Label("还没有会话群。点上面的「创建多 Agent 协作群」，或把一个会话拖到另一个会话上，让它们互相沟通。", systemImage: "person.2")
                         .font(.app(size: 11.5)).foregroundStyle(.secondary)
                         .lineLimit(nil).fixedSize(horizontal: false, vertical: true)   // 侧栏列表默认只排一行，这里要看全
                         .klSelectionDisabled()
                 }
                 TarsGroupSidebarSection(selection: $model.selection, filter: allGroups, headerless: true).klSelectionDisabled()
             } else if model.sessions.isEmpty {
-                Label("没有运行中的会话。在 VS Code 中打开 Claude Code，或在终端运行 claude。", systemImage: "moon.stars")
-                    .font(.app(size: 11.5)).foregroundStyle(.secondary)
-                    .klSelectionDisabled()
+                // 空着时的引导居中显示在列表上（下面的 overlay）；搜索时照旧列名字对得上的群
                 if searching { TarsGroupSidebarSection(selection: $model.selection, filter: groupFilter(shown)).klSelectionDisabled() }
             } else {
                 // 搜索时（或这台电脑不支持群、没有「群」页签时）群还列在会话前面
@@ -347,6 +337,9 @@ struct SidebarView: KLView {
         .overlay {
             if model.filtered.isEmpty && !model.query.isEmpty {
                 KLUnavailableView("没有匹配的会话", systemImage: "magnifyingglass")
+            } else if model.sessions.isEmpty, model.query.isEmpty, currentTab != "groups" {
+                // 新用户（12-05）：没有 agent / 设备时引导添加，没有项目时引导打开项目
+                EmptySessionsGuide(model: model)
             }
         }
         .safeAreaInset(edge: .bottom) { if !embedded { SidebarFooter(model: model) } }
@@ -357,13 +350,15 @@ struct SidebarView: KLView {
             SessionRow(item: item, pinned: model.isPinned(item.id), marked: model.isMarked(item.id),
                        onMark: { withAnimation(.klSnappy) { model.toggleMark(item.id) } },
                        onClose: item.canReply && item.can("close") ? { model.close(item.id, confirmed: true) } : nil, avatar: !embedded)
-                .modifier(SidebarRowHighlight(selected: model.selection == item.id) { model.pick(item.id) })
+                .modifier(SidebarRowHighlight(selected: model.multi.count > 1 ? model.inMulti(item.id) : model.selection == item.id) {
+                    model.click(item.id, in: items.map(\.id))   // ⌘ / ⇧ 点 = 多选
+                })
                 // 新版界面：系统侧栏列表每边自带 16 点，行的框要离栏边 8（侧栏规范 SideMetric），减回去
                 .listRowInsets(embedded ? EdgeInsets(top: 1, leading: SideMetric.edge - 16, bottom: 1, trailing: SideMetric.edge - 16) : nil)
                 .sessionDraggable(item)
                 // 把另一个会话拖到这一行上松开：拉这两个会话建群
                 .tarsGroupDrop(key: item.id) { dragged in model.groupSeed = [dragged, item.id] }
-                .contextMenu { SessionMenu(model: model, item: item) }
+                .contextMenu { SessionMenu(model: model, item: item, batchable: true) }
         }
     }
 
@@ -458,7 +453,7 @@ struct SidebarView: KLView {
         return order.map { ScopeBar.Option(id: $0, title: $0, count: counts[$0] ?? 0) }
     }
 
-    /// 最上面一行「会话 9 | 群 1 | 标签组 2」三个页签，右边是这个页签自己的按钮（会话：显示方式；群：建群；标签组：新建）。
+    /// 最上面一行「会话 9 | 群 1」两个页签（群的建群在列表第一行）。
     /// 「会话」页签下面一排状态筛选：全部 · 标记 · 工作中 · 待确认 常驻，出错有的时候才出现；数字跟着设备、项目筛选走。
     /// 再下面设备、项目收成一行（只写着选的是哪个），点开才是两排胶囊，选完自动收起
     private func controls(_ base: [SessionItem], count: Int, tab: String) -> some View {
@@ -472,24 +467,13 @@ struct SidebarView: KLView {
                 if model.query.isEmpty {
                     SidebarTabs(selection: Binding(get: { tab }, set: { new in withAnimation(.klSnappy) { listTab = new } }), tabs: [
                         SidebarTabs.Tab(id: "sessions", title: L("会话"), count: count),
-                    ] + (groupsOn ? [SidebarTabs.Tab(id: "groups", title: L("群"), count: KitelineKit.liveGroupCount)] : []) + [
-                        SidebarTabs.Tab(id: "tabgroups", title: L("会话组"), count: KitelineKit.tabGroupCount, alert: KitelineKit.tabGroupsWaiting),
-                    ])
+                    ] + (groupsOn ? [SidebarTabs.Tab(id: "groups", title: L("群"), count: KitelineKit.liveGroupCount)] : []))
                 } else {
                     Text("会话").font(.app(size: 13, weight: .semibold))
                     Text("\(count)").font(.app(size: 12).monospacedDigit()).foregroundStyle(.tertiary)
                 }
                 Spacer(minLength: 6)
-                if tab == "tabgroups" {
-                    TarsTabGroupNewButton { SidebarTabButton(symbol: "plus", title: L("新建")) }
-                } else if tab == "groups" {
-                    // 建群：弹面板勾选要拉进来的会话（至少两个）
-                    if model.sessions.count > 1 {
-                        Button { model.groupSeed = [] } label: { SidebarTabButton(symbol: "person.2.badge.plus", title: L("建群")) }
-                            .buttonStyle(.plain)
-                            .help("把几个会话拉进一个群，让它们互相沟通")
-                    }
-                }
+                // 「群」页签的建群挪到列表最上面一行（NewTeamGroupRow，12-03 用户要放在顶部第一个）
             }
             if tab == "sessions" {
                 if model.sessions.count > 1 || isFiltering {
@@ -741,7 +725,7 @@ struct SidebarChrome: KLViewModifier {
     }
 }
 
-/// 左边栏顶上「会话 9 | 群 1 | 标签组 2」三个页签：选中的那个字重、下面一条品牌色短线，没选中的淡字；同一行右边放这个页签的按钮
+/// 左边栏顶上「会话 9 | 群 1」页签：选中的那个字重、下面一条品牌色短线，没选中的淡字；同一行右边放这个页签的按钮
 private struct SidebarTabs: KLView {
     struct Tab {
         let id: String
@@ -776,18 +760,6 @@ private struct SidebarTabs: KLView {
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
-        .fixedSize()
-    }
-}
-
-/// 页签那一行右边的小按钮（建群、新建标签组）：图标 + 两个字，样子同「显示方式」默认态但更紧凑，三个页签放下了也不挤
-struct SidebarTabButton: KLView {
-    let symbol: String
-    let title: String
-
-    var klBody: some View {
-        KiteLabel(title, symbol: symbol).lineLimit(1)
-            .kiteLook()
         .fixedSize()
     }
 }
@@ -862,6 +834,12 @@ struct SidebarTiles: KLView {
                 SidebarTile(id: KitelineModel.favoritesID, symbol: "star.fill", title: L("收藏"),
                             value: KitelineKit.favoriteCount > 0 ? "\(KitelineKit.favoriteCount)" : "", compact: true,
                             sub: Text(""), selection: $model.selection)
+                // 工单：点了打开工单窗口（不占右边）。设置 →「实验性功能」里打开了才有（12-05 反馈：正式版先不上线）
+                if KitelineKit.deskOn {
+                    SidebarTile(id: KitelineModel.deskID, symbol: "tray.full.fill", title: L("工单"),
+                                badge: KitelineKit.deskBadge, compact: true,
+                                sub: Text(""), selection: $model.selection)
+                }
             }
             .fixedSize(horizontal: false, vertical: true)
         }
@@ -1298,8 +1276,18 @@ extension View {
 struct SessionMenu: KLView {
     @ObservedObject var model: KitelineModel
     let item: SessionItem
+    /// 侧栏的行：右键的是多选里的一行时换成批量操作菜单（标签栏上的菜单不换）
+    var batchable = false
 
     var klBody: some View {
+        if batchable, let items = model.batch(for: item.id) {
+            BatchSessionMenu(model: model, items: items)
+        } else {
+            single
+        }
+    }
+
+    @ViewBuilder private var single: some View {
         Button("在 VS Code 中打开") { model.jump(item.id) }
         if !KitelineKit.panes.keys.contains(item.id) {
             // 把右边当前那块一分为二放这个会话（同把它拖到右边那块的右边 / 下边）
@@ -1309,7 +1297,6 @@ struct SessionMenu: KLView {
         Button(model.isMarked(item.id) ? "取消标记" : "标记") { withAnimation(.klSnappy) { model.toggleMark(item.id) } }
         Button(AppState.shared.config.mobile.pinnedSessions.contains(item.id) ? "取消置顶" : "置顶") { model.togglePin(item.id) }
         Button("在此项目中新建会话…") { model.newTask(in: item) }
-        TarsTabGroupMenu(key: item.id)
         if KitelineKit.groupsSupported, item.canReply {
             Button("拉群协作…") { model.groupSeed = [item.id] }
         }
@@ -1679,6 +1666,50 @@ struct PaneButtons: KLView {
     }
 }
 
+/// 侧栏多选后右键（12-06 反馈：右键里是选中多少个，然后列出所有支持的批量操作）。
+/// 只对其中支持的会话起作用的操作（关闭、重启、中断……）标出能做的个数，一个都不支持的不列
+struct BatchSessionMenu: KLView {
+    @ObservedObject var model: KitelineModel
+    let items: [SessionItem]
+
+    var klBody: some View {
+        let keys = items.map(\.id)
+        let closable = items.filter { $0.canReply && $0.can("close") }.map(\.id)
+        let busy = items.filter { $0.activity == .busy }.map(\.id)
+        let allMarked = keys.allSatisfy { model.isMarked($0) }
+        let pinned = AppState.shared.config.mobile.pinnedSessions
+        let allPinned = keys.allSatisfy { pinned.contains($0) }
+        let muted = AppState.shared.config.mobile.mutedSessions
+        let allMuted = keys.allSatisfy { muted.contains($0) }
+        Text(L("已选中 %lld 个会话", count: items.count))
+        Divider()
+        Button("并排打开") { model.openSideBySide(keys) }
+        Button("在标签页中打开") { model.openAsTabs(keys) }
+        Divider()
+        Button(allMarked ? "取消标记" : "标记") { withAnimation(.klSnappy) { model.setMarked(keys, !allMarked) } }
+        Button(allPinned ? "取消置顶" : "置顶") { model.setPinned(keys, !allPinned) }
+        Button(allMuted ? "取消静音" : "静音（仅在需要确认时提醒）") { model.setMuted(keys, !allMuted) }
+        if KitelineKit.groupsSupported {
+            let joinable = items.filter(\.canReply).map(\.id)
+            if joinable.count > 1 { Button(L("拉这 %lld 个会话建群协作…", count: joinable.count)) { model.multi = []; model.groupSeed = joinable } }
+        }
+        if !busy.isEmpty || !closable.isEmpty { Divider() }
+        if !busy.isEmpty {
+            Button(L("中断 %lld 个正在工作的会话", count: busy.count)) { for key in busy { model.press("esc", on: key) } }
+        }
+        if !closable.isEmpty {
+            Button(L("重启 %lld 个会话", count: closable.count)) { model.multi = []; model.restart(closable) }
+            Button(L("关闭 %lld 个会话…", count: closable.count)) { model.close(many: closable) }
+        }
+        Divider()
+        Button("复制会话名") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(items.map(\.name).joined(separator: "\n"), forType: .string)
+        }
+        Button("取消选择") { model.multi = [] }
+    }
+}
+
 /// 标签栏的「更多」菜单、右键标签的菜单：会话的全部操作（同左边栏右键）；folded = 块太窄、标签栏上的按钮折进来了，排在最前面
 struct PaneMenu: KLView {
     @ObservedObject var model: KitelineModel
@@ -1735,6 +1766,10 @@ struct WelcomeView: KLView {
                     Label("新手引导", systemImage: "list.number")
                 }
                 .tarsButton()
+                Button { TeamGuideWindowController.shared.show() } label: {
+                    Label("多 Agent 协作", systemImage: "person.3")
+                }
+                .tarsButton()
             }
             .controlSize(.large)
         }
@@ -1764,6 +1799,7 @@ enum NativeConversation {
                                           "history": KitelineModel.historyID, "projects": KitelineModel.projectsID][page] ?? KitelineModel.shared.selection
         }
         KitelineKit.openQuickReplies = { SettingsWindowController.shared.show(tab: .phrases) }
+        KitelineKit.openDeskGuide = { DeskGuideWindowController.shared.show() }
         KitelineKit.log = { Log.write($0) }
         KitelineKit.hoverTip = { text in if let text { HoverTipPanel.show(text) } else { HoverTipPanel.hide() } }
     }

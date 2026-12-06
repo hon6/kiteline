@@ -260,7 +260,7 @@ public sealed class GroupBoardPanel : StackPanel
         var more = new Tap(Ui.Sym("ellipsis", 12, "Text2").HAlign(HorizontalAlignment.Center), null, 6) { Width = 26, Height = 22 };
         more.Keys("Transparent", "Fill08");
         more.Menu(() => Actions(task));
-        more.Click = () => more.ContextMenu?.Open(more);
+        more.Click = () => more.OpenMenu();
         var row = Ui.Box(Ui.HTop(10, GroupBoardView.Mark(task.State).Margin(0, 1, 0, 0), body.Shrink().Grow(), more.Tip(L("任务操作"))), new Thickness(12, 10), "Card", 14);
         row.Menu(() => Actions(task));
         return row;

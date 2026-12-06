@@ -110,13 +110,40 @@ extension PrimitiveButtonStyle {
     }
 }
 
-/// 开关：被拖过的那一下不拨（根视图上统一挂）。打开时的颜色 = 主题的主按钮色（经典主题是绿色；根视图的 tint 是强调色，不能让开关跟它）
+/// 开关：被拖过的那一下不拨（下面的 Toggle 自己带上）。打开时的颜色 = 主题的主按钮色（经典主题是绿色；根视图的 tint 是强调色，不能让开关跟它）
 struct SteadySwitchStyle: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
-        Toggle(isOn: Binding(get: { configuration.isOn }, set: { if TouchTravel.isTap { configuration.isOn = $0 } })) {
+        SwiftUI.Toggle(isOn: Binding(get: { configuration.isOn }, set: { if TouchTravel.isTap { configuration.isOn = $0 } })) {
             configuration.label
         }
         .toggleStyle(.switch)
         .tint(Theme.wechatGreen)
     }
 }
+
+#if os(iOS) && !KITELINE_MAC
+/// App 里写的 Toggle 都是这个：开关自己带上防误触样式（SteadySwitchStyle）和主按钮色。
+/// 12-03 以前是在根视图上统一 `.toggleStyle(SteadySwitchStyle())`：环境里有自定义开关样式时，系统下拉菜单画不了，
+/// 菜单里的开关和选项（Picker 的每一项也按开关处理）全部置灰、点不动（用户反馈 iPhone 上会话页的项目、分组、排序菜单整个发灰）。
+/// 现在样式只挂在开关自己身上，不进环境。**放在菜单（Menu、contextMenu）里的开关、自己指定了样式（.button 等）的开关写 `SwiftUI.Toggle`**
+struct Toggle<Label: View>: View {
+    private let base: SwiftUI.Toggle<Label>
+
+    init(isOn: Binding<Bool>, @ViewBuilder label: () -> Label) {
+        base = SwiftUI.Toggle(isOn: isOn, label: label)
+    }
+
+    var body: some View { base.toggleStyle(SteadySwitchStyle()) }
+}
+
+extension Toggle where Label == Text {
+    init(_ titleKey: LocalizedStringKey, isOn: Binding<Bool>) {
+        base = SwiftUI.Toggle(titleKey, isOn: isOn)
+    }
+
+    @_disfavoredOverload
+    init<S: StringProtocol>(_ title: S, isOn: Binding<Bool>) {
+        base = SwiftUI.Toggle(title, isOn: isOn)
+    }
+}
+#endif

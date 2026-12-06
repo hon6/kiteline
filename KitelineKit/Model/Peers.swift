@@ -181,7 +181,8 @@ extension AppModel {
 
     /// 会话 key 的显示名：在线会话的标题 → 往来里带的标题 → 会话名（ccpulse-xx）
     func peerTitle(_ key: String?, fallback: String?) -> String {
-        if let key, let session = session(key) { return session.title }
+        // 只读标题表（改名、增减会话时才变）：对话里每张来信卡片都要对方的名字，读会话详情的话对方每推一次状态这些卡片都要重算
+        if let key, let title = sessionTitles[key] { return title }
         return fallback ?? L("其他会话")
     }
 }

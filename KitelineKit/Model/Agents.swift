@@ -341,6 +341,27 @@ extension AppModel {
 }
 
 /// 新会话页发出去后、等会话出来再做的（见 AppModel.planLaunch）
+/// 关闭的会话页输入框下面那排选的启动设置（同新会话页那排）：发消息恢复会话时，权限模式、模型、思考等级
+/// 当后台恢复的启动参数带上（电脑回 launched）；带不上的（VS Code 里恢复、老版本电脑端）会话接上后照 LaunchPlan 再切。
+/// 设了目标：先发 /goal，写的话随后发
+struct ResumeTune: Hashable {
+    var mode: PermissionMode?
+    var model: String?
+    var effort: String?
+    var ultracode = false
+    var goal: String?
+
+    var isSet: Bool { mode != nil || model != nil || effort != nil || ultracode || goal != nil }
+    /// 给电脑的 launch {mode, model, effort}
+    var launch: [String: String] {
+        var out: [String: String] = [:]
+        if let mode { out["mode"] = mode.rawValue }
+        if let model { out["model"] = model }
+        if let effort { out["effort"] = effort }
+        return out
+    }
+}
+
 struct LaunchPlan {
     let sourceId: String
     let cwd: String

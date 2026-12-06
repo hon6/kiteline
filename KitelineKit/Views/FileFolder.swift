@@ -216,7 +216,7 @@ struct FileFolderSheet: KLView {
     @ViewBuilder
     private var moreMenu: some View {
         let menu = Menu {
-            Toggle(isOn: $hidden) { Label("显示隐藏文件", systemImage: "eye") }
+            SwiftUI.Toggle(isOn: $hidden) { Label("显示隐藏文件", systemImage: "eye") }
             if let listing {
                 Button { Clipboard.copy(listing.path) } label: { Label(L("拷贝文件夹路径"), systemImage: "doc.on.doc") }
                 if let parent = listing.parent {

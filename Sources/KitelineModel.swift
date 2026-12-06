@@ -185,6 +185,8 @@ final class KitelineModel: ObservableObject {
     static let projectsID = "@projects"
     static let todosID = "@todos"
     static let favoritesID = "@favorites"
+    /// 工单：不占右边，点了打开工单窗口（Sources/DeskWindow.swift）
+    static let deskID = "@desk"
 
     /// 新版界面（11-20）：最左一条图标栏（会话、项目、待办、收藏……）+ 一栏内容，窗口底部一条状态栏，项目点进去看文件、Git、会话。
     /// 经典版（顶上几格入口 + 会话列表）原样留着，默认还是它，窗口右上角的按钮在两套之间换（用户：给个适应的过渡期）
@@ -214,12 +216,11 @@ applyLayoutToPanes()
         }
     }
 
-    /// 新版界面不在分屏标签栏顶上画会话组那一排（用户：上面的会话组不好用，去掉）；经典版照旧
+    /// 切新版 / 经典界面时分屏跟着换：新版每个项目一套标签
     func applyLayoutToPanes() {
         guard Thread.isMainThread else { DispatchQueue.main.async { self.applyLayoutToPanes() }; return }
         let fresh = newLayout
         MainActor.assumeIsolated {
-            KitelineKit.showTabGroupsInTitlebar(!fresh)
             // 新版界面每个项目一套标签：切进来时经典那套存起来，切回去放回
             KitelineKit.projectSpaces.setEnabled(fresh, project: projectPane ?? "", seed: [])
         }
@@ -384,6 +385,11 @@ applyLayoutToPanes()
 
     @Published var selection: String? {
         didSet {
+            if selection == Self.deskID {
+                selection = oldValue
+                DispatchQueue.main.async { DeskWindowController.shared.show() }
+                return
+            }
             // 新版界面（11-21）：今日动态、用量弹窗显示，不占中间的标签页区域；历史会话不单独成页（项目里有），去项目栏。经典版照旧
             if newLayout, let key = selection, [Self.todayID, Self.usageID, Self.historyID].contains(key) {
                 selection = oldValue
@@ -424,6 +430,107 @@ applyLayoutToPanes()
             KitelineKit.panes.show(key)   // 选中的没变（再点的就是当前这个）时上面不会切，这里补上
             KitelineKit.panes.flashTab(key)
             KitelineKit.engaged(key)   // 点了就算打开过：恢复出来、还没算打开的标签从这时起算
+        }
+    }
+
+    // MARK: 侧栏多选（12-06 反馈：批量操作——多选后右键列出选中几个、所有支持的批量操作）
+
+    /// ⌘ 点、⇧ 点选中的几个会话（只在有两个以上时算多选；普通点一下清空）
+    @Published var multi: [String] = []
+    /// ⇧ 点从哪一行开始连选
+    private var multiAnchor: String?
+
+    /// 侧栏点了一行会话：⌘ 加选 / 去掉，⇧ 从上次点的那行连选到这行（order = 这一组行的顺序），什么都没按 = 普通打开
+    func click(_ key: String, in order: [String], flags pressed: NSEvent.ModifierFlags = NSEvent.modifierFlags) {
+        let flags = pressed.intersection(.deviceIndependentFlagsMask)
+        let current = selection.flatMap { order.contains($0) ? $0 : nil }
+        if flags.contains(.command) {
+            var set = multi.isEmpty ? (current.map { [$0] } ?? []) : multi
+            if let index = set.firstIndex(of: key) { set.remove(at: index) } else { set.append(key) }
+            multi = set
+            multiAnchor = key
+        } else if flags.contains(.shift), let anchor = multiAnchor ?? current,
+                  let from = order.firstIndex(of: anchor), let to = order.firstIndex(of: key) {
+            let range = Array(order[min(from, to)...max(from, to)])
+            // 按住 ⌘⇧ 不算；⇧ 连选在已选的基础上加（同访达）
+            multi = (multi.filter { !range.contains($0) }) + range
+        } else {
+            multi = []
+            multiAnchor = key
+            pick(key)
+        }
+    }
+
+    /// 这一行算不算多选里的
+    func inMulti(_ key: String) -> Bool { multi.count > 1 && multi.contains(key) }
+
+    /// 右键的这一行在多选里：批量操作的对象（还在的会话，按选中的先后）；不在就是 nil（照单个会话的菜单）
+    func batch(for key: String) -> [SessionItem]? {
+        guard inMulti(key) else { return nil }
+        let items = multi.compactMap { session($0) }
+        return items.count > 1 ? items : nil
+    }
+
+    /// 并排打开：每个一列，放不下排成几行
+    func openSideBySide(_ keys: [String]) {
+        multi = []
+        MainActor.assumeIsolated { KitelineKit.panes.arrange(keys) }
+        if let first = keys.first { selection = first }
+    }
+
+    /// 在当前块里依次开成标签
+    func openAsTabs(_ keys: [String]) {
+        multi = []
+        for key in keys { selection = key }
+    }
+
+    func setMarked(_ keys: [String], _ on: Bool) {
+        for key in keys where isMarked(key) != on { state.setMarked(key, on) }
+        objectWillChange.send()
+    }
+
+    func setPinned(_ keys: [String], _ on: Bool) {
+        state.updatePreferences { config in
+            config.mobile.pinnedSessions.removeAll { keys.contains($0) }
+            if on { config.mobile.pinnedSessions.insert(contentsOf: keys, at: 0) }
+        }
+        objectWillChange.send()
+        refresh()
+    }
+
+    func setMuted(_ keys: [String], _ on: Bool) {
+        state.updatePreferences { config in
+            config.mobile.mutedSessions.removeAll { keys.contains($0) }
+            if on { config.mobile.mutedSessions += keys }
+        }
+        refresh()
+    }
+
+    /// 批量关闭：问一次，逐个关
+    func close(many keys: [String]) {
+        let records = keys.compactMap { record($0) }
+        guard !records.isEmpty else { return }
+        let alert = NSAlert()
+        alert.messageText = L("关闭选中的 %lld 个会话？", count: records.count)
+        alert.informativeText = L("正在进行的工作会中断。关闭后可在「历史会话」中恢复。")
+        alert.addButton(withTitle: L("关闭会话"))
+        alert.addButton(withTitle: L("取消"))
+        alert.buttons.first?.hasDestructiveAction = true
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        multi = []
+        var failed: [String] = []
+        let group = DispatchGroup()
+        for record in records {
+            group.enter()
+            Delivery.close(record: record, source: state.source(withId: record.sourceId)) { outcome in
+                DispatchQueue.main.async {   // 回调可能在别的线程：统一回主线程记
+                    if !outcome.ok { failed.append(ServerLang.ui(outcome.message)) }
+                    group.leave()
+                }
+            }
+        }
+        group.notify(queue: .main) {
+            if let first = failed.first { Self.alert(L("%lld 个会话未能关闭", count: failed.count), first) }
         }
     }
 

@@ -57,6 +57,8 @@ final class AppModel: KLObservable {
     let browsers = BrowserStore()
     /// 会话群（跨设备、跨项目的会话互相发消息，Model/Groups.swift）
     let groups = GroupBoard()
+    /// 工单模式（客服对话、工单、客服设置；Model/Desk.swift）：电脑上配好了底部才出工单按钮
+    let desk = DeskStore()
     @Tracked private(set) var me: Me?
     /// 用户给会话、给某家 agent 设的头像和昵称（电脑上存着，各端同步；见 Views/AgentDetails.swift）
     @Tracked private(set) var faces = FacesPayload()
@@ -102,8 +104,6 @@ final class AppModel: KLObservable {
     @Tracked var todos = TodoState()
     /// 我的收藏（Model/Favorites.swift）
     @Tracked var favorites = FavoriteState()
-    /// 标签组：相关会话放一组，存在电脑上、各端同一套（SharedTabGroups.swift）
-    let tabGroupShared = SharedTabGroups()
     /// 新建任务后等新会话出现，出现了就自动打开（MainView 看到 pendingOpen 就推进去）
     @Tracked var pendingOpen: String?
     /// 已经结束的会话的标题、目录（打开它时标题栏用）
@@ -168,8 +168,6 @@ final class AppModel: KLObservable {
         // 首页 / 概览的数（用量、额度、今日动态、项目）也先用上次存的，进页面不是空的（11-13）
         home.restore(api)
         Offline.prunePages()
-        tabGroupShared.api = api
-        tabGroupShared.loadCached()
         terminals.model = self
         browsers.model = self
     }
@@ -183,7 +181,10 @@ final class AppModel: KLObservable {
 
     // MARK: 查询
 
-    func session(_ key: String) -> SessionInfo? { sessions.first { $0.key == key } ?? seatSessions.first { $0.key == key } }
+    /// 按 key 取会话：读的是这个会话自己的 slot（和 sessions、seatSessions 在 apply 里同步换），视图里读了只在这个会话变了时重算。
+    /// 原来在整份 sessions 里找：任何会话一有动静，所有读过的视图都要重算（12-03 追踪 Mac 版：每条用户消息、每张会话间来信卡片、
+    /// 输入框下那排按钮每秒跟着重算几百次，接着整列消息重新排版，主线程常年 40%–80%）
+    func session(_ key: String) -> SessionInfo? { sessionSlot(key).info }
 
     /// 单个会话的状态，只在这个会话自己变了时才通知。对话页读这个：别的会话（同时在跑的几个）一有动静，
     /// sessions 整个换掉，读 sessions 的页面全要重算——10-22 真机追踪，每次状态推送对话页卡 50–110 ms
@@ -564,9 +565,9 @@ final class AppModel: KLObservable {
             await refreshInbox()
             await refreshTodos()
             await refreshFavorites()
-            await tabGroupShared.load()   // 老版本电脑端没有这个接口：取不到就当不支持
             await peers.load(api)
             await groups.load(api)   // 老版本电脑端没有这个接口：取不到就是空的
+            await desk.refresh(api)   // 老版本电脑端没有：取不到就当没配置
             if !embedded { await syncComputers() }
             #if !KITELINE_MAC
             // 这台手机订阅了：替这台电脑开通 Kiteline Pro（电脑之间经中继要用）
@@ -794,12 +795,13 @@ final class AppModel: KLObservable {
             receiveTodos(data)
         case "favorites":
             applyFavorites(data)
-        case "tabgroups":
-            tabGroupShared.apply(data)
         case "groups":
             groups.apply(data)
         case "group_msg":
             groups.receive(data)
+        case "desk":
+            desk.receive(data)
+            if desk.watching { Task { await desk.refresh(api) } }
         case "sys":
             if let sys = try? decoder.decode(MachineStatsEvent.self, from: data) { machineStats[sys.id] = sys.stats }
         case "peers":
@@ -902,8 +904,14 @@ final class AppModel: KLObservable {
             seen[s.key] = s.updatedAt ?? Date().timeIntervalSince1970 * 1000
             changed = true
         }
+        // 开着的对话「看过」的时间跟着往后推，但每个最多一分钟记一次：以前每次推来状态都记、整份写进偏好设置，
+        // seen 一变列表里每行的未读都要重算——会话在输出时一秒好几次（12-05 量 Mac）。开着的本来就不算未读，关的时候 close 会记准
+        let now = Date().timeIntervalSince1970 * 1000
+        for key in openCounts.keys where session(key) != nil && now - (seen[key] ?? 0) > 60_000 {
+            seen[key] = max(now, session(key)?.updatedAt ?? 0)
+            changed = true
+        }
         if changed { UserDefaults.standard.set(seen, forKey: "seen") }
-        for key in openCounts.keys where session(key) != nil { markSeen(key) }
         checkAwaitNew()
         reviveFailedChats()
         runLaunchPlans()
@@ -1161,17 +1169,45 @@ final class AppModel: KLObservable {
     /// 发消息（可带图）。会话已经结束的，Mac 会先在 VS Code 里恢复这段对话再发。返回这条的 id（没发返回 nil）
     @discardableResult
     func send(_ key: String, text: String, images: [(name: String, data: Data, preview: Data)], files: [(name: String, data: Data)] = []) -> String? {
+        // 关闭的会话页选了启动设置（ResumeChips）：恢复的那一条带上；设了目标先发 /goal，写的话随后发（电脑按会话排队，接上后按顺序送）
+        if session(key) == nil, chat(key).resumeTune.isSet {
+            var tune = chat(key).resumeTune
+            chat(key).resumeTune = ResumeTune()
+            if let goal = tune.goal {
+                tune.goal = nil
+                // 一行发出去：终端里的会话按行投递，换行会提前提交
+                let line = goal.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " ")
+                let rest = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !rest.isEmpty || !images.isEmpty || !files.isEmpty else { return send(key, text: "/goal " + line, images: [], tune: tune) }
+                // 写的话等 /goal 那条电脑回过再发：两条同时发出去谁先到不一定，正文先到就不带设置恢复了（12-05 实测）
+                guard let first = send(key, text: "/goal " + line, images: [], tune: tune, deliver: false) else { return nil }
+                let second = send(key, text: text, images: images, files: files, tune: nil, deliver: false)
+                Task {
+                    await deliver(key, first)
+                    if let second { await deliver(key, second) }
+                }
+                return second
+            }
+            return send(key, text: text, images: images, files: files, tune: tune)
+        }
+        return send(key, text: text, images: images, files: files, tune: nil)
+    }
+
+    @discardableResult
+    private func send(_ key: String, text: String, images: [(name: String, data: Data, preview: Data)], files: [(name: String, data: Data)] = [],
+                      tune: ResumeTune?, deliver now: Bool = true) -> String? {
         let id = String(Int(Date().timeIntervalSince1970 * 1000), radix: 36) + String(Int.random(in: 0..<1_000_000), radix: 36)
         engaged(key)
-        let pending = PendingSend(id: id, text: text, previews: images.map(\.preview),
+        var pending = PendingSend(id: id, text: text, previews: images.map(\.preview),
                                   payload: images.map { ["name": $0.name, "data": $0.data.base64EncodedString()] },
                                   files: files.map { PendingFile(name: $0.name, size: $0.data.count) },
                                   filePayload: files.map { ["name": $0.name, "data": $0.data.base64EncodedString()] })
+        pending.tune = tune
         var queued = pending
         // 斜杠命令以外的话 Claude 正忙时会排队（后台运行的会话直接键入终端，回的不是排队，回来后照常进对话）
         queued.busyAtSend = session(key).map { $0.isBusy || $0.isWaiting } ?? false
         chat(key).pending.append(queued)
-        Task { await deliver(key, id) }
+        if now { Task { await deliver(key, id) } }
         return id
     }
 
@@ -1253,9 +1289,19 @@ final class AppModel: KLObservable {
             } else {
                 var body: [String: Any] = ["text": p.text, "images": p.payload, "files": p.filePayload, "override": p.override, "cid": p.cid]
                 if let recheck = p.recheck { body["recheck"] = recheck }
+                if !live, let launch = p.tune?.launch, !launch.isEmpty { body["launch"] = launch }
                 reply = try await api.post(live ? "/api/send" : "/api/resume", ["key": key], body: body)
             }
             queuedAttempts[id] = nil
+            // 恢复时选的启动设置：电脑后台恢复时已当启动参数带上的（launched）只让下面那排先按选的显示，
+            // 没带上的（VS Code 里恢复、老版本电脑端、其实还在跑当普通消息发了）等会话接上后再切；Ultracode 一律接上后再发
+            if let tune = p.tune, tune.isSet {
+                let launched = !live && reply["launched"] as? Bool == true
+                let sid = key.split(separator: "#", maxSplits: 1).last.map(String.init) ?? ""
+                planLaunch(LaunchPlan(sourceId: "", cwd: "", known: [], until: Date().addingTimeInterval(180), expectId: launched ? sid : "",
+                                      launched: launched, mode: tune.mode, model: tune.model, effort: tune.effort,
+                                      ultracode: tune.ultracode, followUp: nil, images: [], key: key))
+            }
             // 重新发送时电脑核对出这条早已在对话里（没有再投递）：占位撤掉，说一声
             if reply["landed"] as? Bool == true {
                 chat.pending.removeAll { $0.id == id }
@@ -1501,14 +1547,39 @@ final class AppModel: KLObservable {
 
     /// 「尝试重连」：VS Code 对话框上有重连按钮就替你按，「工作区不存在」这类关掉框、重新加载窗口，电脑到某台机器断了就立即重连。
     /// 只是修连接，免费版也能用
-    func reconnect(alert id: String) async {
-        guard !reconnecting.contains(id) else { return }
+    /// 返回重连有没有成功（失败了提示条接着问要不要关掉这个 VS Code 窗口）
+    /// 这台设备上点过「尝试重连」的窗口（提示的窗口名，没有就用 id → 时间）、已经自动问过要不要关的提示：
+    /// 框又出来时（id 可能变了，按窗口认）只自动问一次
+    var retriedAlerts: [String: Date] = [:]
+    var closeAsked: Set<String> = []
+    func retryKey(_ alert: AlertInfo) -> String { alert.title.isEmpty ? alert.id : "t:" + alert.title }
+
+    @discardableResult
+    func reconnect(alert id: String) async -> Bool {
+        guard !reconnecting.contains(id) else { return true }
+        if let alert = alerts.first(where: { $0.id == id }) { retriedAlerts[retryKey(alert)] = Date() }
         reconnecting.insert(id)
         defer { reconnecting.remove(id) }
         do {
             let (target, remoteId) = linkedAlertTarget(id) ?? (api, id)
             let reply = try await target.post("/api/alerts/reconnect", body: ["id": remoteId])
             flash(reply["message"] as? String ?? L("正在重新连接…"))
+            return true
+        } catch {
+            show(error)
+            return false
+        }
+    }
+
+    /// 重连没成功、用户确认后：关掉电脑上这个 VS Code 窗口（不再一直弹这个框）
+    func closeAlertWindow(_ id: String) async {
+        guard !reconnecting.contains(id) else { return }
+        reconnecting.insert(id)
+        defer { reconnecting.remove(id) }
+        do {
+            let (target, remoteId) = linkedAlertTarget(id) ?? (api, id)
+            let reply = try await target.post("/api/alerts/close-window", body: ["id": remoteId])
+            flash(reply["message"] as? String ?? L("已关闭这个 VS Code 窗口"))
         } catch {
             show(error)
         }
@@ -1613,6 +1684,22 @@ final class AppModel: KLObservable {
                 try await api.post("/api/mute", body: ["key": key, "muted": on])
                 if on { muted.insert(key) } else { muted.remove(key) }
             } catch { show(error) }
+        }
+    }
+
+    /// 项目卡片 / 项目详情的「启用 Git」（12-05 反馈：没有 Git 改坏了没法回滚）：电脑上建本地仓库、提交初始快照，再刷新项目列表
+    func enableGit(sourceId: String, cwd: String) async -> Bool {
+        hold(L("正在启用 Git…"))
+        do {
+            _ = try await api.post("/api/git-enable", body: ["sourceId": sourceId, "cwd": cwd, "on": true])
+            flash(L("已启用 Git，并提交了初始快照"))
+            NotificationCenter.default.post(name: .klProjectsGit, object: nil)
+            await home.refresh(api, force: true)
+            return true
+        } catch {
+            hold(nil)
+            show(error)
+            return false
         }
     }
 

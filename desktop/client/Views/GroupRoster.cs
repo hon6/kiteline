@@ -402,7 +402,7 @@ public sealed class GroupRosterPanel : StackPanel
     static Control Caption(string title, string? trailing) =>
         Ui.H(6, Ui.Text(title, 11, color: "Text2"), new Spacer(8), trailing is null ? null : Ui.Text(trailing, 11, color: "Text2").Trim()).Margin(0, 16, 0, 7);
 
-    static Control Options(IEnumerable<(string Title, bool On, Action Action)> options)
+    internal static Control Options(IEnumerable<(string Title, bool On, Action Action)> options)
     {
         var wrap = new WrapPanel { Margin = new Thickness(0, 0, 0, -7) };
         foreach (var (title, on, action) in options)

@@ -89,10 +89,12 @@ enum EditorWindows {
     static func windows(front: pid_t?) -> [Item] {
         guard AXIsProcessTrusted(), !disabled else { return [] }
         var items: [Item] = []
-        for (bundleId, _) in Delivery.Editor.known {
-            for app in NSRunningApplication.runningApplications(withBundleIdentifier: bundleId) {
+        // 测试时只看指定的那个进程（可以是仿真 VS Code 弹框的小程序）
+        let apps = testPid.flatMap { NSRunningApplication(processIdentifier: $0) }.map { [$0] }
+            ?? Delivery.Editor.known.flatMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0.0) }
+        do {
+            for app in apps {
                 let pid = app.processIdentifier
-                if let testPid, pid != testPid { continue }
                 let ax = AXUIElementCreateApplication(pid)
                 AXUIElementSetMessagingTimeout(ax, 3)
                 for window in attribute(ax, kAXWindowsAttribute) as? [AXUIElement] ?? [] {
@@ -225,6 +227,18 @@ enum EditorWindows {
     }
 
     /// 按关闭按钮，等一会儿再看哪些真的关了（VS Code 要确认时窗口还在）
+    /// 关掉标题对得上的那个 VS Code 窗口（重连不成功时手机上确认关闭，见 EditorAlerts.closeWindow）。后台队列上调：(关上了, 给手机看的话)
+    static func closeWindow(titled title: String, why: String) -> (Bool, String) {
+        // 提示里的标题是窗口标题「文件 — 项目 [SSH: 主机]」的最后一段（同 EditorAlerts.windowPlace）；恰好对上一个才关
+        let place = { (full: String) in full.components(separatedBy: " — ").last?.trimmingCharacters(in: .whitespaces) ?? full }
+        let items = title.isEmpty ? [] : windows(front: nil).filter { $0.title == title || place($0.title) == title }
+        guard let item = items.first else { return (false, "找不到这个 VS Code 窗口，可能已经关闭") }
+        guard items.count == 1 else { return (false, "有几个同名的 VS Code 窗口，请在电脑上关闭") }
+        if item.edited { return (false, "这个窗口里有未保存的改动，请在电脑上处理") }
+        let result = close([item], front: nil, why: why)
+        return result.closed.isEmpty ? (false, "VS Code 没有关闭这个窗口，可能在等待确认，请在电脑上处理") : (true, "已关闭这个 VS Code 窗口")
+    }
+
     private static func close(_ items: [Item], front: pid_t?, why: String) -> (closed: [Item], left: [Item]) {
         guard !items.isEmpty else { return ([], []) }
         var pressed: [Item] = []

@@ -23,6 +23,7 @@ STAGE_ENABLED = True
 # 和技能同一条通道带给 watcher（images、compact:<N>，见 ccpulse-watch.py 的 sync_savers）
 SHRINK_IMAGES = False
 COMPACT_WINDOW = 0
+GIT_AUTO = True   # 使用 Git 控制版本：随 CCPULSE_SKILLS 里的 git 带给 watcher
 
 
 def compact_window(value):
@@ -87,7 +88,7 @@ def skill_ids():
     # 在会话终端里跑命令（term run）、用 Kiteline 的浏览器（browser，也让 Playwright MCP 连它）跟着主技能开关：不另设开关
     return [name for name, on in (("screenshots", ENABLED), ("terminal", ENABLED), ("browser", ENABLED), ("playwright", TEST_ENABLED), ("todos", TODO_ENABLED),
                                                  ("stages", STAGE_ENABLED), ("images", SHRINK_IMAGES),
-                                                 ("compact:%d" % COMPACT_WINDOW, COMPACT_WINDOW > 0)) if on]
+                                                 ("compact:%d" % COMPACT_WINDOW, COMPACT_WINDOW > 0), ("git", GIT_AUTO)) if on]
 
 
 def _quote(path):

@@ -33,6 +33,7 @@ final class AppState {
         AgentSkill.shrinkImages = config.mobile.shrinkAgentImages
         AgentSkill.compactWindow = config.mobile.compactWindow
         AgentSkill.storage = (config.mobile.storageAuto, config.mobile.storageDays)
+        AgentSkill.gitAuto = config.mobile.gitAuto
         AgentSkill.browser = (config.mobile.browserOn, config.mobile.browserMax, config.mobile.browserIdle, config.mobile.browserRecord)
         AgentSkill.device = (config.mobile.deviceMax, config.mobile.deviceIdle)
         store.delegate = self
@@ -150,6 +151,7 @@ final class AppState {
         AgentSkill.shrinkImages = newConfig.mobile.shrinkAgentImages
         AgentSkill.compactWindow = newConfig.mobile.compactWindow
         AgentSkill.storage = (newConfig.mobile.storageAuto, newConfig.mobile.storageDays)
+        AgentSkill.gitAuto = newConfig.mobile.gitAuto
         AgentSkill.browser = (newConfig.mobile.browserOn, newConfig.mobile.browserMax, newConfig.mobile.browserIdle, newConfig.mobile.browserRecord)
         AgentSkill.device = (newConfig.mobile.deviceMax, newConfig.mobile.deviceIdle)
         mobile.update(config: newConfig.mobile)
@@ -230,6 +232,7 @@ final class AppState {
         AgentSkill.shrinkImages = next.mobile.shrinkAgentImages
         AgentSkill.compactWindow = next.mobile.compactWindow
         AgentSkill.storage = (next.mobile.storageAuto, next.mobile.storageDays)
+        AgentSkill.gitAuto = next.mobile.gitAuto
         AgentSkill.browser = (next.mobile.browserOn, next.mobile.browserMax, next.mobile.browserIdle, next.mobile.browserRecord)
         AgentSkill.device = (next.mobile.deviceMax, next.mobile.deviceIdle)
         mobile.update(config: next.mobile)
@@ -238,12 +241,12 @@ final class AppState {
     }
 
     /// 添加 Remote-SSH 来源：先确认能免密 ssh 过去
-    func addSSHSource(host: String, name: String, completion: @escaping (Result<Void, RemoteError>) -> Void) {
+    func addSSHSource(host: String, name: String, port: Int? = nil, completion: @escaping (Result<Void, RemoteError>) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-            process.arguments = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "StrictHostKeyChecking=accept-new",
-                                 host, "command -v python3 >/dev/null && echo TARS_OK"]
+            process.arguments = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "StrictHostKeyChecking=accept-new"]
+                + (port.map { ["-p", String($0)] } ?? []) + [host, "command -v python3 >/dev/null && echo TARS_OK"]
             let pipe = Pipe(), errPipe = Pipe()
             process.standardOutput = pipe
             process.standardError = errPipe
@@ -266,7 +269,9 @@ final class AppState {
                 }
                 var next = self.config
                 next.sources.removeAll { $0.id == "ssh:\(host)" }
-                next.sources.append(.ssh(host: host, name: name.isEmpty ? nil : name))
+                var added = SourceConfig.ssh(host: host, name: name.isEmpty ? nil : name)
+                added.sshPort = port
+                next.sources.append(added)
                 self.apply(newConfig: next)
                 Log.write("已添加来源：\(host)")
                 completion(.success(()))
@@ -505,7 +510,7 @@ final class AppState {
             // translate = 能代手机翻译消息（/api/translate）；translateLocal = 能只在电脑本机翻（macOS 26 起的系统翻译）
             // renameSource = 手机能给设备起别名（/api/sources/rename，记在设备所在的电脑上）
             // editorWindows = 能列出、关掉没有会话在运行的 VS Code 窗口（/api/editor/windows，hosted.closeEditor 是自动关的开关）
-            "features": ["files", "groups", "groupMedia", "groupRoles", "groupBoard", "groupTemplates", "groupPrompts", "limitResume", "groupSteer", "hostUpdate", "share", "dirs", "hostedSetup", "translate", "tabGroups", "brag", "renameSource", "restart", "editorWindows", "favoriteEdit", "newSessionOnce", "fileCards", "folder"]
+            "features": ["files", "groups", "groupMedia", "groupRoles", "groupBoard", "groupTemplates", "groupPrompts", "limitResume", "groupSteer", "hostUpdate", "share", "dirs", "hostedSetup", "translate", "brag", "renameSource", "restart", "editorWindows", "favoriteEdit", "newSessionOnce", "fileCards", "folder", "gitEnable"]
                 + (HostTranslate.localAvailable ? ["translateLocal"] : []),
             "hosted": ["tipOff": config.mobile.hostedTipOff, "closeEditor": config.mobile.hostedCloseEditor],
         ]
@@ -609,6 +614,8 @@ extension AppState: SourceConnectionDelegate {
             Todos.shared.pushToAgents(only: source)
             // 会话群的名单也给一份（group say / info 核对成员）
             Groups.shared.pushToAgents(only: source)
+            // 工单模式：本机 watcher 连上就带着钥匙串里的密钥开起来（见 Desk）
+            Desk.shared.sourceLive(source)
         }
     }
 
@@ -655,6 +662,9 @@ extension AppState: SourceConnectionDelegate {
                                        body: note.isEmpty ? "请接管浏览器" : "请接管浏览器：\(note)", key: key)
                 }
             }
+        case "desk", "desk_push", "desk_assign", "desk_followup":
+            // 工单模式（引擎在本机 watcher 里）：有变化、要推送、新工单要开处理会话
+            Desk.shared.event(event, from: source)
         case "term_run":
             TermRelay.shared.run(event.raw, from: source)
         case "term_run_cancel":
@@ -681,7 +691,10 @@ extension AppState: SourceConnectionDelegate {
                 }
             }
         default:
-            if event.kind == "hello" { Groups.shared.noteHello(sourceId: source.config.id, raw: event.raw) }
+            if event.kind == "hello" {
+                Groups.shared.noteHello(sourceId: source.config.id, raw: event.raw)
+                Desk.shared.noteHello(sourceId: source.config.id, raw: event.raw)
+            }
             DispatchQueue.main.async {
                 self.store.apply(sourceConfig: source.config, event: event)
                 // 早先记的 agent 待办没有项目目录、agent：会话还在的趁这时补上（按项目 / 按 Agent 分组用）
@@ -689,6 +702,8 @@ extension AppState: SourceConnectionDelegate {
                     Todos.shared.fillSessionMeta()
                     // 会话群：成员开了 / 关了，排着的群消息接着投或改成恢复时补上
                     Groups.shared.sessionsChanged()
+                    // 工单的处理会话等你确认：工单标要你介入
+                    Desk.shared.sessionsChanged()
                 }
             }
         }
@@ -741,6 +756,9 @@ extension AppState: SourceConnectionDelegate {
             case "group_say", "group_op":
                 // 发到会话群的（watcher 的 group say）、负责人调整成员（group role）：转给群里其他会话 / 改名单
                 Groups.shared.agentSaid(key: key, item: item)
+            case "ticket_done":
+                // 工单的处理会话交付（ticket done）：转给工单引擎 → 待发版、推送团队
+                Desk.shared.delivered(key: key, item: item)
             default:
                 continue
             }

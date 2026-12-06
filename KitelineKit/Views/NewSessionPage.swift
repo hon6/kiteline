@@ -38,6 +38,9 @@ struct NewSessionPage: KLView {
     @State private var isolated = false
     @State private var canIsolate = false
     @State private var worktrees = 0
+    // 使用 Git 控制版本（12-05）：项目已经是 Git 仓库 → 开着、灰掉不能点；不是 → 默认开、可以关。nil = 还没查到 / 电脑端不支持，不显示
+    @State private var gitState: Bool?
+    @State private var useGit = true
     @State private var agents: [ComposeTask.LaunchableAgent] = []
     @State private var agent = "claude-code"
     // 输入框下面那排（同对话页、Mac 新会话标签）：权限模式、模型、思考等级、Ultracode、目标；空 = 照 Claude Code 的默认。
@@ -129,7 +132,24 @@ struct NewSessionPage: KLView {
         }
         .task { await loadProjects() }
         .task(id: picked?.id) { await loadOptions() }
-        .onAppear { checkClipboard() }
+        #if SNAPSHOT
+        // 截图版 TARS_DEMO_ROUTE=folderpush：进来就推进选文件夹页（看推进来的页面上标题栏按钮）
+        .task {
+            guard Snapshot.routeName == "folderpush" else { return }
+            for _ in 0..<50 where model.sources.isEmpty { try? await Task.sleep(nanoseconds: 100_000_000) }
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            browsing = model.sources.first
+        }
+        #endif
+        .onAppear {
+            checkClipboard()
+            // 进页面前刚截的图（3 分钟内、没提示过的）直接浮出来，不用先点「+」
+            guard !scheduled, attachments.count < 6, recentShot == nil else { return }
+            Task {
+                let shot = await RecentScreenshot.find()
+                withAnimation(.klSnappy) { recentShot = shot }
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in checkClipboard() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in checkClipboard() }
         .klOnChange(of: focused) { _, on in
@@ -141,11 +161,15 @@ struct NewSessionPage: KLView {
             picks = []
             panelOpen = false
             Task {
+                var failed = 0
                 for item in items {
-                    if let raw = try? await item.loadTransferable(type: Data.self), let prepared = ImagePrep.prepare(raw), attachments.count < 6 {
-                        attachments.append(ComposeAttachment(name: "image-\(attachments.count + 1).jpg", data: prepared.jpeg, preview: prepared.preview))
-                    }
+                    if let raw = try? await item.loadTransferable(type: Data.self), let prepared = ImagePrep.prepare(raw) {
+                        if attachments.count < 6 {
+                            attachments.append(ComposeAttachment(name: "image-\(attachments.count + 1).jpg", data: prepared.jpeg, preview: prepared.preview))
+                        }
+                    } else { failed += 1 }
                 }
+                if failed > 0 { model.flash(L("有图片无法读取，请重新选择")) }
             }
         }
         .task(id: sent.map { "\($0.id)-\($0.phase)" }) {
@@ -254,7 +278,20 @@ struct NewSessionPage: KLView {
             } else {
                 row { DatePicker("时间", selection: $time, displayedComponents: .hourAndMinute) }
             }
-        } else if canIsolate {
+        }
+        if let hasGit = gitState {
+            row {
+                Toggle(isOn: hasGit ? .constant(true) : $useGit) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("使用 Git 控制版本")
+                        Text(hasGit ? L("此项目已在使用 Git") : L("在项目文件夹里建立本地 Git 仓库，并先提交一次当前文件作为初始快照，Agent 改坏了可以回滚"))
+                            .font(.ui(.caption)).foregroundStyle(.secondary)
+                    }
+                }
+                .disabled(hasGit)
+            }
+        }
+        if !scheduled, canIsolate {
             row {
                 Toggle(isOn: $isolated) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -770,6 +807,8 @@ struct NewSessionPage: KLView {
         canIsolate = false
         worktrees = 0
         isolated = false
+        gitState = nil
+        useGit = true
         agents = []
         agent = "claude-code"
         guard let p = picked else { return }
@@ -780,6 +819,10 @@ struct NewSessionPage: KLView {
         if let info, info["repo"] as? String != nil || info["repo"] as? Bool == true {
             canIsolate = true
             worktrees = (info["worktrees"] as? [Any])?.count ?? 0
+        }
+        if let info, model.hostFeatures.contains("gitEnable") {
+            gitState = canIsolate || info["repo"] as? String != nil
+            useGit = info["gitDefault"] as? Bool ?? true
         }
         agents = ((reply?["agents"] as? [[String: Any]]) ?? []).compactMap { row in
             guard let id = row["id"] as? String, !id.isEmpty, id != "claude-code" else { return nil }
@@ -820,6 +863,14 @@ struct NewSessionPage: KLView {
     }
 
     private func go(project: ProjectInfo, prompt: String, images: [ComposeAttachment], draftKey key: String, override: Bool) async {
+        // 使用 Git 控制版本：项目还不是 Git 仓库时，开着 = 先建本地仓库、提交初始快照再开会话；关了 = 这个文件夹以后不自动建
+        if gitState == false {
+            do {
+                _ = try await model.api.post("/api/git-enable", body: ["sourceId": project.sourceId, "cwd": project.cwd, "on": useGit])
+            } catch {
+                if useGit { model.flash(L("未能启用 Git：%@", error.localizedDescription)) }
+            }
+        }
         if scheduled {
             let c = Calendar.current.dateComponents([.hour, .minute], from: time)
             let d = Calendar.current.dateComponents([.year, .month, .day], from: date)
@@ -905,14 +956,16 @@ extension NewTaskSeed {
 }
 #endif
 
-/// 新会话页的「权限模式」面板（同对话页 ModeSheet）：还没有会话，选的先记着，开会话时带上
-private struct DraftModeSheet: KLView {
+/// 新会话页的「权限模式」面板（同对话页 ModeSheet）：还没有会话，选的先记着，开会话时带上。
+/// 关闭的会话页也用它（resume）：选的记着，发消息恢复会话时带上
+struct DraftModeSheet: KLView {
     @PanelDismiss private var dismiss
     @Binding var mode: PermissionMode?
+    var resume = false
 
     var klBody: some View {
         FitSheet(title: L("权限模式")) {
-            SheetSection(footer: L("新会话开始时即使用所选模式。")) {
+            SheetSection(footer: resume ? L("发送消息恢复此会话时即使用所选模式。") : L("新会话开始时即使用所选模式。")) {
                 row(nil, symbol: "shield", title: L("默认模式"), detail: L("照电脑上 Claude Code 的默认设置"))
                 ForEach(PermissionMode.cycle, id: \.self) { item in
                     SheetDivider(inset: 52)
@@ -940,13 +993,14 @@ private struct DraftModeSheet: KLView {
     }
 }
 
-/// 新会话页的「模型和思考等级」面板（同对话页 ModelSheet）
-private struct DraftModelSheet: KLView {
+/// 新会话页的「模型和思考等级」面板（同对话页 ModelSheet）；关闭的会话页也用它（resume）
+struct DraftModelSheet: KLView {
     @PanelDismiss private var dismiss
     @Binding var model: String?
     @Binding var effort: String?
     @Binding var ultracode: Bool
     let choices: [(id: String, name: String)]
+    var resume = false
 
     var klBody: some View {
         FitSheet(title: L("模型和思考等级")) {
@@ -958,7 +1012,8 @@ private struct DraftModelSheet: KLView {
                         modelRow(choice.id, choice.name)
                     }
                 }
-                SheetSection(title: L("思考等级"), footer: L("新会话开始时即使用所选模型和思考等级，仅作用于此会话。")) {
+                SheetSection(title: L("思考等级"), footer: resume ? L("发送消息恢复此会话时即使用所选模型和思考等级，仅作用于此会话。")
+                                                               : L("新会话开始时即使用所选模型和思考等级，仅作用于此会话。")) {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
                             Label("思考等级", systemImage: "gauge.with.dots.needle.50percent")
@@ -1012,13 +1067,15 @@ private struct DraftModelSheet: KLView {
     }
 }
 
-/// 新会话页的「目标」面板：还没有会话，写好的目标先记着，开会话时第一句发 /goal（同对话页 GoalSheet 的写目标部分）
-private struct DraftGoalSheet: KLView {
+/// 新会话页的「目标」面板：还没有会话，写好的目标先记着，开会话时第一句发 /goal（同对话页 GoalSheet 的写目标部分）；
+/// 关闭的会话页也用它（resume）：恢复会话时第一句发 /goal
+struct DraftGoalSheet: KLView {
     @PanelDismiss private var dismiss
     @Binding var goal: String?
     let draft: String
     /// 目标是从输入框带过来的：设好后把输入框清掉
     let clearDraft: () -> Void
+    var resume = false
     @State private var text = ""
     @State private var fromDraft = false
     @FocusState private var focused: Bool
@@ -1034,7 +1091,8 @@ private struct DraftGoalSheet: KLView {
                     .focused($focused)
                     .padding(.horizontal, 12).padding(.vertical, 10)
                     .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                Text(L("会话开始后第一句发送 /goal，Claude 围绕目标持续工作，确认达成才停；输入框中的内容随后发送。"))
+                Text(resume ? L("恢复此会话时第一句发送 /goal，Claude 围绕目标持续工作，确认达成才停；输入框中的内容随后发送。")
+                            : L("会话开始后第一句发送 /goal，Claude 围绕目标持续工作，确认达成才停；输入框中的内容随后发送。"))
                     .font(.ui(.footnote)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 if goal != nil {

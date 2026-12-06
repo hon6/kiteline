@@ -28,6 +28,11 @@ final class SessionStore {
 
     private var previous: [String: SessionRecord] = [:]
     private var isPrimed = false
+    /// 各来源最近一次报来的会话（过滤前）：改了隐藏的项目时拿它重新过滤，不用等来源再报（见 refilter）
+    private var rawIncoming: [String: [SessionRecord]] = [:]
+    /// 因为项目被隐藏而没放进列表的会话 key（按来源）：这些会话的图片、待办等提醒也不推（MobileServer.notify）
+    private var hiddenBySource: [String: Set<String>] = [:]
+    var hiddenKeys: Set<String> { hiddenBySource.values.reduce(into: Set<String>()) { $0.formUnion($1) } }
 
     /// 已经提醒过的等待原因：key -> reason
     private var notifiedNeeds: [String: String] = [:]
@@ -59,6 +64,8 @@ final class SessionStore {
         let ids = Set(configs.map { $0.id })
         let removed = Set(records.map { $0.sourceId }).subtracting(ids)
         for sourceId in removed {
+            rawIncoming[sourceId] = nil
+            hiddenBySource[sourceId] = nil
             records.removeAll { $0.sourceId == sourceId }
             previous = previous.filter { $0.value.sourceId != sourceId }
         }
@@ -96,14 +103,26 @@ final class SessionStore {
 
     /// 某个来源断线时清掉它的会话，避免面板里一直挂着已经看不到的旧状态
     func dropSessions(from sourceId: String) {
+        rawIncoming[sourceId] = nil
+        hiddenBySource[sourceId] = nil
         records.removeAll { $0.sourceId == sourceId }
         previous = previous.filter { $0.value.sourceId != sourceId }
         delegate?.sessionStoreDidUpdate(self)
     }
 
+    /// 隐藏 / 取消隐藏项目后：各来源按上次报来的会话重新过滤（隐藏的马上从列表里拿掉，取消隐藏的马上回来，不补发旧提醒）
+    func refilter() {
+        for (sourceId, incoming) in rawIncoming { applyRecords(from: sourceId, incoming) }
+        if rawIncoming.isEmpty { delegate?.sessionStoreDidUpdate(self) }
+    }
+
     private func applyRecords(from sourceId: String, _ incoming: [SessionRecord]) {
+        rawIncoming[sourceId] = incoming
         let others = records.filter { $0.sourceId != sourceId }
-        let filtered = incoming.filter { isWatched($0) }
+        let hiddenList = config.mobile.hiddenProjects
+        let hidden = incoming.filter { ProjectHide.covers(hiddenList, sourceId: $0.sourceId, cwd: $0.snapshot.cwd) }
+        hiddenBySource[sourceId] = Set(hidden.map(\.key))
+        let filtered = incoming.filter { isWatched($0) && !(hiddenBySource[sourceId]?.contains($0.key) ?? false) }
         // 同一会话在两个窗口里同时开着时，watcher 会报出两条同 id 的会话：只留最后打开的那条
         var merged: [SessionRecord] = []
         var slot: [String: Int] = [:]

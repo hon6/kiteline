@@ -21,6 +21,10 @@ struct MacComposer: KLView {
     var onAgents: () -> Void = {}
     /// 发到群里（群聊页）：没有停止键、权限模式那排
     var group: ComposeGroup? = nil
+    /// 工单对话（12-06 反馈：工单窗口的输入栏「尺寸，按钮样式，和全局不一样，要保持一致」）：以客服身份发给提问人；
+    /// 常用语换成接待话术，下面那排放 deskChips（发图片或文件、语音、发给谁）
+    var desk: ComposeDesk? = nil
+    var deskChips: AnyView? = nil
     @Environment(\.chatPane) private var pane
     @Environment(\.paneSpace) private var space
     /// 常用语展开着（每个会话各记各的：分屏时点哪块只展开哪块）
@@ -40,11 +44,16 @@ struct MacComposer: KLView {
         nonmutating set { chat.attachments = newValue }
     }
 
-    private var enabled: Bool { session?.canReply ?? true }
+    private var enabled: Bool { desk != nil ? model.desk.online : (session?.canReply ?? true) }
     private var draft: String { model.drafts[key] ?? "" }
-    private var hasContent: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty }
+    private var hasContent: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty || goalOnly }
+    /// 关闭的会话（已进历史）：输入框下面照样一排按钮（ResumeChips），发消息即恢复
+    private var closed: Bool { session == nil && group == nil && desk == nil }
+    /// 关闭的会话设了目标、输入框空着：也能发（恢复时只发 /goal）
+    private var goalOnly: Bool { closed && chat.resumeTune.goal != nil }
 
-    private var quickAvailable: Bool { enabled && !model.quickReplies.isEmpty }
+    private var phrases: [String] { desk != nil ? DeskConvView.phraseList : model.quickReplies }
+    private var quickAvailable: Bool { enabled && !phrases.isEmpty }
     /// 能附图：会话都能；群要电脑端收得了群里的图（老版本只收文字）
     private var canAttach: Bool { group == nil || model.supportsGroupMedia }
 
@@ -88,7 +97,7 @@ struct MacComposer: KLView {
                 }
             }
             .padding(.trailing, -Bar.iconInset)   // 最右边的圆圈和下面那排右边对齐
-            if (session?.canReply ?? false) || group != nil || quickAvailable { chipRow }
+            if (session?.canReply ?? false) || group != nil || desk != nil || closed || quickAvailable { chipRow }
         }
         .animation(.klSnappy(duration: 0.2), value: quickShown)
         .frame(maxWidth: 832)
@@ -105,6 +114,7 @@ struct MacComposer: KLView {
     }
 
     private var placeholder: String {
+        if desk != nil { return model.desk.online ? L("以客服身份回复") : L("客服不在线") }
         if let group {
             let live = model.groups.group(group.id).map(model.isLive) ?? true
             return live ? L("在群里发消息，成员都会收到") : L("发消息，恢复成员会话接着协作")
@@ -132,6 +142,10 @@ struct MacComposer: KLView {
                             .padding(.top, Bar.badgeRoom)
                     } else if let group {
                         GroupRecipientsChip(target: group).padding(.top, Bar.badgeRoom)
+                    } else if desk != nil, let deskChips {
+                        deskChips.padding(.top, Bar.badgeRoom)
+                    } else if closed {
+                        ResumeChips(key: key, chat: chat).padding(.top, Bar.badgeRoom)
                     }
                 }
                 .padding(.top, -Bar.badgeRoom)
@@ -145,15 +159,15 @@ struct MacComposer: KLView {
 
     private var quickRow: some View {
         FlowLayout(spacing: Bar.spacing) {
-            ForEach(model.quickReplies, id: \.self) { phrase in
+            ForEach(phrases, id: \.self) { phrase in
                 QuickChip(text: phrase) {
-                    if let group { model.send(group, text: phrase) } else { model.send(key, text: phrase, images: []) }
+                    if let desk { model.send(desk, text: phrase) } else if let group { model.send(group, text: phrase) } else { model.send(key, text: phrase, images: []) }
                 } longPress: {
                     model.setDraft(key, phrase)
                     focusToken += 1
                 }
             }
-            QuickChip(symbol: "pencil") { KitelineKit.openQuickReplies() }.help(L("编辑快捷短语"))
+            if desk == nil { QuickChip(symbol: "pencil") { KitelineKit.openQuickReplies() }.help(L("编辑快捷短语")) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -201,10 +215,10 @@ struct MacComposer: KLView {
     private func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard enabled else { return }
-        guard !text.isEmpty || !attachments.isEmpty else {
+        guard !text.isEmpty || !attachments.isEmpty || goalOnly else {
             // 空着输入框按回车：有排队的消息就把最前面一条马上发出去（强插），再按再发下一条；没有排队的什么也不做（同手机 Composer.send）
             // 还在发往电脑的那条（sending）跳过：它还没进电脑的队列，强插只会回「已发给 Claude」（12-01）
-            if group == nil, let first = chat.queueRows(session).first(where: { !$0.sending }), !jumping {
+            if group == nil, desk == nil, let first = chat.queueRows(session).first(where: { !$0.sending }), !jumping {
                 jumping = true
                 Task {
                     await model.queueAction(key, first.id, "now")
@@ -213,7 +227,9 @@ struct MacComposer: KLView {
             }
             return
         }
-        if let group {
+        if let desk {
+            model.send(desk, text: text, images: attachments.map { ($0.name, $0.data, $0.preview) })
+        } else if let group {
             model.send(group, text: text, images: attachments.map { ($0.name, $0.data, $0.preview) })
         } else {
             model.send(key, text: text, images: attachments.map { ($0.name, $0.data, $0.preview) })

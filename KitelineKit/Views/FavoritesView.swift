@@ -39,6 +39,8 @@ struct FavoritesView: KLView {
                     Text("没有匹配的收藏").font(.app(size: 11.5)).foregroundStyle(.secondary)
                 }
             }
+            // iPhone「待办收藏」页签里：搜索框放在分段下面、列表第一行（12-05 反馈：原来挂在导航栏上，切待办 / 收藏时一会有一会没有，分段上下跳）
+            if glassy, !model.favorites.items.isEmpty { tabSearchRow }
             // 左边栏里行放在一组里（没有组头）：侧栏列表有组的时候各行右边多留一截，和分了组的会话列表对齐，切页签时顶上那几格不会一宽一窄
             rows(items)
         }
@@ -61,7 +63,7 @@ struct FavoritesView: KLView {
         .animation(.skeletonFade, value: fetched)   // 读回来时骨架淡出、内容淡入
         // 别处（手机、电脑）收藏 / 取消了一条，推过来时行平滑挪动
         .animation(.klSnappy, value: model.favorites.items.map(\.id))
-        .modifier(FavoritesSearch(query: $query, on: sidebarHeader == nil))
+        .modifier(FavoritesSearch(query: $query, on: sidebarHeader == nil && !glassy))
         .navigationTitle(sidebarHeader == nil ? (title ?? L("收藏")) : "")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -102,6 +104,26 @@ struct FavoritesView: KLView {
             // 没选中给透明：空着时系统补默认的白色行底，玻璃卡片两边各露出一条淡淡的底色（11-29 截图）
             Color.clear
         }
+    }
+
+    /// 页签里的搜索框：玻璃胶囊，跟着列表滚（同项目页的搜索框）
+    private var tabSearchRow: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField(L("搜索收藏的内容、会话"), text: $query)
+                .textFieldStyle(.plain)
+                .submitLabel(.search)
+            if !query.isEmpty {
+                Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary) }
+                    .buttonStyle(.plain).accessibilityLabel(Text("清除"))
+            }
+        }
+        .font(.ui(.body))
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .pageGlass(in: Capsule())
+        .listRowBackground(Color.clear)
+        .klListRowSeparator(.hidden)
+        .listRowInsets(GlassInset.row)   // 和下面的卡片左右对齐
     }
 
     /// 左边栏里格子下面一行：「收藏 7」和搜索框

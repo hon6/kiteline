@@ -107,13 +107,24 @@ public static class Ui
     public static T Menu<T>(this T c, Func<IEnumerable<Control>> items) where T : Control
     {
         var menu = new ContextMenu();
-        menu.Opening += (_, _) =>
+        void Fill()
         {
             menu.Items.Clear();
             foreach (var i in items()) menu.Items.Add(i);
-        };
+        }
+        // 右键（ContextRequested）会触发 Opening；代码里 Open() 不触发，所以左键弹出走 OpenMenu，先填好再开
+        menu.Opening += (_, _) => Fill();
+        menu.Tag = (Action)Fill;
         c.ContextMenu = menu;
         return c;
+    }
+
+    /// 左键点了弹出 Menu() 挂的菜单（ContextMenu.Open 不触发 Opening，直接调会弹出一个空菜单）
+    public static void OpenMenu(this Control c)
+    {
+        if (c.ContextMenu is not { } menu) return;
+        if (menu.Tag is Action fill) fill();
+        menu.Open(c);
     }
 
     public static MenuItem Item(string title, Action action, bool enabled = true, string? check = null)

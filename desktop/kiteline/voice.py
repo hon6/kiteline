@@ -168,9 +168,9 @@ def _unload_later():
     while True:
         time.sleep(60)
         with _work:
-            if _recognizer is not None and time.time() - _last_used > 1800:
+            if _recognizer is not None and time.time() - _last_used > 180:
                 _recognizer = None
-                log.write("语音识别闲置 30 分钟，已释放模型")
+                log.write("语音识别闲置 3 分钟，已释放模型")
                 return
 
 

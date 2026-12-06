@@ -14,6 +14,8 @@ struct MessageRow<Content: View>: KLView {
     var translate: (text: String, id: String)? = nil
     /// 下面那行的「复制」：默认复制能翻译的那段文字（显示着译文时复制译文）
     var copy: String? = nil
+    /// 换掉默认头像（工单对话：左边是提问人、右边是客服 / 插话的同事），nil = 助手 / 我的头像
+    var face: AnyView? = nil
     @ViewBuilder let content: Content
     @State private var copied = false
 
@@ -52,7 +54,7 @@ struct MessageRow<Content: View>: KLView {
 
     @ViewBuilder private var avatar: some View {
         if first {
-            if side == .bot { botAvatar } else { MyAvatar(size: avatarSize) }
+            if let face { face.frame(width: avatarSize, height: avatarSize) } else if side == .bot { botAvatar } else { MyAvatar(size: avatarSize) }
         } else {
             Color.clear.frame(width: avatarSize, height: 1)
         }
@@ -397,7 +399,7 @@ struct SelectTextSheet: KLView {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("全部复制") { Clipboard.copy(text); dismiss() }.panelToolbarButton() }
-                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() }.keyboardShortcut(.cancelAction).panelToolbarButton() }
+                ToolbarItem(placement: .panelConfirm) { Button("完成") { dismiss() }.keyboardShortcut(.cancelAction).panelToolbarButton() }
             }
         }
     }
@@ -483,7 +485,8 @@ struct UserMessage: KLView {
         let translate = [translator.menuAction(id: item.id, text: prompt)].compactMap { $0 }
         guard !text.isEmpty, !readOnly else { return translate + forward + link + favorite }
         // 撤回这一轮起 Claude 改的文件（用 Claude Code 自己的文件快照）：电脑端支持才有；插话（queued）不是一轮的开头
-        let rewind = model.session(key)?.can("rewind") == true && item.queued != true && item.offset > 0
+        // 不登记观察（sessionSnapshot）：能力表几乎不变，读会话详情的话这个会话每推一次状态，整页的用户消息都要重算
+        let rewind = model.sessionSnapshot(key)?.can("rewind") == true && item.queued != true && item.offset > 0
             ? [MenuAction(title: L("撤回这一轮起的改动"), symbol: "arrow.uturn.backward.circle") { rewinding = RewindTarget(offset: item.offset) }] : []
         return [
             MenuAction(title: L("引用"), symbol: "quote.opening") { model.chat(key).quote = Quote.make(FileLink.splitAttached(text).text) },

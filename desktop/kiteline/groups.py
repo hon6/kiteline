@@ -163,12 +163,9 @@ class Groups(BoardMixin):
                 problem = self._seat_problem(seat)
                 if problem:
                     return 400, {"ok": False, "error": problem}
-            # name：建群时就定好的群名（会话组一键建群用组名），不再让 agent 起名；不当作群消息发出去
+            # name：建群时就定好的群名，不再让 agent 起名；不当作群消息发出去
             name = str(body.get("name") or "").strip()[:40]
             topic = str(body.get("topic") or "").strip()
-            # 老版本手机（iPhone 1.14）会话组一键建群把组名当 topic 传：正好是装着这些会话的会话组的名字，就当群名、不当群消息发
-            if not name and topic and any(g.get("name") == topic and set(keys) <= set(g.get("keys") or []) for g in self.app.tab_groups.payload().get("groups", [])):
-                name, topic = topic[:40], ""
             group = self._create(keys, topic, name, hold=bool(seats))
             for seat in seats:
                 self._open_seat(group["id"], seat)

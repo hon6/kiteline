@@ -2,6 +2,14 @@
 import AppKit
 import SwiftUI
 
+/// 实验性功能 · 工单开没开（Mac 侧栏看它；可观察，开关一变侧栏跟着重画）
+@MainActor
+final class DeskLabFlag: KLObservable {
+    let _klRegistrar = KLRegistrar.make()
+    static let shared = DeskLabFlag()
+    @Tracked var on = false
+}
+
 /// Mac App 主窗口里的原生对话页：和手机 App 同一套代码（这个文件只在给 Mac 编的时候编进来）。
 /// Mac App 只用这里公开的几样：连上本机服务、某个会话的对话页、标题栏按钮要做的事
 @MainActor
@@ -13,8 +21,29 @@ public enum KitelineKit {
 
     /// 对话里点了别的会话：交给 Mac App 在左边栏选中它
     public static var openSession: (String) -> Void = { _ in }
+
+    /// ⇧⌘U：跳到最该看的会话——先待确认，再出错，再有新消息，按左边栏的先后找（同 cmux「跳到最新未读」）；已经显示在屏幕上的不算
+    @discardableResult
+    public static func jumpToAttention() -> Bool {
+        guard let model else { return false }
+        let candidates = model.sessions.filter { !model.isOpen($0.key) }
+        let picks: [(SessionInfo) -> Bool] = [{ $0.error == nil && $0.isWaiting }, { $0.error != nil }, { model.isUnread($0) }]
+        for pick in picks {
+            if let session = candidates.first(where: pick) {
+                openSession(session.key)
+                return true
+            }
+        }
+        model.flash(L("没有待确认或有新消息的会话"))
+        return false
+    }
+
+    /// 自测用：对话休眠的等待时间（秒）
+    public static func setChatSleep(seconds: Double) { AppModel.sleepAfter = seconds }
     /// 对话里点了今日动态 / 用量 / 历史 / 项目：交给 Mac App 切到左边栏对应那一项（today / usage / history / projects）
     public static var openPage: (String) -> Void = { _ in }
+    /// 工单窗口顶栏的「?」：交给 Mac App 打开工单使用说明（DeskGuide）
+    public static var openDeskGuide: () -> Void = {}
     /// 常用语后面的铅笔：交给 Mac App 打开设置里的常用语
     public static var openQuickReplies: () -> Void = {}
     /// 写进 Mac App 的日志（排查界面问题时留个记录）
@@ -35,7 +64,6 @@ public enum KitelineKit {
         if let model, model.api.token == token, model.api.base == baseURL { return }
         let next = AppModel(mac: PairedMac(name: L("本机"), addresses: [baseURL], token: token, caCertificate: nil, remote: nil), embedded: true)
         model = next
-        tabGroups.attach(next.tabGroupShared)   // 标签组和电脑上存的那份同步
         next.start()
     }
 
@@ -239,6 +267,14 @@ public enum KitelineKit {
     }
 
     /// 左边栏「待办」那一行：几件没做完、几件 Claude 刚说要你做还没加的
+    /// 工单：要你处理的件数（待发版 + 要你介入 + 需要插话 + 回复被拦下），图标栏、入口格子上的角标
+    public static var deskBadge: Int { model?.desk.badge ?? 0 }
+    /// 设置 →「实验性功能」里打开了工单：侧栏 / 图标栏才显示工单入口。Mac 直接报（Desk.enabled），不绕手机接口
+    public static var deskOn: Bool {
+        get { DeskLabFlag.shared.on }
+        set { if DeskLabFlag.shared.on != newValue { DeskLabFlag.shared.on = newValue } }
+    }
+
     public static var todoCounts: (open: Int, suggested: Int) {
         guard let model else { return (0, 0) }
         return (model.todos.openCount, model.todos.suggestions.reduce(0) { $0 + $1.asks.count })
@@ -416,6 +452,39 @@ public struct TarsTodosSidebar: KLView {
                 })
         } else {
             List { header }
+        }
+    }
+}
+
+/// 工单窗口（图标栏「项目」下面的「工单」、经典界面的「工单」格子打开）：和 iPad 横屏同一个页面（Views/DeskViews.swift），
+/// 对话 / 工单 / 客服设置；点处理会话 = 主窗口打开那个会话（open 由 Mac 那边给：先把主窗口叫到前面）
+public struct TarsDeskView: KLView {
+    let titlebar: CGFloat
+    let openSession: (String) -> Void
+    /// titlebar：工单窗口的标题栏高度（顶栏铺进标题栏，左边让出红黄绿钮）
+    public init(titlebar: CGFloat = 0, openSession: @escaping (String) -> Void) {
+        self.titlebar = titlebar
+        self.openSession = openSession
+    }
+
+    public var klBody: some View {
+        if let model = KitelineKit.model {
+            DeskPage(titlebar: titlebar)
+                .font(.ui(.body))
+                .tint(Theme.claude)
+                .environment(\.appModelSlot, model)
+                .environment(\.openRoute, OpenRoute { route in
+                    switch route {
+                    case .chat(let key): openSession(key)
+                    case .changes(let key):
+                        // 查看改动：主窗口打开处理会话，再打开它的「改动」（同会话标题栏上的按钮）
+                        openSession(key)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { KitelineKit.perform(.changes, key: key) }
+                    default: break
+                    }
+                })
+        } else {
+            SkeletonPage(style: .todos(6))
         }
     }
 }
@@ -857,6 +926,19 @@ public struct TarsGroupsView: KLView {
 }
 
 /// 拉群面板（左边栏右键「拉群协作」、把会话拖到另一个会话上）：keys 是先勾上的会话；建好后 done(群 id)
+/// Agent 的标志（群成员条上那个，不带会话自己换的头像）：Mac「多 Agent 协作」教程的示意图用
+public struct TarsAgentLogo: KLView {
+    let agent: String
+    let size: CGFloat
+
+    public init(agent: String, size: CGFloat) {
+        self.agent = agent
+        self.size = size
+    }
+
+    public var klBody: some View { AgentFaceView(agent: agent, size: size, corner: 0.26) }
+}
+
 public struct TarsGroupPicker: KLView {
     let keys: [String]
     let done: (String) -> Void
@@ -1271,6 +1353,9 @@ private struct PanelStack: KLView {
         case .codeDiff(let key, let path, let mode, let commit, let oldPath): GitDiffScreen(key: key, path: path, mode: mode, commit: commit, oldPath: oldPath)
         case .commit(let key, let hash): CommitScreen(key: key, hash: hash)
         case .fileHistory(let key, let path): FileHistoryScreen(key: key, path: path)
+        case .desk: DeskPage()
+        case .deskConv(let id): DeskConvView(id: id, header: true)
+        case .deskTicket(let id): DeskTicketDetail(id: id, panel: true)
         case .inbox: InboxView()
         default: KLUnavailableView(L("在侧边栏中打开"), systemImage: "sidebar.left")
         }

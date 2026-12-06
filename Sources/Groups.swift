@@ -383,11 +383,9 @@ final class Groups {
             let seats = Array((body["seats"] as? [[String: Any]] ?? []).prefix(Self.seatLimit))
             guard !seats.isEmpty || keys.count >= 2 else { respond(.error("至少选两个会话", status: 400)); return }
             if let problem = seats.lazy.compactMap({ self.seatProblem($0) }).first { respond(.error(problem, status: 400)); return }
-            var topic = (body["topic"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            // name：建群时就定好的群名（会话组一键建群用组名），不再让 agent 起名；不当作群消息发出去
-            var name = (body["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            // 老版本手机（iPhone 1.14）会话组一键建群把组名当 topic 传：正好是装着这些会话的会话组的名字，就当群名、不当群消息发
-            if name.isEmpty, !topic.isEmpty, TabGroupStore.shared.holds(name: topic, keys: keys) { (name, topic) = (topic, "") }
+            let topic = (body["topic"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            // name：建群时就定好的群名，不再让 agent 起名；不当作群消息发出去
+            let name = (body["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let group = create(keys: keys, topic: topic, name: name.isEmpty ? nil : String(name.prefix(40)), hold: !seats.isEmpty)
             for seat in seats { _ = openSeat(group.id, seat) }
             respond(.json(["ok": true, "group": summary(self.group(group.id) ?? group)]))

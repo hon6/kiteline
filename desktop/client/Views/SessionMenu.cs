@@ -27,8 +27,18 @@ public static class ChatActions
 /// 会话的右键菜单（同 Mac 版 SessionMenu）
 public static class SessionMenu
 {
-    public static IEnumerable<Control> Items(AppModel model, MainModel main, string key)
+    /// batchable：侧栏的行。右键的是多选里的一行时换成批量操作（标签栏上的菜单不换）
+    public static IEnumerable<Control> Items(AppModel model, MainModel main, string key, bool batchable = false)
     {
+        if (batchable && main.InMulti(key))
+        {
+            var picked = main.Multi.Select(model.Session).OfType<SessionInfo>().ToList();
+            if (picked.Count > 1)
+            {
+                foreach (var c in Batch(model, main, picked)) yield return c;
+                yield break;
+            }
+        }
         if (model.Session(key) is not SessionInfo item) yield break;
         yield return Ui.Item(L("在 VS Code 中打开"), () => Jump(key));
         if (!ChatPanes.Shared.Keys.Contains(key))
@@ -42,8 +52,6 @@ public static class SessionMenu
         yield return Ui.Item(L("在此项目中新建会话…"), () => main.NewTask(item));
         // 会话群：和别的设备、别的项目里的会话互相发消息（后台支持才有）
         if (GroupState.Shared.Supported && item.CanReply) yield return Ui.Item(L("拉群协作…"), () => GroupPicker.Open([key], null));
-        // 会话组：加进某一组（同 Mac 版「添加到会话组」）；已经在的那组打勾，再点就拿掉
-        if (TabGroupState.Shared.Supported) yield return Ui.Submenu(L("添加到会话组"), TabGroupMenus.For(key));
         var muted = model.IsMuted(key);
         yield return Ui.Item(muted ? L("取消静音") : L("静音（仅在需要确认时提醒）"), () => model.SetMuted(key, !muted));
         // 权限模式、换模型、压缩：后台说这个 agent 有才给（caps）
@@ -80,6 +88,48 @@ public static class SessionMenu
         yield return Ui.Divider();
         yield return Ui.Item(L("复制工作目录"), () => Copy(item.Cwd ?? ""));
         yield return Ui.Item(L("复制会话名"), () => Copy(item.Title));
+    }
+
+    /// 侧栏多选后右键（同 Mac 版 BatchSessionMenu）：第一行是选中几个，下面是能批量做的操作；只对部分会话起作用的标出个数，一个都不支持的不列
+    static IEnumerable<Control> Batch(AppModel model, MainModel main, List<SessionInfo> items)
+    {
+        var keys = items.Select(s => s.Key).ToList();
+        var closable = items.Where(s => s.CanReply && s.Can("close")).Select(s => s.Key).ToList();
+        var busy = items.Where(s => s.IsBusy).Select(s => s.Key).ToList();
+        var allMarked = keys.All(model.IsMarked);
+        var allPinned = keys.All(model.IsPinned);
+        var allMuted = keys.All(model.IsMuted);
+        yield return Ui.Item(L("已选中 %lld 个会话", items.Count), () => { }, enabled: false);
+        yield return Ui.Divider();
+        yield return Ui.Item(L("并排打开"), () => main.OpenSideBySide(keys));
+        yield return Ui.Item(L("在标签页中打开"), () => main.OpenAsTabs(keys));
+        yield return Ui.Divider();
+        yield return Ui.Item(allMarked ? L("取消标记") : L("标记"), () => { foreach (var k in keys) if (model.IsMarked(k) == allMarked) model.SetMarked(k, !allMarked); });
+        yield return Ui.Item(allPinned ? L("取消置顶") : L("置顶"), () => { foreach (var k in keys) if (model.IsPinned(k) == allPinned) model.SetPinned(k, !allPinned); });
+        yield return Ui.Item(allMuted ? L("取消静音") : L("静音（仅在需要确认时提醒）"), () => { foreach (var k in keys) if (model.IsMuted(k) == allMuted) model.SetMuted(k, !allMuted); });
+        var joinable = items.Where(s => s.CanReply).Select(s => s.Key).ToList();
+        if (GroupState.Shared.Supported && joinable.Count > 1)
+            yield return Ui.Item(L("拉这 %lld 个会话建群协作…", joinable.Count), () => { main.SetMulti([]); GroupPicker.Open(joinable, null); });
+        if (busy.Count > 0 || closable.Count > 0) yield return Ui.Divider();
+        if (busy.Count > 0)
+            yield return Ui.Item(L("中断 %lld 个正在工作的会话", busy.Count), () => { foreach (var k in busy) _ = model.Press(k, "esc", L("已中断")); });
+        if (closable.Count > 0)
+        {
+            if (model.Features.Contains("restart"))
+                yield return Ui.Item(L("重启 %lld 个会话", closable.Count), () => { main.SetMulti([]); _ = Restart(model, closable); });
+            yield return Ui.Item(L("关闭 %lld 个会话…", closable.Count), () => CloseMany(model, main, closable));
+        }
+        yield return Ui.Divider();
+        yield return Ui.Item(L("复制会话名"), () => Copy(string.Join("\n", items.Select(s => s.Title))));
+        yield return Ui.Item(L("取消选择"), () => main.SetMulti([]));
+    }
+
+    /// 批量关闭：问一次，逐个关
+    static async void CloseMany(AppModel model, MainModel main, List<string> keys)
+    {
+        if (!await Dialogs.Confirm(L("正在进行的工作会中断。关闭后可在「历史会话」中恢复。"), L("关闭会话"), destructive: true, title: L("关闭选中的 %lld 个会话？", keys.Count))) return;
+        main.SetMulti([]);
+        foreach (var key in keys) await model.CloseSession(key);
     }
 
     /// 重启会话（单个或批量）：电脑端关掉再接着这段对话打开；正在工作的等这一轮做完

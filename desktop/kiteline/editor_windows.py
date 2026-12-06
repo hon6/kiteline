@@ -145,6 +145,29 @@ def windows():
         return []
 
 
+def close_titled(place, why):
+    """关掉地点（标题里项目那段，如「proj [SSH: host]」）是这个的 VS Code 窗口：手机上「重连没有成功 → 关闭窗口」用。
+    恰好对上一个才关；有未保存的改动不关。返回 (成功, 给手机看的话)"""
+    found = [w for w in windows() if w.title == place or delivery.title_place(w.title) == place]
+    if not found:
+        return False, "没能找到这个 VS Code 窗口，请在电脑上关闭"
+    if len(found) > 1:
+        return False, "有几个同名的 VS Code 窗口，请在电脑上关闭"
+    window = found[0]
+    if window.edited:
+        return False, "这个窗口里有未保存的改动，请在电脑上处理"
+    if not window.close or not window.close():
+        return False, "没能关闭这个 VS Code 窗口，请在电脑上关闭"
+    until = time.time() + 3
+    while time.time() < until:
+        time.sleep(0.3)
+        if window.alive and not window.alive():
+            log.write("已关闭 VS Code 窗口「%s」（%s）" % (place, why))
+            return True, "已关闭「%s」窗口" % place
+    log.write("关闭 VS Code 窗口「%s」后窗口还在（%s）" % (place, why))
+    return False, "VS Code 没有关闭这个窗口，可能在等你保存文件，请在电脑上处理"
+
+
 # MARK: 会话对不对得上窗口
 
 def _norm(path):

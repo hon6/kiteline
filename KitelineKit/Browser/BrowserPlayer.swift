@@ -159,7 +159,7 @@ struct BrowserReplayBar: KLView {
                     .lineLimit(1).fixedSize()
             }
             HStack(spacing: 6) {
-                Toggle(isOn: $replay.skipWait) { Text("跳过等待").font(.ui(.caption2)).lineLimit(1).fixedSize() }   // 列表窄的时候别折成两行
+                SwiftUI.Toggle(isOn: $replay.skipWait) { Text("跳过等待").font(.ui(.caption2)).lineLimit(1).fixedSize() }   // 列表窄的时候别折成两行
                     .toggleStyle(.button).controlSize(.mini)
                 Spacer(minLength: 4)
                 ForEach([1.0, 2.0, 4.0, 8.0], id: \.self) { value in

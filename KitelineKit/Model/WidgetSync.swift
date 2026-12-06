@@ -44,7 +44,8 @@ enum WidgetSync {
                               total: sessions.count, waiting: sessions.filter(\.isWaiting).count, busy: sessions.filter(\.isBusy).count,
                               sessions: Array(rows.prefix(8)),
                               tokens: usage.map(\.tokens), cost: usage.flatMap { $0.unpriced ? nil : $0.cost },
-                              limits: limits)
+                              limits: limits,
+                              unread: rows.filter { $0.state == "unread" }.count, errors: rows.filter { $0.state == "error" }.count)
     }
 
     /// 内容变了就写（正在干活的会话每秒都在变那句「正在 …」：这种只变文字的 20 秒内最多写一次；
@@ -77,7 +78,7 @@ enum WidgetSync {
 
     /// 不算文字的样子：会话和状态、计数、额度百分比取整
     private static func shape(_ s: WidgetSnapshot) -> String {
-        s.sessions.map { "\($0.key)=\($0.state)" }.joined(separator: ",") + "|\(s.total)/\(s.waiting)/\(s.busy)|"
+        s.sessions.map { "\($0.key)=\($0.state)" }.joined(separator: ",") + "|\(s.total)/\(s.waiting)/\(s.busy)/\(s.unread ?? 0)/\(s.errors ?? 0)|"
             + s.limits.map { $0.windows.map { "\(Int($0.percent))" }.joined(separator: ",") }.joined(separator: ";")
             + "|\(Int((s.tokens ?? 0) / 10000))"
     }

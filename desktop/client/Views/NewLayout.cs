@@ -70,6 +70,7 @@ public sealed class SidebarRail : Panel
         TodoState.Shared.PropertyChanged += (_, _) => Dispatcher.UIThread.Post(Schedule);
         FavoriteState.Shared.PropertyChanged += (_, _) => Dispatcher.UIThread.Post(Schedule);
         VirtualScreenState.Shared.PropertyChanged += (_, _) => Schedule();
+        DeskState.Shared.PropertyChanged += (_, e) => { if (e.PropertyName is nameof(DeskState.Badge) or nameof(DeskState.DeskOn)) Dispatcher.UIThread.Post(Schedule); };
         PagePopup.Changed += Schedule;
         Build();
     }
@@ -91,13 +92,18 @@ public sealed class SidebarRail : Panel
         var todos = TodoState.Shared.Open;
         var screen = VirtualScreenState.Shared;
         var key = string.Join("|", Layout.SideTab, waiting, sessions.Count, todos, TodoState.Shared.Suggested, screen.Supported, screen.On,
-            PagePopup.IsOpen(MainModel.TodayId), PagePopup.IsOpen(MainModel.UsageId), Lang.Current);
+            PagePopup.IsOpen(MainModel.TodayId), PagePopup.IsOpen(MainModel.UsageId), DeskState.Shared.Badge, Lang.Current);
         if (key == built) return;
         built = key;
         top.Children.Clear();
         bottom.Children.Clear();
         top.Children.Add(Item("sessions", "bubble.left.and.bubble.right", L("会话"), waiting, waiting > 0 ? "Orange" : null));
         top.Children.Add(Item("projects", "folder", L("项目"), 0, null));
+        // 工单（12-03，同 Mac）：在「项目」下面，点了打开工单窗口（不占左边这一栏）；角标是要你处理的件数
+        // 设置 →「实验性功能」里打开了才有
+        var desk = DeskState.Shared.Badge;
+        if (DeskState.Shared.DeskOn)
+            top.Children.Add(Item("desk", "tray", desk > 0 ? L("工单") + " · " + desk : L("工单"), desk, null, () => DeskWindow.Open()));
         top.Children.Add(Item("todos", "checklist", L("待办"), TodoState.Shared.Suggested > 0 ? TodoState.Shared.Suggested : todos, TodoState.Shared.Suggested > 0 ? "Red" : null));
         top.Children.Add(Item("favorites", "star", L("收藏"), 0, null));
         top.Children.Add(Ui.Rule("Separator", 0.5).Margin(12, 6, 12, 6));
@@ -111,7 +117,7 @@ public sealed class SidebarRail : Panel
     }
 
     /// 上面四项：选中的左边一道主题色、图标用正文色（同 VS Code 的活动栏）；数字角标
-    static Control Item(string id, string symbol, string tip, int badge, string? badgeColor)
+    static Control Item(string id, string symbol, string tip, int badge, string? badgeColor, Action? open = null)
     {
         var on = Layout.SideTab == id;
         var cell = new Panel { Width = SideMetric.Rail, Height = 44 };
@@ -124,7 +130,7 @@ public sealed class SidebarRail : Panel
                 HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 6, 7, 0),
                 Child = Ui.Text(badge > 99 ? "99+" : badge.ToString(), 9.5, FontWeight.Bold, "White").Digits().HAlign(HorizontalAlignment.Center).VAlign(VerticalAlignment.Center),
             }.Res(Border.BackgroundProperty, badgeColor ?? "Accent"));
-        return new Tap(cell, () => Layout.SideTab = id, 0).Keys("Transparent", "Fill06").Tip(tip);
+        return new Tap(cell, open ?? (() => Layout.SideTab = id), 0).Keys("Transparent", "Fill06").Tip(tip);
     }
 
     static Control Button(string symbol, string tip, bool lit, Action action)
@@ -533,7 +539,7 @@ public sealed class ProjectStrip : Border
         var plus = new Tap(Ui.Sym("plus", 12, "Text2").HAlign(HorizontalAlignment.Center).VAlign(VerticalAlignment.Center), null, SideMetric.Radius) { Width = 26, Height = 26 }
             .Keys("Transparent", "Fill08").Tip(L("打开项目"));
         plus.Menu(PlusMenu);
-        plus.Click = () => plus.ContextMenu?.Open(plus);
+        plus.Click = () => plus.OpenMenu();
         row.Children.Add(plus);
     }
 

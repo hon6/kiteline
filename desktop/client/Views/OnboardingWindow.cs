@@ -164,7 +164,7 @@ public sealed class OnboardingWindow : Window
             new Spacer(),
             step > 0 ? new GlassButton(L("上一步"), null, () => Go(step - 1), height: 32) : null,
             step < 3 ? new GlassButton(L("下一步"), null, () => Go(step + 1), prominent: true, height: 32)
-                : new GlassButton(L("开始使用"), null, Close, prominent: true, height: 32));
+                : new GlassButton(L("开始使用"), null, () => { Close(); TeamGuideWindow.ShowOnce(); }, prominent: true, height: 32));
     }
 
     /// 每一步的标题 + 一段说明
@@ -381,10 +381,12 @@ public sealed class OnboardingWindow : Window
 
         // 配对链接长、码点密：白底卡片 150、边距压到 6，二维码才不至于缩得太小
         Control QrCard(Control qr) => new Border { Width = 150, Height = 150, CornerRadius = new CornerRadius(12), Background = Brushes.White, Padding = new Thickness(6), Child = qr };
+        // 二维码用途标签：下载用（灰）/ 配对用（主题色）——12-05 用户扫错过下载码，两类码要一眼分得清（同 Mac 版 QRPurposeTag）
+        Control Tag(string text, bool pairing) => Ui.Box(Ui.Text(text, 11, FontWeight.SemiBold, pairing ? "White" : "Text2"), new Thickness(7, 2), pairing ? "Accent" : "Fill08", 9);
         Control StepCard(int number, string title, Control qr, string detail, Control? extra) => Card.Make(Ui.VFill(12,
             Ui.H(8, Ui.Box(Ui.Text($"{number}", 11, FontWeight.Bold, "Accent").HAlign(HorizontalAlignment.Center), new Thickness(0, 1), null, 10, "AccentEdge40", 1).Size(20, 20),
-                Ui.Text(title, 14, FontWeight.SemiBold)),
-            Ui.HTop(14, QrCard(qr), Ui.VFill(10, Ui.Text(detail, 12, color: "Text2", lines: 0).Wrap(), extra).Shrink())), 16);
+                Ui.Text(title, 14, FontWeight.SemiBold), Tag(L("配对用"), true)),
+            Ui.HTop(14, Ui.Box(QrCard(qr), new Thickness(3), null, 15, "Accent", 2), Ui.VFill(10, Ui.Text(detail, 12, color: "Text2", lines: 0).Wrap(), extra).Shrink())), 16);
 
         var cards = new Grid { ColumnDefinitions = new ColumnDefinitions("*,16,*") };
         // 第 1 步：iPhone 扫 App Store 的码，安卓用微信扫小程序码（11-10 起：安卓用户用小程序）
@@ -394,12 +396,13 @@ public sealed class OnboardingWindow : Window
         var mpCode = new Image { Source = new Avalonia.Media.Imaging.Bitmap(Avalonia.Platform.AssetLoader.Open(new Uri("avares://KitelineApp/Assets/miniprogram-code.jpg"))) };
         var download = Card.Make(Ui.VFill(12,
             Ui.H(8, Ui.Box(Ui.Text("1", 11, FontWeight.Bold, "Accent").HAlign(HorizontalAlignment.Center), new Thickness(0, 1), null, 10, "AccentEdge40", 1).Size(20, 20),
-                Ui.Text(L("安装手机端"), 14, FontWeight.SemiBold)),
+                Ui.Text(L("安装手机端"), 14, FontWeight.SemiBold), Tag(L("下载用"), false)),
+            Ui.Text(L("已安装可跳过。这里的码只用于下载，不能配对。"), 11.5, color: "Text2", lines: 0).Wrap(),
             Ui.HTop(14,
-                Code(new SettingsWindow.QrView(AppStore), L("iPhone：相机扫码，或在 App Store 中搜索「Kiteline」")),
+                Code(new SettingsWindow.QrView(AppStore), L("iPhone：用相机扫码下载，或在 App Store 中搜索「Kiteline」")),
                 Code(mpCode, L("安卓：微信扫码，打开 Kiteline 小程序")))), 16);
         var pair = StepCard(2, L("扫码或输入配对码"), pairQr,
-            L("打开 App 或小程序，扫描此二维码，或输入下方的 6 位配对码。首次配对时手机与电脑需连接同一网络。"), Ui.VFill(2, codeText, expiryText));
+            L("装好后，在手机上的 Kiteline App 或小程序里扫描这个二维码（不是左边的下载码），或输入下方的 6 位配对码。首次配对时手机与电脑需连接同一网络。"), Ui.VFill(2, codeText, expiryText));
         Grid.SetColumn(pair, 2);
         cards.Children.Add(download);
         cards.Children.Add(pair);

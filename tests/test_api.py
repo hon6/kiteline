@@ -863,8 +863,9 @@ status, body, _ = request("/api/search?key=%s&q=%s" % (q(busy["key"]), q("间距
 hits = (body.get("results") or [{}])[0].get("hits", [])
 check("命中你说的话和 Claude 的回复", status == 200 and {h["t"] for h in hits} == {"user", "text"}, str(hits)[:200])
 status, body, _ = request("/api/changelog")
-check("更新记录随 App 打包，最新一版就是当前版本", status == 200 and body.get("version")
-      and re.search(r"^## (\S+?)（", body.get("text", ""), re.M).group(1) == body["version"], body.get("version"))
+# 两次发版之间（release 技能 bump 过版本、顶上开了「## 新版本（日期）」节）最上面是「新版本」，也算对
+check("更新记录随 App 打包，最新一版就是当前版本（或正在写的新版本）", status == 200 and body.get("version")
+      and re.search(r"^## (\S+?)（", body.get("text", ""), re.M).group(1) in (body["version"], "新版本", "New"), body.get("version"))
 
 print("== 断网重发去重")
 status, first, _ = request("/api/send?key=%s" % q(busy["key"]), "POST", {"text": "去重测试", "cid": "abc123"})
@@ -945,6 +946,25 @@ request("/api/mute", "POST", {"key": busy["key"], "muted": False})
 check("取消静音后结论照推", push("conclusion", "取消静音后"))
 status, _, _ = request("/api/quiet", "POST", {"start": "25:00", "end": "08:00"})
 check("免打扰时间格式不对被拒绝", status == 400)
+print("== 手机改通知设置（/api/prefs）")
+_, info, _ = request("/api/info")
+check("info 标明手机能改设置", info.get("prefsEditable") is True, str(info)[:200])
+before = {k: info.get(k) for k in ("digestTime", "morningTime", "remindWaiting", "autoCloseIdle", "submitOnSend")}
+status, body, _ = request("/api/prefs", "POST", {"digestTime": "22:00", "morningTime": "", "remindWaiting": False,
+                                                 "autoCloseIdle": False, "submitOnSend": False})
+_, info, _ = request("/api/info")
+check("改日报时间、关早报、关再次提醒、关自动关闭、改发送方式", status == 200 and info.get("digestTime") == "22:00"
+      and info.get("morningTime") == "" and info.get("remindWaiting") is False and info.get("autoCloseIdle") is False
+      and info.get("submitOnSend") is False, str(body)[:200])
+status, _, _ = request("/api/prefs", "POST", {"digestTime": "25:61"})
+_, info, _ = request("/api/info")
+check("时间格式不对被拒绝、原值不变", status == 400 and info.get("digestTime") == "22:00")
+status, body, _ = request("/api/prefs", "POST", {"morningTime": "07:30"})
+check("只带一项只改那一项", status == 200 and body.get("morningTime") == "07:30" and body.get("digestTime") == "22:00"
+      and body.get("submitOnSend") is False, str(body)[:200])
+request("/api/prefs", "POST", before)
+_, info, _ = request("/api/info")
+check("改回原值", all(info.get(k) == v for k, v in before.items()), str(info)[:200])
 print("== 通知收件箱")
 status, body, _ = request("/api/inbox?limit=300")
 inbox = {e["title"]: e for e in body.get("entries", [])}
@@ -1938,34 +1958,15 @@ status, body, _ = request("/api/groups/create", "POST", {"keys": [busy["key"], p
 gid2 = body.get("group", {}).get("id", "")
 status, body, _ = request("/api/groups/create", "POST", {"keys": [busy["key"], plan["key"]], "topic": "", "name": "订单联调组"})
 named = body.get("group", {})
-check("会话组一键建群：带 name 直接定群名、不让 agent 起名", status == 200 and named.get("name") == "订单联调组" and named.get("autoName") is False, str(body)[:300])
+check("建群带 name：直接定群名、不让 agent 起名", status == 200 and named.get("name") == "订单联调组" and named.get("autoName") is False, str(body)[:300])
 time.sleep(1)
-check("会话组一键建群：组名不当群消息发给成员", not any(x.get("from") == "me" for x in group_messages(named.get("id", ""))))
+check("建群带 name：群名不当群消息发给成员", not any(x.get("from") == "me" for x in group_messages(named.get("id", ""))))
 request("/api/groups/delete", "POST", {"id": named.get("id", "")})
 
-# 会话组（/api/tabgroups）：整份换掉、rev 加一、去重、空名补默认
+# 会话组 12-03 去掉了（用项目代替）：接口没了，features 里不再有 tabGroups（老版本客户端据此不显示会话组）
 status, body, _ = request("/api/tabgroups")
-rev0 = body.get("rev", -1)
-check("会话组：取列表", status == 200 and body.get("ok") is True and isinstance(body.get("groups"), list), str(body)[:200])
-status, body, _ = request("/api/tabgroups/set", "POST", {"groups": [
-    {"id": "tg-a", "name": " 导出 ", "color": "green", "keys": [busy["key"], busy["key"], plan["key"]]},
-    {"id": "tg-a", "name": "重复的", "keys": []},
-    {"id": "tg-b", "name": "", "keys": [plan["key"]]}]})
-groups = body.get("groups", [])
-check("会话组：整份换掉，去掉重复的组和会话、空名补「会话组」", status == 200 and body.get("rev") == rev0 + 1
-      and [(g["id"], g["name"], g.get("color"), g["keys"]) for g in groups]
-      == [("tg-a", "导出", "green", [busy["key"], plan["key"]]), ("tg-b", "会话组", None, [plan["key"]])], str(body)[:400])
-status, body, _ = request("/api/tabgroups/set", "POST", {"groups": groups})
-check("会话组：没变化不加版本号", body.get("rev") == rev0 + 1, str(body)[:200])
-status, body, _ = request("/api/tabgroups/set", "POST", {})
-check("会话组：缺 groups 报错", status == 400)
-request("/api/tabgroups/set", "POST", {"groups": [{"id": "tg-old", "name": "老手机的组", "keys": [busy["key"], plan["key"]]}]})
-status, body, _ = request("/api/groups/create", "POST", {"keys": [busy["key"], plan["key"]], "topic": "老手机的组"})
-old = body.get("group", {})
-check("会话组一键建群（老版本手机把组名当 topic 传）：认成群名、不发群消息", status == 200 and old.get("name") == "老手机的组" and old.get("autoName") is False
-      and not any(x.get("from") == "me" for x in group_messages(old.get("id", ""))), str(body)[:300])
-request("/api/groups/delete", "POST", {"id": old.get("id", "")})
-request("/api/tabgroups/set", "POST", {"groups": []})
+check("会话组已去掉：接口不在了", status == 404, str(body)[:200])
+check("会话组已去掉：状态里不再报告 tabGroups", "tabGroups" not in (request("/api/state")[1].get("features") or []))
 status, body, _ = request("/api/groups")
 check("群列表按最近动静排", [g["id"] for g in body.get("items", [])][:2] == [gid2, gid], str([g["id"] for g in body.get("items", [])]))
 status, body, _ = request("/api/groups/mark", "POST", {"id": gid, "marked": True})

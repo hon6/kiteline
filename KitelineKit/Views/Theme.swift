@@ -338,6 +338,18 @@ enum MacSheetLimit {
 }
 #endif
 
+extension ToolbarItemPlacement {
+    /// 面板工具栏里的「完成 / 保存 / 好」。iPhone 是 .confirmationAction；Mac 上用它的话 macOS 26 会给按钮画实心强调底，
+    /// 和我们加的内边距叠在一起，玻璃按钮里又套出一个方框（12-05 截图），所以 Mac 一律 .primaryAction（同看大图的「完成」）
+    static var panelConfirm: ToolbarItemPlacement {
+        #if os(macOS)
+        .primaryAction
+        #else
+        .confirmationAction
+        #endif
+    }
+}
+
 extension View {
     /// 页面 / 面板里的搜索框。iPhone 用系统的（导航栏下面一条）；Mac 的面板里系统的搜索框会挤进标题栏、把标题挤到内容里去，
     /// 改成放在内容顶上的一条（focus：一打开就能打字）。
@@ -359,7 +371,7 @@ extension View {
 
     /// 面板的「完成」，Esc 也能关：放在右上角（Mac 的面板是能拖动的小窗，「完成」和标题都在小窗的工具栏里，同 FitSheet）
     func doneButton(_ action: @escaping () -> Void) -> some View {
-        toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成", action: action).keyboardShortcut(.cancelAction).panelToolbarButton() } }
+        toolbar { ToolbarItem(placement: .panelConfirm) { Button("完成", action: action).keyboardShortcut(.cancelAction).panelToolbarButton() } }
     }
 }
 

@@ -245,7 +245,8 @@ class Console:
         "shrinkAgentImages": bool, "compactWindow": (0, 200000, 300000, 400000),
         "browserOn": ("client", "server"), "browserMax": (1, 2, 3, 4, 5, 6, 8, 10, 12, 16), "browserIdle": (5, 10, 30, 60), "browserRecord": bool,
         "deviceMax": (0, 1, 2, 3, 4, 6, 8), "deviceIdle": (10, 30, 60),
-        "storageAuto": bool, "storageDays": (7, 14, 30, 60),
+        "storageAuto": bool, "storageDays": (7, 14, 30, 60), "gitAuto": bool,
+        "deskOn": bool,   # 实验性功能 · 工单
     }
     TOP_LEVEL = ("notifyOnNeedsAttention", "notifyOnConclusion")
 
@@ -279,7 +280,7 @@ class Console:
                 app.cfg.update(apply)
                 if changes.get("usageStats"):
                     app.stats.kick()
-                if {"installAgentSkill", "installTestSkill", "installTodoSkill", "installStageSkill", "shrinkAgentImages", "compactWindow"} & set(changes):
+                if {"installAgentSkill", "installTestSkill", "installTodoSkill", "installStageSkill", "shrinkAgentImages", "compactWindow", "gitAuto"} & set(changes):
                     # 技能开关、节省 token 的两项：在线的 watcher（本机、远端）马上照着装上 / 删掉
                     from . import agent_skill
                     agent_skill.ENABLED = bool(changes.get("installAgentSkill", agent_skill.ENABLED))
@@ -288,6 +289,7 @@ class Console:
                     agent_skill.STAGE_ENABLED = bool(changes.get("installStageSkill", agent_skill.STAGE_ENABLED))
                     agent_skill.SHRINK_IMAGES = bool(changes.get("shrinkAgentImages", agent_skill.SHRINK_IMAGES))
                     agent_skill.COMPACT_WINDOW = agent_skill.compact_window(changes.get("compactWindow", agent_skill.COMPACT_WINDOW))
+                    agent_skill.GIT_AUTO = bool(changes.get("gitAuto", agent_skill.GIT_AUTO))
                     agent_skill.sync_live(app.store.sources.values())
                 if {"storageAuto", "storageDays"} & set(changes):
                     from . import watcher as watcher_module
@@ -329,6 +331,8 @@ class Console:
                                     pass
 
                     threading.Thread(target=push_device, daemon=True).start()
+                if "deskOn" in changes:
+                    app.desk.set_enabled(bool(changes["deskOn"]), saved=True)
                 if "relayURL" in changes and app.cfg.mobile["remoteEnabled"]:
                     app.p2p.stop()
                     app.p2p.start(app.cfg.relay(), app.cfg.https_port())
@@ -415,6 +419,28 @@ class Console:
             if problem:
                 return Response.error(i18n.tr("无法连接：%s。需确保可在终端中免密 ssh 登录（BatchMode）。" % problem), 400)
             return Response.json({"ok": True})
+        if action in ("/ssh/check", "/ssh/trust"):
+            # 引导式添加 SSH 主机（ssh_setup.py）：check = 先试免密、再用密码连并检查 python3；trust = 一键免密后加成来源
+            from . import ssh_setup
+            try:
+                dest, port = ssh_setup.target(body.get("user"), body.get("host"), body.get("port"))
+            except ValueError as exc:
+                return Response.error(i18n.tr(str(exc)), 400)
+            password = str(body.get("password") or "")
+            if action == "/ssh/check":
+                mode, problem = ssh_setup.check(dest, port, password)
+                if problem:
+                    return Response.error(i18n.tr(problem), 400)
+                if mode == "password":
+                    return Response.json({"ok": True, "mode": mode, "destination": dest})
+            else:
+                problem = ssh_setup.install_key(dest, port, password)
+                if problem:
+                    return Response.error(i18n.tr(problem), 400)
+            problem = app.add_ssh_source(dest, str(body.get("name") or ""), port)
+            if problem:
+                return Response.error(i18n.tr("无法连接：%s" % problem), 400)
+            return Response.json({"ok": True, "mode": "added", "destination": dest})
         if action == "/peer/add":
             # 添加 Kiteline 电脑（peers.py）：要等对方点允许，最多约 90 秒
             peer, problem = app.peers.add(str(body.get("address") or ""), str(body.get("code") or ""), body.get("fingerprint") or None)

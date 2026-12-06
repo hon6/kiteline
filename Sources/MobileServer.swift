@@ -43,7 +43,6 @@ import KitelineKit
 ///   GET  /api/tests?key=         测试报告：这个会话跑过的测试和结果
 ///   GET  /api/todos              我的待办（Claude 说要你做的事）；POST /api/todos/add|update|delete|dismiss|clear-done（见 Todos.swift）
 ///   GET  /api/favorites          我的收藏（收藏的消息）；POST /api/favorites/add|delete，GET /api/favorites/media（见 Favorites.swift）
-///   GET  /api/tabgroups          标签组（相关会话放一组，各端同一套）；POST /api/tabgroups/set 整份换掉（见 TabGroupStore.swift）
 ///   POST /api/sources/rename      给设备起别名 {sourceId, name}（清空 = 默认名；互联电脑的设备转给那台改）
 ///   GET  /api/groups             会话群（跨设备、跨项目的会话互相发消息）；GET /api/groups/messages，POST /api/groups/create|add|remove|rename|send|pause|delete（见 Groups.swift）
 ///   GET  /ca.mobileconfig        本机根证书描述文件（装上后 https 地址受信任，推送才能用）
@@ -360,6 +359,8 @@ final class MobileServer {
 
     /// 提醒：正开着 Kiteline 的设备只弹 App 里的横幅；在后台的设备收系统通知（同一条不会两样都来）
     func notify(kind: String, title: String, body: String, key: String) {
+        // 隐藏的项目里的会话：什么提醒都不发（见 ProjectHide）
+        if !key.isEmpty, AppState.shared.store.hiddenKeys.contains(key) { return }
         let inApp = inAppDevices()
         let wantsPush = config.shouldPush(kind: kind, key: key)
         let entry = record(kind: kind, title: title, body: body, key: key, route: nil, inApp: inApp)
@@ -529,7 +530,7 @@ final class MobileServer {
     /// 只有内容（对话、文件、图片、差异……）、个头又大的接口：英文设备也原样回，不逐字段查表
     static let contentOnly: Set<String> = ["/api/history", "/api/media", "/api/file", "/api/files", "/api/git/diff", "/api/digest/media",
                                            "/api/task-output", "/api/search", "/api/changelog", "/api/agents", "/api/trace", "/api/context", "/api/tts", "/api/translate", "/api/peers", "/api/download", "/api/stream", "/api/fileinfo", "/api/filethumb", "/api/finds", "/api/folder",
-                                           "/api/groups/messages", "/api/groups/media"]
+                                           "/api/groups/messages", "/api/groups/media", "/api/desk/media"]
 
     /// 每台设备的界面语言（锁屏推送按它发）：存起来，电脑重启后第一条推送也对
     private static let langsKey = "deviceLangs"
@@ -729,6 +730,8 @@ final class MobileServer {
                 self.media(request, respond: respond)
             case ("POST", "/api/send"):
                 IdleClose.shared.touch([request.query["key"] ?? ""])   // 从对话页发消息 = 打开过（自动关闭闲置会话，见 IdleClose）
+                let sentKey = request.query["key"] ?? ""
+                DispatchQueue.main.async { Desk.shared.sent(key: sentKey) }   // 待发版工单的处理会话又收到消息：回到处理中
                 self.capGuard(request, respond: respond) { self.send(request, respond: respond) }
             case ("POST", "/api/key"):
                 self.key(request, respond: respond)
@@ -879,6 +882,25 @@ final class MobileServer {
                 }
                 AppState.shared.updatePreferences { $0.mobile.quietStart = start; $0.mobile.quietEnd = end }
                 respond(.json(["ok": true, "start": start, "end": end, "active": self.config.inQuietHours()]))
+            case ("POST", "/api/prefs"):
+                // 手机设置里改日报 / 早安简报时间、超时再次提醒、发送方式、自动关闭闲置会话（12-02 反馈：手机上改不了）。
+                // 只改带了的项；时间为空 = 关闭
+                let body = request.jsonBody ?? [:]
+                for key in ["digestTime", "morningTime"] {
+                    if let time = body[key] as? String, !time.isEmpty, Scheduler.parseTime(time) == nil {
+                        respond(.error("时间格式应为 HH:mm", status: 400)); return
+                    }
+                }
+                AppState.shared.updatePreferences { config in
+                    if let v = body["digestTime"] as? String { config.mobile.digestTime = v }
+                    if let v = body["morningTime"] as? String { config.mobile.morningTime = v }
+                    if let v = body["remindWaiting"] as? Bool { config.mobile.remindWaiting = v }
+                    if let v = body["autoCloseIdle"] as? Bool { config.mobile.autoCloseIdle = v }
+                    if let v = body["submitOnSend"] as? Bool { config.mobile.submitOnSend = v }
+                }
+                let m = AppState.shared.config.mobile
+                respond(.json(["ok": true, "digestTime": m.digestTime, "morningTime": m.morningTime, "remindWaiting": m.remindWaiting,
+                               "autoCloseIdle": m.autoCloseIdle, "submitOnSend": m.submitOnSend]))
             case ("POST", "/api/pin"):
                 let body = request.jsonBody ?? [:]
                 guard let key = body["key"] as? String, !key.isEmpty else { respond(.error("缺少会话", status: 400)); return }
@@ -912,6 +934,12 @@ final class MobileServer {
                 EditorAlerts.shared.reconnect(id: id) { ok, message in
                     respond(.json(["ok": ok, "message": message, "error": ok ? "" : message], status: ok ? 200 : 409))
                 }
+            case ("POST", "/api/alerts/close-window"):
+                // 重连没成功、手机上确认关闭：关掉这个 VS Code 窗口（见 EditorAlerts.closeWindow）
+                guard let id = request.jsonBody?["id"] as? String, !id.isEmpty else { respond(.error("缺少提示", status: 400)); return }
+                EditorAlerts.shared.closeWindow(id: id) { ok, message in
+                    respond(.json(["ok": ok, "message": message, "error": ok ? "" : message], status: ok ? 200 : 409))
+                }
             case ("POST", "/api/notify/test") where Delivery.dryRun:
                 // 自测用：走一遍真实的提醒分发（免打扰 / 静音过滤 + Bark）
                 let body = request.jsonBody ?? [:]
@@ -937,6 +965,24 @@ final class MobileServer {
                 let now = Date(timeIntervalSince1970: Digest.number(request.jsonBody?["now"]) / 1000)
                 Scheduler.shared.tick(now: now)
                 respond(.json(["ok": true]))
+            case ("POST", "/api/git-enable"):
+                // 使用 Git 控制版本（新建项目页的开关、项目卡片的「启用 Git」）：on = 建本地仓库并提交初始快照，off = 这个文件夹以后不自动建
+                let body = request.jsonBody ?? [:]
+                guard let connection = AppState.shared.source(withId: body["sourceId"] as? String ?? ""), connection.state.isLive else {
+                    respond(.error("该机器当前离线", status: 404)); return
+                }
+                let sourceId = connection.config.id
+                connection.request(["cmd": "git_enable", "cwd": body["cwd"] as? String ?? "", "on": body["on"] as? Bool ?? true], timeout: 180) { result in
+                    switch result {
+                    case .success(var response):
+                        Projects.invalidate(sourceId: sourceId)   // 项目列表马上看到新建的仓库
+                        response.removeValue(forKey: "event")
+                        response.removeValue(forKey: "id")
+                        respond(.json(response))
+                    case .failure(let error):
+                        respond(.error(error.description, status: 502))
+                    }
+                }
             case ("GET", "/api/repo-info"):
                 guard let connection = AppState.shared.source(withId: request.query["sourceId"] ?? ""), connection.state.isLive else {
                     respond(.error("该机器当前离线", status: 404)); return
@@ -1030,6 +1076,25 @@ final class MobileServer {
                 var body = request.jsonBody ?? [:]
                 body["cmd"] = "term"
                 self.sessionTerm(request, body, respond: respond)
+            case ("GET", "/api/agent-setup"):
+                // 一键安装 Agent：那台设备上能装哪些 agent、装没装、安装 / 登录命令（watcher 的 agent_setup；真正安装经 /api/term 的 setup 开终端跑）
+                let sourceId = request.query["source"] ?? "local"
+                guard let connection = AppState.shared.source(withId: sourceId), connection.state.isLive else {
+                    respond(.error("这台设备当前离线", status: 502)); return
+                }
+                // auth=1：顺带查装了的是否已登录（面板打开时才带，要跑各家的状态命令）
+                var ask: [String: Any] = ["cmd": "agent_setup"]
+                if request.query["auth"] == "1" { ask["auth"] = true }
+                connection.request(ask, timeout: 25) { result in
+                    switch result {
+                    case .success(var reply):
+                        reply.removeValue(forKey: "event"); reply.removeValue(forKey: "id")
+                        respond(.json(reply))
+                    case .failure(let error):
+                        // 老 watcher 不认：回空列表，面板提示先更新
+                        respond(error.description.contains("未知请求") ? .json(["ok": true, "agents": []]) : .error(error.description, status: 502))
+                    }
+                }
             case ("POST", "/api/browser"):
                 // 会话浏览器：看画面（watch 每 5 秒续）、接管时的点击和按键、切标签页、接管 / 交还、指令列表（见 watcher 的 BrowserPool）
                 var body = request.jsonBody ?? [:]
@@ -1119,6 +1184,14 @@ final class MobileServer {
                 self.capGuard(request, respond: respond) { self.resume(request, respond: respond) }
             case ("GET", "/api/projects"):
                 Projects.collect(detail: request.query["detail"] == "1", fresh: request.query["fresh"] == "1") { respond(.json($0)) }
+            case ("POST", "/api/projects/hide"):
+                // 隐藏 / 取消隐藏项目：{sourceId, cwd, hidden}（见 ProjectHide）
+                let body = request.jsonBody ?? [:]
+                guard let sourceId = body["sourceId"] as? String, let cwd = body["cwd"] as? String, !cwd.isEmpty else {
+                    respond(.json(["ok": false, "error": "缺少 sourceId / cwd"])); return
+                }
+                ProjectHide.set(sourceId: sourceId, cwd: cwd, hidden: body["hidden"] as? Bool ?? true)
+                respond(.json(["ok": true, "hiddenProjects": ProjectHide.payload()]))
             case ("GET", "/api/dirs"), ("POST", "/api/dirs"):
                 self.dirs(request, respond: respond)
             case ("GET", "/api/launchable"):
@@ -1296,10 +1369,11 @@ final class MobileServer {
                 }
             case (_, let path) where path == "/api/favorites" || path.hasPrefix("/api/favorites/"):
                 respond(Favorites.shared.handle(request))
-            case (_, let path) where path == "/api/tabgroups" || path.hasPrefix("/api/tabgroups/"):
-                respond(TabGroupStore.shared.handle(request))
             case (_, let path) where path == "/api/groups" || path.hasPrefix("/api/groups/"):
                 Groups.shared.handle(request, respond: respond)
+            case (_, let path) where path.hasPrefix("/api/desk/"):
+                // 工单模式：对话、工单、客服设置（见 Desk）
+                Desk.shared.handle(request, respond: respond)
             case (_, "/api/limit-resume"):
                 // 额度用完后的接续：自动继续的开关、单个会话（?key=）取消 / 现在继续 / 移交给另一家 agent（见 LimitResume）
                 LimitResume.shared.handle(request, respond: respond)
@@ -2340,7 +2414,8 @@ final class MobileServer {
         let deadline = Date().addingTimeInterval(8)
         func check() {
             if AppState.shared.store.record(withKey: key) != nil {
-                send(first) { response in
+                // deduped：排队时已经回过手机（那份回应记进了 recentResumes），这里再按编号认就会当成「恢复时已经送过」丢掉（12-05 实测第二句丢了）
+                send(first, deduped: true) { response in
                     self.queuedFailure(response)
                     DispatchQueue.main.async { self.drainResumes(key) }
                 }
@@ -2393,7 +2468,11 @@ final class MobileServer {
                 let prompt = Delivery.compose(text: text, paths: paths, attachments: attachments)
                 let submit = !prompt.isEmpty && (body["submit"] as? Bool ?? self.config.submitOnSend)
                 Log.write("手机恢复会话 \(sourceConfig.displayName):\(target.sessionId)：\(text.prefix(60))")
-                let reply = self.launchReplies(respond, cwd: cwd, branch: nil)
+                // launch：关闭的会话页输入框下面那排选好的权限模式、模型、思考等级（同新任务）。后台恢复时当 claude 的启动参数带上，
+                // 回手机 launched = 已带上；改在 VS Code 里恢复的带不上，手机等会话接上后再切
+                let options = MobileServer.launchOptions(body["launch"])
+                let reply = self.launchReplies(respond, cwd: cwd, branch: nil,
+                                               resumed: options.isEmpty ? nil : connection.hostFeatures.contains("hosted_opts"))
                 // 别家 agent 已经结束的会话：用它插件的启动配方在后台接着这段对话（没有 VS Code 那条路）
                 if let agent = meta["agent"] as? String, !agent.isEmpty, agent != "claude-code" {
                     MobileServer.startAgent(sourceConfig, cwd: cwd, prompt: prompt, submit: submit, sessionId: target.sessionId,
@@ -2403,7 +2482,7 @@ final class MobileServer {
                 }
                 // editor：「在 VS Code 中恢复」按钮（Windows / Linux 客户端），远端项目也开 VS Code、不走后台托管
                 NewSession.start(source: sourceConfig, cwd: cwd, prompt: prompt, submit: submit, sessionId: target.sessionId,
-                                 inEditor: body["editor"] as? Bool == true, accepted: reply.accepted,
+                                 inEditor: body["editor"] as? Bool == true, launch: options.isEmpty ? nil : options, accepted: reply.accepted,
                                  completion: { outcome in release(); reply.finished(outcome) })
             }
         }
@@ -2421,7 +2500,10 @@ final class MobileServer {
         return out
     }
 
-    private func launchReplies(_ respond: @escaping (HTTPResponse) -> Void, cwd: String, branch: String?, sessionId: String? = nil)
+    /// resumed：恢复会话带了启动设置（值 = 电脑上的组件认不认启动参数），回 launched = 后台恢复时已当启动参数带上
+    /// （后台恢复的 outcome 带会话编号，VS Code 里恢复的没有）
+    private func launchReplies(_ respond: @escaping (HTTPResponse) -> Void, cwd: String, branch: String?, sessionId: String? = nil,
+                               resumed: Bool? = nil)
         -> (accepted: (NewSession.Outcome) -> Void, finished: (NewSession.Outcome) -> Void) {
         var replied = false
         // 只回一次：先回过（accepted、或新任务等久了先回的「正在打开」）的，后面的 accepted 不再回
@@ -2434,6 +2516,7 @@ final class MobileServer {
             if let branch { payload["branch"] = branch }
             // 预先定好的会话编号：手机看新出现的会话是不是它，是 = 启动设置已经带上（launched）
             if let sessionId, outcome.ok { payload["sessionId"] = sessionId; payload["launched"] = true }
+            if let resumed, outcome.ok { payload["launched"] = resumed && outcome.sessionId != nil }
             respond(.json(payload, status: outcome.ok ? 200 : 409))
         }
         let accepted: (NewSession.Outcome) -> Void = { outcome in
@@ -2634,6 +2717,8 @@ final class MobileServer {
             "remindWaiting": config.remindWaiting,
             "autoCloseIdle": config.autoCloseIdle,
             "dailyBudget": config.dailyBudget,
+            // 手机能经 /api/prefs 改日报时间等（旧版没有这项，手机上只显示不能改）
+            "prefsEditable": true,
             "remote": ["enabled": config.remoteEnabled, "state": P2P.shared.status.state, "relay": P2P.shared.status.relay ?? ""],
         ]
     }

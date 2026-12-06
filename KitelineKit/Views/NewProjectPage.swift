@@ -72,6 +72,8 @@ struct NewProjectSheet: KLView {
     @State private var browsing = false
     @State private var busy = false
     @State private var error: String?
+    /// 使用 Git 控制版本（12-05 反馈：新建的文件夹还没有 Git，默认开、可以关）
+    @State private var useGit = true
     @FocusState private var nameFocused: Bool
 
     var klBody: some View {
@@ -123,6 +125,17 @@ struct NewProjectSheet: KLView {
                             .padding(14)
                             .pageGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                     }
+                    if model.hostFeatures.contains("gitEnable") {
+                        Toggle(isOn: $useGit) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("使用 Git 控制版本")
+                                Text("在项目文件夹里建立本地 Git 仓库，Agent 改坏了可以回滚").font(.ui(.caption)).foregroundStyle(.secondary)
+                            }
+                        }
+                        .tint(Theme.claude)
+                        .padding(14)
+                        .pageGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    }
                     Text("将在电脑上新建这个文件夹，并在其中开始一个新会话，由 Agent 按你的描述创建项目；发送前还可以选择 Agent、模型和模式。")
                         .font(.ui(.footnote)).foregroundStyle(.secondary)
                     if let source, let note = NewProject.trustNote(source) { TrustNote(text: note) }
@@ -169,7 +182,7 @@ struct NewProjectSheet: KLView {
         }
     }
 
-    /// 先在电脑上建文件夹（/api/dirs mkdir，返回上一级的列表），再推新会话页：项目定下、要求填好
+    /// 先在电脑上建文件夹（/api/dirs mkdir，返回新文件夹本身的列表），再推新会话页：项目定下、要求填好
     private func create(_ source: SourceInfo?) async {
         guard let source else { return }
         busy = true
@@ -178,8 +191,14 @@ struct NewProjectSheet: KLView {
             let reply = try await model.api.post("/api/dirs", body: ["sourceId": source.id, "path": parent, "mkdir": cleanName, "hidden": false])
             let listing = try JSONDecoder().decode(FolderListing.self, from: JSONSerialization.data(withJSONObject: reply))
             let sep = listing.sep == "\\" ? "\\" : "/"
-            let path = listing.entries.first { $0.name == cleanName }?.path
-                ?? (listing.path.hasSuffix(sep) ? listing.path + cleanName : listing.path + sep + cleanName)
+            // watcher 建好文件夹后回的是新文件夹本身的列表（12-05 实测；以前当成上一级再拼一次名字，成了 gitdemo/gitdemo）
+            let trimmed = listing.path.hasSuffix(sep) ? String(listing.path.dropLast()) : listing.path
+            let path = trimmed.components(separatedBy: sep).last == cleanName ? trimmed
+                : listing.entries.first { $0.name == cleanName }?.path ?? trimmed + sep + cleanName
+            if model.hostFeatures.contains("gitEnable") {
+                // 开着：先建本地仓库（空文件夹，一下就好）；关了：记下这个文件夹不自动建。没成功不拦着往下走，新会话页上还能再开
+                _ = try? await model.api.post("/api/git-enable", body: ["sourceId": source.id, "cwd": path, "on": useGit])
+            }
             let text = brief.trimmingCharacters(in: .whitespacesAndNewlines)
             let prompt = text.isEmpty
                 ? L("这是一个新建的空项目「%@」。请先问清楚我想做什么，再创建项目结构。", cleanName)

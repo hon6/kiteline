@@ -91,26 +91,15 @@
 <key>other</key><string>%lld sessions on this branch</string>
 </dict>
 </dict>
-<key>%lld 个会话有新消息</key>
+<key>%lld 个会话未能关闭</key>
 <dict>
 <key>NSStringLocalizedFormatKey</key><string>%#@n@</string>
 <key>n</key>
 <dict>
 <key>NSStringFormatSpecTypeKey</key><string>NSStringPluralRuleType</string>
 <key>NSStringFormatValueTypeKey</key><string>lld</string>
-<key>one</key><string>%lld session has new messages</string>
-<key>other</key><string>%lld sessions have new messages</string>
-</dict>
-</dict>
-<key>%lld 个会话等你确认</key>
-<dict>
-<key>NSStringLocalizedFormatKey</key><string>%#@n@</string>
-<key>n</key>
-<dict>
-<key>NSStringFormatSpecTypeKey</key><string>NSStringPluralRuleType</string>
-<key>NSStringFormatValueTypeKey</key><string>lld</string>
-<key>one</key><string>%lld session needs your approval</string>
-<key>other</key><string>%lld sessions need your approval</string>
+<key>one</key><string>%lld session could not be closed</string>
+<key>other</key><string>%lld sessions could not be closed</string>
 </dict>
 </dict>
 <key>%lld 个会话运行中</key>
@@ -685,6 +674,17 @@
 <key>other</key><string>Discard changes to all %lld files? Modified files will be restored and new files moved to the Trash.</string>
 </dict>
 </dict>
+<key>中断 %lld 个正在工作的会话</key>
+<dict>
+<key>NSStringLocalizedFormatKey</key><string>%#@n@</string>
+<key>n</key>
+<dict>
+<key>NSStringFormatSpecTypeKey</key><string>NSStringPluralRuleType</string>
+<key>NSStringFormatValueTypeKey</key><string>lld</string>
+<key>one</key><string>Interrupt %lld Working Session</string>
+<key>other</key><string>Interrupt %lld Working Sessions</string>
+</dict>
+</dict>
 <key>今天 %lld 条</key>
 <dict>
 <key>NSStringLocalizedFormatKey</key><string>%#@n@</string>
@@ -738,6 +738,28 @@
 <key>NSStringFormatValueTypeKey</key><string>lld</string>
 <key>one</key><string>%lld task. Track progress on the Task Board</string>
 <key>other</key><string>%lld tasks. Track progress on the Task Board</string>
+</dict>
+</dict>
+<key>关闭 %lld 个会话…</key>
+<dict>
+<key>NSStringLocalizedFormatKey</key><string>%#@n@</string>
+<key>n</key>
+<dict>
+<key>NSStringFormatSpecTypeKey</key><string>NSStringPluralRuleType</string>
+<key>NSStringFormatValueTypeKey</key><string>lld</string>
+<key>one</key><string>Close %lld Session…</string>
+<key>other</key><string>Close %lld Sessions…</string>
+</dict>
+</dict>
+<key>关闭选中的 %lld 个会话？</key>
+<dict>
+<key>NSStringLocalizedFormatKey</key><string>%#@n@</string>
+<key>n</key>
+<dict>
+<key>NSStringFormatSpecTypeKey</key><string>NSStringPluralRuleType</string>
+<key>NSStringFormatValueTypeKey</key><string>lld</string>
+<key>one</key><string>Close %lld selected session?</string>
+<key>other</key><string>Close %lld selected sessions?</string>
 </dict>
 </dict>
 <key>分布在 %lld 个分支上</key>
@@ -839,6 +861,17 @@
 <key>other</key><string>%lld more items</string>
 </dict>
 </dict>
+<key>含 %lld 张截图，一并交给处理会话</key>
+<dict>
+<key>NSStringLocalizedFormatKey</key><string>%#@n@</string>
+<key>n</key>
+<dict>
+<key>NSStringFormatSpecTypeKey</key><string>NSStringPluralRuleType</string>
+<key>NSStringFormatValueTypeKey</key><string>lld</string>
+<key>one</key><string>Includes %lld screenshot for the session</string>
+<key>other</key><string>Includes %lld screenshots for the session</string>
+</dict>
+</dict>
 <key>听写：点击开始录音，说完再次点击转写为文字（最长 %lld 秒）</key>
 <dict>
 <key>NSStringLocalizedFormatKey</key><string>%#@n@</string>
@@ -916,6 +949,17 @@
 <key>other</key><string>Reverted %lld files</string>
 </dict>
 </dict>
+<key>已用 %lld 分钟</key>
+<dict>
+<key>NSStringLocalizedFormatKey</key><string>%#@n@</string>
+<key>n</key>
+<dict>
+<key>NSStringFormatSpecTypeKey</key><string>NSStringPluralRuleType</string>
+<key>NSStringFormatValueTypeKey</key><string>lld</string>
+<key>one</key><string>%lld min elapsed</string>
+<key>other</key><string>%lld min elapsed</string>
+</dict>
+</dict>
 <key>已落后 %lld 个版本</key>
 <dict>
 <key>NSStringLocalizedFormatKey</key><string>%#@n@</string>
@@ -925,6 +969,28 @@
 <key>NSStringFormatValueTypeKey</key><string>lld</string>
 <key>one</key><string>%lld version behind</string>
 <key>other</key><string>%lld versions behind</string>
+</dict>
+</dict>
+<key>已选 %lld 条</key>
+<dict>
+<key>NSStringLocalizedFormatKey</key><string>%#@n@</string>
+<key>n</key>
+<dict>
+<key>NSStringFormatSpecTypeKey</key><string>NSStringPluralRuleType</string>
+<key>NSStringFormatValueTypeKey</key><string>lld</string>
+<key>one</key><string>%lld selected</string>
+<key>other</key><string>%lld selected</string>
+</dict>
+</dict>
+<key>已选中 %lld 个会话</key>
+<dict>
+<key>NSStringLocalizedFormatKey</key><string>%#@n@</string>
+<key>n</key>
+<dict>
+<key>NSStringFormatSpecTypeKey</key><string>NSStringPluralRuleType</string>
+<key>NSStringFormatValueTypeKey</key><string>lld</string>
+<key>one</key><string>%lld session selected</string>
+<key>other</key><string>%lld sessions selected</string>
 </dict>
 </dict>
 <key>已配对 %lld 台设备，可以进入下一步。</key>
@@ -947,6 +1013,17 @@
 <key>NSStringFormatValueTypeKey</key><string>lld</string>
 <key>one</key><string>Create Group (%lld Session)</string>
 <key>other</key><string>Create Group (%lld Sessions)</string>
+</dict>
+</dict>
+<key>建群（%lld 个成员）</key>
+<dict>
+<key>NSStringLocalizedFormatKey</key><string>%#@n@</string>
+<key>n</key>
+<dict>
+<key>NSStringFormatSpecTypeKey</key><string>NSStringPluralRuleType</string>
+<key>NSStringFormatValueTypeKey</key><string>lld</string>
+<key>one</key><string>Create Group (%lld Member)</string>
+<key>other</key><string>Create Group (%lld Members)</string>
 </dict>
 </dict>
 <key>待办，%lld 项未完成</key>
@@ -991,6 +1068,17 @@
 <key>NSStringFormatValueTypeKey</key><string>lld</string>
 <key>one</key><string>Mark %lld agent to-do not updated for 3+ days as done?</string>
 <key>other</key><string>Mark %lld agent to-dos not updated for 3+ days as done?</string>
+</dict>
+</dict>
+<key>拉这 %lld 个会话建群协作…</key>
+<dict>
+<key>NSStringLocalizedFormatKey</key><string>%#@n@</string>
+<key>n</key>
+<dict>
+<key>NSStringFormatSpecTypeKey</key><string>NSStringPluralRuleType</string>
+<key>NSStringFormatValueTypeKey</key><string>lld</string>
+<key>one</key><string>Create a Group with %lld Session…</string>
+<key>other</key><string>Create a Group with These %lld Sessions…</string>
 </dict>
 </dict>
 <key>撤回 %lld 个文件</key>
@@ -1114,6 +1202,17 @@
 <key>other</key><string>From %lld Replies · Add to To-Dos?</string>
 </dict>
 </dict>
+<key>标记已完成 · %lld 项工单</key>
+<dict>
+<key>NSStringLocalizedFormatKey</key><string>%#@n@</string>
+<key>n</key>
+<dict>
+<key>NSStringFormatSpecTypeKey</key><string>NSStringPluralRuleType</string>
+<key>NSStringFormatValueTypeKey</key><string>lld</string>
+<key>one</key><string>Mark as done · %lld ticket</string>
+<key>other</key><string>Mark as done · %lld tickets</string>
+</dict>
+</dict>
 <key>此目录中有 %lld 个会话</key>
 <dict>
 <key>NSStringLocalizedFormatKey</key><string>%#@n@</string>
@@ -1158,6 +1257,17 @@
 <key>other</key><string>%lld test runs</string>
 </dict>
 </dict>
+<key>涉及 %lld 位提问人 · 点「已完成」后客服逐一告知</key>
+<dict>
+<key>NSStringLocalizedFormatKey</key><string>%#@n@</string>
+<key>n</key>
+<dict>
+<key>NSStringFormatSpecTypeKey</key><string>NSStringPluralRuleType</string>
+<key>NSStringFormatValueTypeKey</key><string>lld</string>
+<key>one</key><string>Involves %lld customer · After you click “Completed”, Support notifies them</string>
+<key>other</key><string>Involves %lld customers · After you click “Completed”, Support notifies each one</string>
+</dict>
+</dict>
 <key>添加 %lld 个会话</key>
 <dict>
 <key>NSStringLocalizedFormatKey</key><string>%#@n@</string>
@@ -1200,6 +1310,17 @@
 <key>NSStringFormatValueTypeKey</key><string>lld</string>
 <key>one</key><string>Leave blank to use Quick Replies (%lld item). The watch screen is small, so you can set separate short replies: up to 8, each up to 40 characters. You can also reply by voice on the watch.</string>
 <key>other</key><string>Leave blank to use Quick Replies (%lld items). The watch screen is small, so you can set separate short replies: up to 8, each up to 40 characters. You can also reply by voice on the watch.</string>
+</dict>
+</dict>
+<key>确认已发版上线。客服会经原渠道告诉这 %lld 位提问人：</key>
+<dict>
+<key>NSStringLocalizedFormatKey</key><string>%#@n@</string>
+<key>n</key>
+<dict>
+<key>NSStringFormatSpecTypeKey</key><string>NSStringPluralRuleType</string>
+<key>NSStringFormatValueTypeKey</key><string>lld</string>
+<key>one</key><string>Confirm the release is live. Support will notify %lld customer through the original channel:</string>
+<key>other</key><string>Confirm the release is live. Support will notify these %lld customers through their original channels:</string>
 </dict>
 </dict>
 <key>移动到这里（%lld 项）</key>
@@ -1266,6 +1387,17 @@
 <key>NSStringFormatValueTypeKey</key><string>lld</string>
 <key>one</key><string>%lld request with this context</string>
 <key>other</key><string>%lld requests with this context</string>
+</dict>
+</dict>
+<key>重启 %lld 个会话</key>
+<dict>
+<key>NSStringLocalizedFormatKey</key><string>%#@n@</string>
+<key>n</key>
+<dict>
+<key>NSStringFormatSpecTypeKey</key><string>NSStringPluralRuleType</string>
+<key>NSStringFormatValueTypeKey</key><string>lld</string>
+<key>one</key><string>Restart %lld Session</string>
+<key>other</key><string>Restart %lld Sessions</string>
 </dict>
 </dict>
 <key>：还有 %lld 个冲突</key>

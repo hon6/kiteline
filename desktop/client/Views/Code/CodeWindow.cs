@@ -541,7 +541,7 @@ public sealed partial class CodeWindow
         }));
         var more = IconButton("ellipsis", L("更多"), () => { });
         more.Menu(() => FileMenu(tab));
-        more.Click = () => more.ContextMenu?.Open(more);
+        more.Click = () => more.OpenMenu();
         bar.Children.Add(more);
         header.Content = new Border { Child = bar.Pad(12, 0), Height = 30, BorderThickness = new Thickness(0, 0, 0, 1) }
             .Res(Border.BackgroundProperty, "Fill03").Res(Border.BorderBrushProperty, "Separator");

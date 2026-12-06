@@ -37,6 +37,8 @@ final class ChatStore: KLObservable {
     @Tracked var voices: [String: VoiceClip] = [:]
     /// 刚在手机上切过的权限模式：Claude Code 要等你下一句话才把新模式写进记录，在那之前按切过去的显示
     @Tracked var modeOverride: (mode: PermissionMode, baseline: String?)?
+    /// 关闭的会话页输入框下面那排选的权限模式、模型、思考等级、目标（ResumeChips）：发消息恢复会话时带上，发出后清掉
+    @Tracked var resumeTune = ResumeTune()
     /// 刚在手机上换的模型：要等 Claude 下一次回复，用量里的模型才变，在那之前按换过去的显示（send 是发的那条 /model，发送失败就不算）
     @Tracked var modelOverride: (model: String, baseline: String?, send: String)?
     /// 刚在手机上发的 /effort（思考等级 / Ultracode）：Claude Code 执行了、记录里认出来之前按发过去的显示。
@@ -101,6 +103,7 @@ final class ChatStore: KLObservable {
 
     func add(_ new: [ChatItem]) {
         guard !new.isEmpty else { return }
+        markBases()
         var users: [ChatItem] = []
         var goalNoted = false
         for item in new {
@@ -198,7 +201,7 @@ final class ChatStore: KLObservable {
             let match = pending.filter { p in
                 if case .failed = p.state { return false }
                 if p.voice != nil, p.text.isEmpty { return false }   // 语音还没转写完，认不出是哪条
-                guard !settled.contains(p.id), (u.ts ?? .infinity) >= p.at - 120_000 else { return false }
+                guard !settled.contains(p.id), isAfterSend(u, p) else { return false }
                 let head = String(p.text.prefix(24))
                 return head.isEmpty ? !(u.images ?? []).isEmpty : (u.text ?? "").contains(head)
             }.min { $0.at < $1.at }
@@ -210,8 +213,29 @@ final class ChatStore: KLObservable {
         if !settled.isEmpty { pending.removeAll { settled.contains($0.id) } }
     }
 
+    /// 发出时对话里已有的最后一行位置：回显一定在它后面。
+    /// 以前只比时间（记录里的时间 ≥ 发的时刻 − 2 分钟），电脑和手机的钟差过两分钟就永远认不出回显：
+    /// 12-05 开发虚拟机的钟慢了 12 分多，每条消息都是一条「发送中」占位加一条真实记录，画了两遍（用户：消息发出去两遍）
+    private var baseOffset: [String: Int] = [:]
+
+    private func markBases() {
+        let missing = pending.filter { baseOffset[$0.id] == nil }
+        guard !missing.isEmpty else { return }
+        let top = items.values.map(\.offset).max() ?? 0
+        for p in missing { baseOffset[p.id] = top }
+        let live = Set(pending.map(\.id))
+        baseOffset = baseOffset.filter { live.contains($0.key) }
+    }
+
+    /// 这行用户消息是不是发出之后才有的：能比位置就比位置（不受两台电脑钟差影响），比不了（位置是 0 的来源）才比时间
+    private func isAfterSend(_ u: ChatItem, _ p: PendingSend) -> Bool {
+        if u.offset > 0, let base = baseOffset[p.id], base > 0 { return u.offset > base }
+        return (u.ts ?? .infinity) >= p.at - 120_000
+    }
+
     /// 语音的转写刚回来：回显可能已经先到了，再对一遍
     func settleAgain() {
+        markBases()
         let users = items.values.filter { $0.t == "user" }
         if !users.isEmpty { settle(Array(users)) }
     }

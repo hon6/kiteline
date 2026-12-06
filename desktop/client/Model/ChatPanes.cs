@@ -470,12 +470,12 @@ public sealed class ChatPanes
 
     // MARK: 记住分屏（关掉 App 再打开、重装之后还是原来那样，同 Mac 版 remember）
 
-    /// 当前布局的存档（同 Remember 的格式）：会话组切走时记下来，切回来用 Restore 摆回去
+    /// 当前布局的存档（同 Remember 的格式）：切走时记下来，切回来用 Restore 摆回去
     public JsonObject Snapshot() => new() { ["root"] = Stored(Root), ["focus"] = FocusId.ToString() };
 
-    // MARK: 切走的那几套先留着（切项目、切会话组）
+    // MARK: 切走的那几套先留着（切项目）
 
-    /// 正显示的这套是谁的（"p:<项目 id>"、"g:<会话组 id>"；空 = 不分套，切走时不留）
+    /// 正显示的这套是谁的（"p:<项目 id>"；空 = 不分套，切走时不留）
     public string SpaceId { get; private set; } = "";
     /// 切走的那几套里开着的会话：它们的对话页先留着不扔（见 ChatPanesView.Rebuild），切回来直接挂回去，不用重新建、重新排
     /// （12-02 反馈：多列时切项目标签要等一小会儿）。最多留 WarmLimit 套、留 WarmMs 这么久（同 Mac 版 ChatPanes.Warm）
@@ -502,8 +502,7 @@ public sealed class ChatPanes
     }
 
     /// 启动后头一次切之前：正显示的那套是谁的（之后切走才留得对）
-    /// force：正显示的这套改归它了（把现在这套存成一个新的会话组）
-    public void Adopt(string space, bool force = false) { if (force || SpaceId.Length == 0) SpaceId = space; }
+    public void Adopt(string space) { if (SpaceId.Length == 0) SpaceId = space; }
 
     /// 留着的扔掉（某一套，不给就全扔）
     public void DropWarm(string? space = null)
@@ -532,7 +531,37 @@ public sealed class ChatPanes
         Root = node;
         var ids = Panes.Select(p => p.Id).ToList();
         FocusId = Guid.TryParse(snapshot.Str("focus"), out var focus) && ids.Contains(focus) ? focus : ids[0];
-        AppModel.RestoredPanes.Note(Panes.Select(p => p.Key));   // 切项目 / 会话组换回的那套：不算点开过
+        AppModel.RestoredPanes.Note(Panes.Select(p => p.Key));   // 切项目换回的那套：不算点开过
+        Sizes.Clear();
+        Commit();
+    }
+
+    /// 侧栏多选后「并排打开」（同 Mac 版 ChatPanes.arrange）：选中的会话每个一列、平分宽度；一排放不下（每列不窄于 MinSize）就排成几行。
+    /// 原来开着、没选中的标签放进第一列后面；已经在某块里显示着的会话沿用那块的 id
+    public void Arrange(IReadOnlyList<string> keys)
+    {
+        var order = keys.Where(k => !string.IsNullOrEmpty(k)).Distinct().ToList();
+        if (order.Count == 0) return;
+        var old = Panes;
+        var used = new HashSet<Guid>();
+        var columns = order.Select(key =>
+        {
+            var reuse = old.FirstOrDefault(p => p.Key == key && !used.Contains(p.Id));
+            var pane = reuse is null ? new Pane(key) : new Pane(key) { Id = reuse.Id };
+            used.Add(pane.Id);
+            return pane;
+        }).ToList();
+        foreach (var tab in old.SelectMany(p => p.Tabs).Where(t => !order.Contains(t)).Distinct()) columns[0].Tabs.Add(tab);
+        var width = Bounds.Width > 0 ? Bounds.Width : 1280;
+        var fit = Math.Max(1, (int)((width + DividerThickness) / (Math.Min(MinSize.Width, 280) + DividerThickness)));   // 每列最窄按 280（同 Mac）
+        var rows = (int)Math.Ceiling(columns.Count / (double)Math.Min(fit, columns.Count));
+        var perRow = (int)Math.Ceiling(columns.Count / (double)rows);
+        Node Row(List<Pane> items) => items.Count == 1 ? new PaneNode(items[0])
+            : new SplitNode { Axis = Axis.Horizontal, Items = items.Select(p => (Node)new PaneNode(p)).ToList(), Fractions = items.Select(_ => 1.0 / items.Count).ToList() };
+        var lines = columns.Chunk(perRow).Select(c => Row(c.ToList())).ToList();
+        Root = lines.Count == 1 ? lines[0]
+            : new SplitNode { Axis = Axis.Vertical, Items = lines, Fractions = lines.Select(_ => 1.0 / lines.Count).ToList() };
+        FocusId = columns[0].Id;
         Sizes.Clear();
         Commit();
     }

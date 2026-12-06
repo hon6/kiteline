@@ -325,7 +325,7 @@ private struct SheetPanelModifier<Panel: View>: KLViewModifier {
 
     func klBody(content: Content) -> some View {
         content
-            // 切走了项目 / 会话组：那套里弹着的面板收掉（同以前整套拆掉时一起关）
+            // 切走了项目：那套里弹着的面板收掉（同以前整套拆掉时一起关）
             // 没弹着的不读那个开关（弹面板的地方很多，别让它们都跟着切换重算）
             .klOnChange(of: isPresented && space?.dormant == true) { _, hidden in if hidden { isPresented = false } }
             .background {

@@ -166,7 +166,7 @@ def test_git():
     root = os.path.join(TMP, "repo")
     os.makedirs(root)
     check("不是仓库：概览给 reason", repo(root, op="overview").get("repo") is None)
-    repo(root, op="init")
+    git(root, "init", "-q")   # 这里测空仓库；op=init 会提交初始快照，见 test_git_enable
     git(root, "config", "user.name", "Tester")
     git(root, "config", "user.email", "t@example.com")
     git(root, "remote", "add", "origin", "https://user:secret@example.com/x.git")
@@ -450,10 +450,55 @@ def test_defer():
         W.emit = original
 
 
+def test_git_enable():
+    """使用 Git 控制版本（12-05）：建本地仓库 + 初始快照、补 .gitignore、按文件夹关掉、自动建的条件"""
+    W.GIT_OPTOUT_PATH = os.path.join(TMP, "git_optout.json")
+    root = os.path.join(TMP, "plain")
+    write(os.path.join(root, "a.txt"), "a\n")
+    write(os.path.join(root, "node_modules", "x", "y.js"), "y\n")
+    out = repo(root, op="init")
+    check("init 建仓库并提交初始快照", out["repo"] and git(root, "rev-list", "--count", "HEAD") == "1"
+          and "初始快照" in git(root, "log", "-1", "--format=%s"))
+    check("init 补 .gitignore、依赖不进仓库", sorted(git(root, "ls-files").split()) == [".gitignore", "a.txt"])
+    check("已是仓库再启用不重复提交", not W.repo_init_snapshot(root) and git(root, "rev-list", "--count", "HEAD") == "1")
+    other = os.path.join(TMP, "mine")
+    write(os.path.join(other, ".gitignore"), "secret.txt\n")
+    write(os.path.join(other, "secret.txt"), "s\n")
+    write(os.path.join(other, "b.txt"), "b\n")
+    W.repo_init_snapshot(other)
+    check("已有 .gitignore 不覆盖", read(os.path.join(other, ".gitignore")) == "secret.txt\n"
+          and sorted(git(other, "ls-files").split()) == [".gitignore", "b.txt"])
+    off = os.path.join(TMP, "off")
+    write(os.path.join(off, "c.txt"), "c\n")
+    os.environ["CCPULSE_SKILLS"] = "screenshots,git"
+    check("开关默认值：设置开着、没关过 → 开", W.repo_info(off).get("gitDefault") is True)
+    check("关掉这个文件夹", W.git_enable({"cwd": off, "on": False}) == {"ok": True, "git": False} and W.git_opted_out(off)
+          and not os.path.isdir(os.path.join(off, ".git")))
+    check("关掉的文件夹开关默认关", W.repo_info(off).get("gitDefault") is False)
+    os.environ["CCPULSE_SKILLS"] = "screenshots"
+    check("设置关了开关默认关", W.repo_info(off).get("gitDefault") is False and not W.git_auto_on())
+    os.environ.pop("CCPULSE_SKILLS", None)
+    check("没带技能配置（测试实例）不自动建", not W.git_auto_on())
+    out = W.git_enable({"cwd": off, "on": True})
+    check("再打开：建仓库并取消关掉", out.get("created") and not W.git_opted_out(off) and git(off, "rev-list", "--count", "HEAD") == "1")
+    check("主目录拒绝", raises(lambda: W.repo_init_snapshot(os.path.realpath(os.path.expanduser("~"))), contains="主目录"))
+    check("临时目录不自动建", W._init_is_temp(TMP) and not W._init_is_temp(os.path.realpath(os.path.expanduser("~"))))
+    big = os.path.join(TMP, "big")
+    for i in range(30):
+        write(os.path.join(big, "f%d.txt" % i), "x\n")
+    limit, W._INIT_MAX_FILES = W._INIT_MAX_FILES, 10
+    try:
+        check("文件太多不建", raises(lambda: W.repo_init_snapshot(big), contains="太多") and not os.path.isdir(os.path.join(big, ".git"))
+              and not os.path.exists(os.path.join(big, ".gitignore")))
+    finally:
+        W._INIT_MAX_FILES = limit
+
+
 if __name__ == "__main__":
     try:
         test_files()
         test_git()
+        test_git_enable()
         test_defer()
     finally:
         shutil.rmtree(TMP, ignore_errors=True)

@@ -69,6 +69,8 @@ final class ProjectsModel: ObservableObject {
     @Published private(set) var today: [String: (tokens: Double, cost: Double)] = [:]
     @Published private(set) var past: [String: [PastItem]] = [:]
     @Published var filter = "all"
+    /// 隐藏了的项目（ProjectHide）：项目列表最下面收起的「已隐藏」一节，点「取消隐藏」恢复
+    @Published private(set) var hidden: [ProjectItem] = []
     @Published var expanded: String?
     private var seq = 0
 
@@ -149,8 +151,12 @@ final class ProjectsModel: ObservableObject {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in self?.load() }
                 return
             }
+            // 隐藏的项目：没答上来的电脑留着的旧缓存里也可能有，一并拿掉
+            let hiddenList = AppState.shared.config.mobile.hiddenProjects
+            self.hidden = (payload["hiddenProjects"] as? [[String: Any]] ?? []).compactMap(ProjectItem.init)
             let found = rawFound.compactMap(ProjectItem.init)
                 .filter { $0.exists || self.live($0).count > 0 }
+                .filter { !ProjectHide.covers(hiddenList, sourceId: $0.sourceId, cwd: $0.cwd) }
             // 「打开项目」刚选的：各台电脑报上来的里面有了就不用再记，还没有的接着排在最前面
             self.adopted.removeAll { item in found.contains { $0.id == item.id } }
             self.projects = self.adopted + found
@@ -176,6 +182,18 @@ final class ProjectsModel: ObservableObject {
                 map["\(item["sourceId"] as? String ?? "")\n\(item["cwd"] as? String ?? "")"] = (tokens, Digest.number(item["cost"]))
             }
             self?.today = map
+        }
+    }
+
+    /// 隐藏 / 取消隐藏（合成一项的几台设备一起）：列表先改，再存盘、重新过滤会话、刷新
+    func setHidden(_ group: [ProjectItem], _ hide: Bool) {
+        for item in group { ProjectHide.set(sourceId: item.sourceId, cwd: item.cwd, hidden: hide) }
+        let list = AppState.shared.config.mobile.hiddenProjects
+        adopted.removeAll { ProjectHide.covers(list, sourceId: $0.sourceId, cwd: $0.cwd) }
+        projects.removeAll { ProjectHide.covers(list, sourceId: $0.sourceId, cwd: $0.cwd) }
+        hidden = ProjectHide.payload().compactMap(ProjectItem.init)
+        if let pane = KitelineModel.shared.projectPane, ProjectHide.covers(list, sourceId: Self.place(pane)?.sourceId ?? "", cwd: Self.place(pane)?.cwd ?? "") {
+            KitelineModel.shared.toggleProject(pane)   // 正开着的项目被藏了：收起
         }
     }
 
@@ -369,8 +387,9 @@ final class ProjectsModel: ObservableObject {
     }
 
     /// 自测渲染用
-    func inject(_ items: [ProjectItem], cost: [String: Double] = [:], expanded: String? = nil, past: [String: [PastItem]] = [:]) {
+    func inject(_ items: [ProjectItem], cost: [String: Double] = [:], expanded: String? = nil, past: [String: [PastItem]] = [:], hidden: [ProjectItem] = []) {
         projects = items
+        self.hidden = hidden
         cost7 = cost
         self.expanded = expanded
         self.past = past
@@ -402,11 +421,15 @@ struct ProjectsView: KLView {
                                 expanded: model.expanded == project.id, past: model.past[project.id])
                         .contentShape(Rectangle())
                         .onTapGesture { withAnimation(.easeOut(duration: 0.18)) { model.toggle(project) } }
+                        .contextMenu {
+                            Button("隐藏项目") { model.setHidden([project], true) }
+                        }
                 }
                 if model.shown.isEmpty && !model.loading {
                     Text(model.projects.isEmpty ? "暂无使用过 Claude Code 的项目。" : "没有符合条件的项目。").foregroundStyle(.secondary)
                 }
                 ForEach(model.errors, id: \.self) { Label(ServerLang.ui($0), systemImage: "exclamationmark.triangle").font(.app(size: 11.5)).foregroundStyle(.secondary) }
+                HiddenProjectsSection(model: model)
             }
             .listStyle(.inset)
             }
@@ -536,3 +559,49 @@ struct ProjectCard: KLView {
     }
 }
 
+
+/// 项目列表最下面「已隐藏 N」：默认收起，展开后每个隐藏的项目一行，点「取消隐藏」恢复（见 ProjectHide）
+struct HiddenProjectsSection: KLView {
+    @ObservedObject var model: ProjectsModel
+    var leading: CGFloat = 0
+    @ObservedObject private var collapse = PanelCollapse.shared
+
+    var klBody: some View {
+        if !model.hidden.isEmpty {
+            Section {
+                if collapse.has("projects.hidden.open") {
+                    ForEach(model.hidden) { item in
+                        HStack(spacing: 8) {
+                            Image(systemName: "eye.slash").font(.system(size: 11)).foregroundStyle(.tertiary).frame(width: 16)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(item.name).font(.app(size: 12.5)).foregroundStyle(.secondary).lineLimit(1)
+                                Text("\(item.sourceName) · \(Format.shortPath(item.cwd))").font(.app(size: 10.5)).foregroundStyle(.tertiary)
+                                    .lineLimit(1).truncationMode(.middle)
+                            }
+                            Spacer(minLength: 6)
+                            Button(L("取消隐藏")) { model.setHidden([item], false) }
+                                .kiteButton()
+                                .help(L("重新显示这个项目的会话，并恢复提醒"))
+                        }
+                        .padding(.leading, leading).padding(.vertical, 2)
+                        .klListRowSeparator(.hidden)
+                    }
+                }
+            } header: {
+                Button { withAnimation(.klSnappy(duration: 0.18)) { collapse.toggle("projects.hidden.open") } } label: {
+                    HStack(spacing: 4) {
+                        PanelSectionTitle(title: L("已隐藏"), count: model.hidden.count)
+                        Image(systemName: "chevron.right").font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary)
+                            .rotationEffect(.degrees(collapse.has("projects.hidden.open") ? 90 : 0))
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(L("隐藏的项目不显示会话、不发提醒"))
+                .padding(.leading, leading).padding(.vertical, 4)
+            }
+            .klListSectionSeparator(.hidden)
+        }
+    }
+}

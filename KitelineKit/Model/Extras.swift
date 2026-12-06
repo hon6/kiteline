@@ -21,6 +21,8 @@ struct MacInfo: Decodable {
     var accessibility = true
     var accessibilityName = ""
     var submitOnSend = true
+    /// 电脑支持手机改日报时间、再次提醒、发送方式、自动关闭（POST /api/prefs，12-03 起）；旧版电脑只显示不能改
+    var prefsEditable = false
 
     init() {}
     init(from decoder: Decoder) throws {
@@ -34,6 +36,7 @@ struct MacInfo: Decodable {
         accessibility = c.one("accessibility") ?? true
         accessibilityName = c.text("accessibilityName") ?? L("辅助功能")
         submitOnSend = c.one("submitOnSend") ?? true
+        prefsEditable = c.one("prefsEditable") ?? false
     }
 }
 

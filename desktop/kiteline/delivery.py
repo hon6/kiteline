@@ -13,6 +13,7 @@ Codex、OpenCode 的会话不走这几条：watcher 连着它们自己的本机�
 import os
 import threading
 import time
+import unicodedata
 import urllib.parse
 import uuid
 
@@ -245,6 +246,8 @@ TMUX_COMMAND = "tmux new -A -s claude claude"
 
 # VS Code 远程连接（Remote-SSH / WSL / 容器）的服务端目录：会话的 claude 进程在这里面跑时，编辑器窗口在另一台电脑上
 REMOTE_EDITOR_DIRS = (".vscode-server", ".vscode-server-insiders", ".vscodium-server", ".cursor-server", ".windsurf-server")
+# 插件回 stalled（Claude Code 收下了却一直没开始处理）时给客户端看的话，同 Mac 版 Delivery.stalledMessage
+STALLED_MESSAGE = ("Claude Code 收下了这条消息，但一直没有开始处理，会话可能卡住了。可以重新发送（会先核对，不会重复），或在电脑上重新打开这个会话")
 REMOTE_EDITOR_MESSAGE = ("该会话运行在 VS Code 远程连接（Remote-SSH）中，编辑器窗口在另一台电脑上，无法从这台电脑发送。"
                          "请在打开该 VS Code 窗口的电脑上使用 Kiteline（Mac 版可在设置 → 来源中通过 SSH 添加这台电脑）")
 
@@ -382,6 +385,12 @@ def send(text, attachments, record, source, submit, siblings, allow_waiting=Fals
         if reply is not None:
             result = reply.get("result") or "ok"
             log.write("后台送达 %s（%s）：%s" % (snap.get("name"), result, prompt[:60]))
+            if result == "stalled":
+                # Claude Code 收下了却一直没开始处理（插件 v10，12-03 一个会话就这样吞了四句话）：照实报没送进去，
+                # 标成结果不明，重新发送时先核对对话记录（server.r_send），它后来自己开始了也不会重复（同 Mac 版）
+                outcome = Outcome(False, False, STALLED_MESSAGE)
+                outcome["unsure"] = True
+                return outcome
             if result == "later":
                 # Claude 正在做这一轮：排在当前这批工具跑完后读到。各端在输入框上方的排队列表里显示（qid 对上会话快照 queue）
                 outcome = Outcome(True, True, "已排队，Claude 完成当前这一步后会读到")
@@ -688,8 +697,9 @@ SUBMIT_MISSED = "消息已在 VS Code 输入框中，但按回车后未能提交
 
 
 def normalized(text):
-    """空白统一成一个空格（输入框里的字和发过去的可能差在换行上）"""
-    return " ".join(text.split())
+    """空白统一成一个空格（输入框里的字和发过去的可能差在换行上）；先做兼容规范化（NFKC）：
+    新版 Claude Code 扩展把链接带来的提示词规范化后才填进输入框，全角的「：，（）」都成了半角（同 Mac 版 ClaudeInput）"""
+    return " ".join(unicodedata.normalize("NFKC", text).split())
 
 
 def submitted_from(now, pasted, prompt):

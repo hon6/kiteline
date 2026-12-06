@@ -6,7 +6,7 @@ import SwiftUI
 ///   顶上一句问候「<名字>，今天要做点什么？」（没设名字就只问后半句）；
 ///   项目 / 设备 / Agent 三行：点了面板里主页往左滑出、选择列表从右滑入，左上角返回；列表超过一屏才出搜索框（前端过滤）；
 ///   面板高度跟着内容弹性变化，最高屏幕八成，超出的在里面滚动；
-///   输入框：「+」原地展开照片 / 拍照 / 最近截图，「粘贴」贴剪贴板里的图，「按住说话」转文字；
+///   输入框：「+」原地展开照片 / 拍照 / 最近截图，剪贴板里有图时才出「粘贴」，「按住说话」转文字；
 ///   模式 / 模型 / 强度 / 目标四个标签：点了在下面原地展开，选完收起（只对 Claude Code，别家 Agent 灰掉）；
 ///   「开始」：发起流程同新会话页（NewSessionPage.go：去重编号、launch 参数、/goal、等新会话出现后打开）。
 /// 定时任务、独立分支没放进来（原型里没有）：项目详情「新建任务」进的新会话页里照旧有
@@ -41,15 +41,22 @@ struct NewSessionSheet: View {
     @State private var attachments: [ComposeAttachment] = []
     @State private var picks: [KLPhotoItem] = []
     @State private var plusOpen = false
-    /// 面板开着时截了屏：缩略图浮在「+」上方，点一下加进来
+    /// 刚截的图（打开面板前 3 分钟内截的、或面板开着时截的）：缩略图浮在「+」上方，点一下加进来
     @State private var recentShot: RecentScreenshot.Shot?
+    /// 剪贴板里有图才出「粘贴」：系统 PasteButton 在剪贴板没图时是灰的点不动，截屏又不会进剪贴板，原来几乎一直灰着
+    @State private var clipboardHasImage = false
+    /// 12-05 反馈：光一个「粘贴」不知道要贴的是什么。剪贴板里有图时先读出来，缩略图气泡浮在「+」上方（同截图气泡），点一下加进来。
+    /// 读剪贴板系统会问一次「允许粘贴」（设置里把 Kiteline 的「从其他 App 粘贴」设成「允许」就不问）；不允许就照旧只给「粘贴」按钮
+    @State private var clipPreview: ClipboardPreview?
     @State private var showCamera = false
     @State private var query = ""
     @State private var sending = false
     @FocusState private var focused: Bool
 
     /// 主页上半截（问候到选项托盘）多高：放得下就全显示，放不下（键盘弹起、展开了目标）就在里面滚，「开始」固定在底下
-    @State private var mainHeight: CGFloat = 0
+    /// 上次量到的主页高度：从「新协作群」切回来时先用它，不先缩成 0 再弹开
+    @MainActor static var lastMainHeight: CGFloat = 0
+    @State private var mainHeight: CGFloat = NewSessionSheet.lastMainHeight
     /// 选择列表那一页的列表本身多高（超过可用高度就在里面滚）
     @State private var listHeight: CGFloat = 300
     /// 选择页横滑返回时手指拖了多远
@@ -87,8 +94,20 @@ struct NewSessionSheet: View {
         // 11-29 反馈：照原型一比一 —— 不是系统半屏弹窗（换高度会一下跳过去），是从「+」长出来的浮动玻璃卡片（见 CreateHost），
         // 内容一变卡片高度跟着弹性过渡；最高屏幕八成（列表页自己在里面滚）
         .clipped()
+        .preference(key: CreateSubPageKey.self, value: page != .main)
         .task { await loadProjects() }
         .watchScreenshots($recentShot, enabled: attachments.count < 6)
+        .onAppear {
+            refreshClipboard()
+            // 12-05 反馈：先截图再点「+」开面板，截图不浮出来（原来只盯面板开着时的截屏）。同新会话页：打开时找 3 分钟内没提示过的截图
+            guard recentShot == nil else { return }
+            Task {
+                let shot = await RecentScreenshot.find()
+                if let shot, recentShot == nil, attachments.count < 6 { withAnimation(.klSnappy) { recentShot = shot } }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in refreshClipboard() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in refreshClipboard() }
         .task(id: picked?.sourceId) { await loadAgents() }
         .klOnChange(of: picks) { _, items in
             guard !items.isEmpty else { return }
@@ -146,6 +165,7 @@ struct NewSessionSheet: View {
                 // 点各块之间的空白收起键盘（滚动区会把这些点按吃掉，到不了面板的底）
                 .background(Color.clear.contentShape(Rectangle()).onTapGesture { dismissKeyboard() })
                 .klOnGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
+                    Self.lastMainHeight = h
                     guard abs(h - mainHeight) > 0.5 else { return }
                     if mainHeight == 0 { mainHeight = h } else { withAnimation(Liquid.flow) { mainHeight = h } }
                 }
@@ -259,22 +279,41 @@ struct NewSessionSheet: View {
                         .offset(y: -40)
                         .transition(.scale(scale: 0.85, anchor: .bottomLeading).combined(with: .opacity))
                     }
-                }
-                .zIndex(1)
-                PasteButton(supportedContentTypes: [.image]) { providers in
-                    Task {
-                        let images = await DroppedImages.load(providers)
-                        if images.isEmpty { model.flash(L("剪贴板里没有图片")) }
-                        for raw in images where attachments.count < 6 {
-                            guard let prepared = ImagePrep.prepare(raw) else { continue }
-                            withAnimation(Liquid.flow) { attachments.append(ComposeAttachment(name: "image-\(attachments.count + 1).jpg", data: prepared.jpeg, preview: prepared.preview)) }
+                    if let clipPreview {
+                        ClipboardBubble(clip: clipPreview, current: $clipPreview) { prepared in
+                            guard attachments.count < 6 else { return }
+                            ClipboardImage.handled = clipPreview.changeCount
+                            withAnimation(Liquid.flow) {
+                                attachments.append(ComposeAttachment(name: "image-\(attachments.count + 1).jpg", data: prepared.jpeg, preview: prepared.preview))
+                                clipboardHasImage = false
+                                plusOpen = false
+                            }
                         }
+                        .fixedSize()
+                        .offset(x: recentShot == nil ? 0 : 112, y: -40)   // 截图气泡也在时并排放右边
+                        .transition(.scale(scale: 0.85, anchor: .bottomLeading).combined(with: .opacity))
                     }
                 }
-                .labelStyle(.titleAndIcon)
-                .klButtonBorderShape(.capsule)
-                .controlSize(.small)
-                .tint(.secondary)
+                .zIndex(1)
+                if clipboardHasImage, clipPreview == nil {
+                    PasteButton(supportedContentTypes: [.image]) { providers in
+                        Task {
+                            ClipboardImage.handled = ClipboardImage.changeCount
+                            withAnimation(.klSnappy) { clipboardHasImage = false }
+                            let images = await DroppedImages.load(providers)
+                            if images.isEmpty { model.flash(L("剪贴板里没有图片")) }
+                            for raw in images where attachments.count < 6 {
+                                guard let prepared = ImagePrep.prepare(raw) else { continue }
+                                withAnimation(Liquid.flow) { attachments.append(ComposeAttachment(name: "image-\(attachments.count + 1).jpg", data: prepared.jpeg, preview: prepared.preview)) }
+                            }
+                        }
+                    }
+                    .labelStyle(.titleAndIcon)
+                    .klButtonBorderShape(.capsule)
+                    .controlSize(.small)
+                    .tint(Theme.wechatGreen)
+                    .transition(.scale(scale: 0.8).combined(with: .opacity))
+                }
                 // 12-02 反馈：写死 132 宽时录音中的「松开 转文字」被挤成竖排。占满右边剩下的整段，字不换行
                 if RemoteConfig.shared.isOn(.voice) {
                     HoldToDictate { said in text.wrappedValue = Dictation.append(said, to: text.wrappedValue) }
@@ -312,6 +351,20 @@ struct NewSessionSheet: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, 9)
         .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+    }
+
+    /// 剪贴板里有没有新图（只看类型不弹授权）；有就试着读出来做气泡预览，同一份只读一次
+    private func refreshClipboard() {
+        let offer = ClipboardImage.offer
+        if offer != clipboardHasImage { withAnimation(.klSnappy) { clipboardHasImage = offer } }
+        guard offer, attachments.count < 6 else { return }
+        let count = ClipboardImage.changeCount
+        guard ClipboardPreview.tried != count else { return }
+        ClipboardPreview.tried = count
+        Task {
+            guard let clip = await ClipboardPreview.read(), clip.changeCount == ClipboardImage.changeCount else { return }
+            withAnimation(.klSnappy) { clipPreview = clip }
+        }
     }
 
     private func addRecentShot() async {
@@ -710,6 +763,9 @@ struct NewSessionSheet: View {
             guard let id = row["id"] as? String, !id.isEmpty, id != Agents.defaultID else { return nil }
             return ComposeTask.LaunchableAgent(id: id, name: row["name"] as? String ?? id, viaUI: row["via"] as? String == "ui")
         }
+        // 从项目详情「新建会话」来：项目没换就预选它最近在用的 Agent
+        if let want = seed.agent, let preset = seed.preset, preset.sourceId == p.sourceId, preset.cwd == p.cwd,
+           agentChoices.contains(want) { agent = want }
     }
 
     // MARK: 开始（同 NewSessionPage.go）
@@ -772,6 +828,70 @@ struct DecisionStyle: ButtonStyle {
             .background(prominent ? Theme.claude : Color.primary.opacity(0.07), in: Capsule())
             .scaleEffect(configuration.isPressed ? 0.93 : 1)
             .animation(configuration.isPressed ? .easeOut(duration: 0.12) : Liquid.press, value: configuration.isPressed)
+    }
+}
+/// 剪贴板里那张图：读出来的缩略图和要发的数据（读一次系统会问「允许粘贴」）
+struct ClipboardPreview: Identifiable {
+    let changeCount: Int
+    let thumb: UIImage
+    let prepared: (jpeg: Data, preview: Data)
+    var id: Int { changeCount }
+
+    /// 哪一份剪贴板内容已经试着读过（不管允不允许）：同一份不反复问
+    @MainActor static var tried = -1
+
+    /// 读剪贴板里的图：要在主线程读系统才弹「允许粘贴」（后台线程读直接被拒、不弹框）；不允许 / 读不到返回 nil
+    @MainActor static func read() async -> ClipboardPreview? {
+        let count = UIPasteboard.general.changeCount
+        // 先只看类型（不弹框）挑一种，只读一次：读几次就可能问几次
+        let board = UIPasteboard.general
+        var data: Data?
+        #if SNAPSHOT
+        // 模拟器弹不出「允许粘贴」（直接当拒绝）：截图版 TARS_DEMO_CLIPFILE=<图片路径> 当作同意后读到的图，测气泡用
+        if let file = ProcessInfo.processInfo.environment["TARS_DEMO_CLIPFILE"], board.hasImages {
+            data = try? Data(contentsOf: URL(fileURLWithPath: file))
+        }
+        #endif
+        if data != nil {
+        } else if let type = ["public.png", "public.jpeg", "public.heic"].first(where: { board.contains(pasteboardTypes: [$0]) }) {
+            data = board.data(forPasteboardType: type)
+        } else {
+            data = board.image?.pngData()
+        }
+        guard let data else { return nil }
+        let prepared = await Task.detached(priority: .userInitiated) { ImagePrep.prepare(data) }.value
+        guard let prepared, let thumb = UIImage(data: prepared.preview) else { return nil }
+        return ClipboardPreview(changeCount: count, thumb: thumb, prepared: prepared)
+    }
+}
+
+/// 剪贴板图片气泡：样子同「最近的截图」，点一下加进要发的图；15 秒没点收起（「粘贴」按钮回来）
+struct ClipboardBubble: View {
+    let clip: ClipboardPreview
+    @Binding var current: ClipboardPreview?
+    let onPick: ((jpeg: Data, preview: Data)) -> Void
+
+    var body: some View {
+        Button {
+            withAnimation(.klSnappy) { current = nil }
+            onPick(clip.prepared)
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(L("剪贴板里的图片")).font(.ui(.caption2)).foregroundStyle(.secondary)
+                Image(uiImage: clip.thumb).resizable().scaledToFill()
+                    .frame(width: 84, height: 136)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+            .padding(8)
+            .background(Theme.card, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .shadow(color: .black.opacity(0.18), radius: 10, y: 3)
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityLabel("粘贴剪贴板里的图片")
+        .task(id: clip.id) {
+            try? await Task.sleep(seconds: 15)
+            withAnimation(.klSnappy) { if current?.id == clip.id { current = nil } }
+        }
     }
 }
 #endif

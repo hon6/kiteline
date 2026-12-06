@@ -13,6 +13,8 @@ enum Digest {
 
     /// 同一时间段 30 秒内重复请求直接给缓存（列表页、今日动态页、Mac 窗口可能同时在要）
     private static var cache: [String: (at: Date, payload: [String: Any])] = [:]
+    /// 隐藏 / 取消隐藏项目后清掉，下次重新汇总
+    static func resetCache() { cache.removeAll() }
     private static var waiting: [String: [([String: Any]) -> Void]] = [:]
 
     /// 合并所有在线来源的摘要；回调在主线程
@@ -40,6 +42,8 @@ enum Digest {
                 switch result {
                 case .success(let response):
                     for var item in (response["sessions"] as? [[String: Any]]) ?? [] {
+                        // 隐藏的项目（几个人共用一台电脑时别人的项目）不进动态
+                        if ProjectHide.isHidden(sourceId: source.id, cwd: item["cwd"] as? String ?? "") { continue }
                         let sessionId = item["sessionId"] as? String ?? ""
                         item["sourceId"] = source.id
                         item["sourceName"] = source.config.displayName
@@ -288,6 +292,7 @@ final class DailyReport {
 /// 各来源的用量报表合并：按天、模型、项目汇总 token 与花费（花费来自 Claude Code 自己记的 cost-state）
 enum UsageReport {
     private static var cache: [Int: (at: Date, payload: [String: Any])] = [:]
+    static func resetCache() { cache.removeAll() }
 
     static func collect(days: Int, fresh: Bool = false, completion: @escaping ([String: Any]) -> Void) {
         let days = max(1, min(days, 90))
@@ -308,7 +313,10 @@ enum UsageReport {
         let group = DispatchGroup()
         for connection in state.liveSources {
             group.enter()
-            connection.request(["cmd": "usage_report", "since": since, "tz": tz], timeout: 90) { result in
+            // skip：这台电脑上隐藏了的项目，watcher 统计时整个跳过（总数、按天、按模型、按 Agent 都不算）；
+            // 老版本 watcher 不认 skip，下面至少把按项目那一栏里的去掉
+            let skip = ProjectHide.roots(sourceId: connection.id)
+            connection.request(["cmd": "usage_report", "since": since, "tz": tz, "skip": skip], timeout: 90) { result in
                 switch result {
                 case .success(let r):
                     let name = connection.config.displayName
@@ -322,6 +330,7 @@ enum UsageReport {
                     }
                     for project in r["projects"] as? [[String: Any]] ?? [] {
                         let cwd = project["cwd"] as? String ?? ""
+                        if ProjectHide.covers(skip.map { "\(connection.id)\n\($0)" }, sourceId: connection.id, cwd: cwd) { continue }
                         let key = "\(connection.id)\n\(cwd)"
                         byProject[key] = add(byProject[key] ?? blank(["cwd": cwd, "name": (cwd as NSString).lastPathComponent, "sourceName": name, "sourceId": connection.id]), project)
                     }

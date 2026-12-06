@@ -52,6 +52,9 @@ struct ChatView: KLView {
     /// 往上翻远了（离底部超过 farUpDistance）：没有新消息也冒「回到底部 ↓」，点了贴底、之后跟着新内容滚（11-22 用户要的）
     @State private var farUp = false
     static let farUpDistance: CGFloat = 400
+    /// 滚到底后离底部还剩的距离：「bottom」那一格下面还有 .padding(.bottom, 4)，滚到底量出来是 4，不是 0。
+    /// 以前按「> 1 就没贴底」又滚一次，每来一条新消息白滚一遍、整列重排一次（12-05 截图状态栏 CPU 63%：30 秒里多滚 139 次）
+    static let bottomSlack: CGFloat = 6
     /// 搜索结果点了哪条：滚过去（还没加载到就往前翻页找）
     @State private var jumpTarget: String?
     @State private var flashRow: String?
@@ -585,12 +588,12 @@ struct ChatView: KLView {
         let distance = metrics.bottom - scroll.viewport
         if abs(metrics.height - scroll.contentHeight) > 0.5 {
             scroll.contentHeight = metrics.height
-            if scroll.stick, distance > 1 { DispatchQueue.main.async { proxy.scrollTo("bottom", anchor: .bottom) } }
+            if scroll.stick, distance > Self.bottomSlack { DispatchQueue.main.async { proxy.scrollTo("bottom", anchor: .bottom) } }
         } else {
             guard MacScrollInput.recent else {
                 // 不是你在翻：显示器关了再开、窗口被系统挪到别的屏幕又挪回来时，窗口高度、滚动位置会被系统改动，
                 // 以前一律当成「你往上翻了」，从此不再贴底，停在半截甚至最上面（11-10）。贴着底的拉回底部
-                if scroll.stick, distance > 1 { DispatchQueue.main.async { proxy.scrollTo("bottom", anchor: .bottom) } }
+                if scroll.stick, distance > Self.bottomSlack { DispatchQueue.main.async { proxy.scrollTo("bottom", anchor: .bottom) } }
                 return
             }
             scroll.stick = distance < 160

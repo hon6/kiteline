@@ -338,9 +338,11 @@ enum ClaudeInput {
         return ("VS Code 的其他位置", false)
     }
 
-    /// 空白（换行、连续空格）统一成一个空格再比：输入框里的文字和发过去的可能差在换行上
+    /// 空白（换行、连续空格）统一成一个空格再比：输入框里的文字和发过去的可能差在换行上。
+    /// 先做兼容规范化（NFKC）：新版 Claude Code 扩展把链接带来的提示词规范化后才填进输入框，全角的「：，（）」都成了半角，
+    /// 逐字比就认不出（12-04 工单指派在 VS Code 里打开，填好了却一直没发）
     private static func normalized(_ text: String) -> String {
-        text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        text.precomposedStringWithCompatibilityMapping.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
     private static func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {

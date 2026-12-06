@@ -137,7 +137,7 @@ public sealed class ChatView : Grid
         if (!parked) model.Close(Key);
     }
 
-    /// 所在的那套分屏被切走了（切项目、切会话组）：这一页留着但不在界面上，按「关了」算（不算在看），来了新内容先不排
+    /// 所在的那套分屏被切走了（切项目）：这一页留着但不在界面上，按「关了」算（不算在看），来了新内容先不排
     bool parked, stale;
     internal bool Parked => parked;
     public void Park()

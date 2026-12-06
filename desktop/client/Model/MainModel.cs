@@ -14,6 +14,8 @@ public sealed partial class MainModel : ObservableObject
     public const string ProjectsId = "@projects";
     public const string TodosId = "@todos";
     public const string FavoritesId = "@favorites";
+    /// 工单：不占右边，点了打开工单窗口（Views/DeskWindow.cs）
+    public const string DeskId = "@desk";
     /// 会话群：全部群（进行中 + 历史群）、某个群（@group:<群 id>，同会话一样开成右边分屏里的一个标签）
     public const string GroupsId = "@groups";
     public const string GroupPrefix = "@group:";
@@ -88,6 +90,59 @@ public sealed partial class MainModel : ObservableObject
         ChatPanes.Shared.FlashTab(key);
     }
 
+    // MARK: 侧栏多选（同 Mac 版 KitelineModel.multi；12-06 反馈：多选后右键列出选中几个和所有能批量做的操作）
+
+    /// Ctrl 点、Shift 点选中的几个会话（两个以上才算多选；普通点一下清空）
+    public IReadOnlyList<string> Multi { get; private set; } = [];
+    string? multiAnchor;
+
+    public void SetMulti(IReadOnlyList<string> keys)
+    {
+        Multi = keys;
+        OnPropertyChanged(nameof(Multi));
+    }
+
+    public bool InMulti(string key) => Multi.Count > 1 && Multi.Contains(key);
+
+    /// 侧栏点了一行会话：toggle（Ctrl / ⌘）加选或去掉，range（Shift）从上次点的那行连选到这行（order = 这一列行的顺序），都没按 = 普通打开
+    public void Click(string key, IReadOnlyList<string> order, bool toggle, bool range)
+    {
+        var current = Selection is string sel && order.Contains(sel) ? sel : null;
+        if (toggle)
+        {
+            var set = Multi.Count == 0 ? (current is null ? new List<string>() : [current]) : Multi.ToList();
+            if (!set.Remove(key)) set.Add(key);
+            multiAnchor = key;
+            SetMulti(set);
+        }
+        else if (range && (multiAnchor ?? current) is string anchor && order.ToList().IndexOf(anchor) is var from and >= 0 && order.ToList().IndexOf(key) is var to and >= 0)
+        {
+            var span = order.Skip(Math.Min(from, to)).Take(Math.Abs(to - from) + 1).ToList();
+            SetMulti(Multi.Where(k => !span.Contains(k)).Concat(span).ToList());
+        }
+        else
+        {
+            multiAnchor = key;
+            if (Multi.Count > 0) SetMulti([]);
+            Pick(key);
+        }
+    }
+
+    /// 并排打开：每个一列，放不下排成几行（同 Mac 版 openSideBySide）
+    public void OpenSideBySide(IReadOnlyList<string> keys)
+    {
+        SetMulti([]);
+        ChatPanes.Shared.Arrange(keys);
+        if (keys.Count > 0) Selection = keys[0];
+    }
+
+    /// 在当前块里依次开成标签
+    public void OpenAsTabs(IReadOnlyList<string> keys)
+    {
+        SetMulti([]);
+        foreach (var key in keys) Selection = key;
+    }
+
     public void NewTask(SessionInfo? item = null)
     {
         NewTaskPreset = item is null ? null : (item.SourceId, item.Cwd ?? "");
@@ -107,7 +162,7 @@ public sealed partial class MainModel : ObservableObject
     public string StatusFilter { get => Prefs.String("listFilter") ?? "all"; set { Prefs.Set("listFilter", value); OnPropertyChanged(); } }
     public string SourceFilter { get => Prefs.String("listSource") ?? ""; set { Prefs.Set("listSource", value); OnPropertyChanged(); } }
     public string ProjectFilter { get => Prefs.String("listProject") ?? ""; set { Prefs.Set("listProject", value); OnPropertyChanged(); } }
-    /// 左边栏现在看的页签（同 Mac 版 listTab）：sessions 会话 / groups 群 / tabgroups 会话组；没有的（电脑不支持）回到会话
+    /// 左边栏现在看的页签（同 Mac 版 listTab）：sessions 会话 / groups 群；没有的（电脑不支持）回到会话
     public string ListTab { get => Prefs.String("listTab") ?? "sessions"; set { Prefs.Set("listTab", value); OnPropertyChanged(); } }
 
     /// 搜索过的会话

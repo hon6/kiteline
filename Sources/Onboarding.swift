@@ -515,7 +515,7 @@ private struct PhoneStep: KLView {
             HStack(alignment: .top, spacing: 16) {
                 downloadCard
                 card(number: 2, title: L("扫码或输入配对码"), qr: link,
-                     detail: L("打开 App 或小程序，扫描此二维码，或输入下方的 6 位配对码。首次配对时手机与电脑需连接同一网络。")) {
+                     detail: L("装好后，在手机上的 Kiteline App 或小程序里扫描这个二维码（不是左边的下载码），或输入下方的 6 位配对码。首次配对时手机与电脑需连接同一网络。")) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(code.isEmpty ? "------" : "\(code.prefix(3)) \(code.suffix(3))")
                             .font(.app(size: 26, weight: .semibold, design: .monospaced)).tracking(2)
@@ -565,9 +565,13 @@ private struct PhoneStep: KLView {
                     .frame(width: 20, height: 20)
                     .overlay(Circle().hairlineBorder(Color.tarsBrand.opacity(0.6)))
                 Text("安装手机端").font(.app(size: 14, weight: .semibold))
+                QRPurposeTag(text: L("下载用"), pairing: false)
             }
+            // 12-05 用户扫错过：这两个码只用来下载，配对要扫右边那个（手机扫了下载码会提示扫错了）
+            Text("已安装可跳过。这里的码只用于下载，不能配对。")
+                .font(.app(size: 11.5)).foregroundStyle(.secondary)
             HStack(alignment: .top, spacing: 14) {
-                code(PhoneAccess.qrImage(for: Self.appStore), interpolate: false, caption: L("iPhone：相机扫码，或在 App Store 中搜索「Kiteline」"))
+                code(PhoneAccess.qrImage(for: Self.appStore), interpolate: false, caption: L("iPhone：用相机扫码下载，或在 App Store 中搜索「Kiteline」"))
                 code(NSImage(named: "MiniProgramCode"), interpolate: true, caption: L("安卓：微信扫码，打开 Kiteline 小程序"))
             }
         }
@@ -595,6 +599,7 @@ private struct PhoneStep: KLView {
                     .frame(width: 20, height: 20)
                     .overlay(Circle().hairlineBorder(Color.tarsBrand.opacity(0.6)))
                 Text(title).font(.app(size: 14, weight: .semibold))
+                QRPurposeTag(text: L("配对用"), pairing: true)
             }
             HStack(alignment: .top, spacing: 14) {
                 ZStack {
@@ -607,6 +612,8 @@ private struct PhoneStep: KLView {
                     }
                 }
                 .frame(width: 128, height: 128)
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.tarsBrand, lineWidth: 2).padding(-4))
+                .padding(4)
                 VStack(alignment: .leading, spacing: 10) {
                     Text(detail).font(.app(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     extra()
@@ -633,6 +640,18 @@ private struct PhoneStep: KLView {
     private func newCode() {
         code = AppState.shared.mobile.newPairingCode()
         expiry = AppState.shared.mobile.pairingCodeExpiry
+    }
+}
+
+/// 二维码用途的小标签：下载用（灰）/ 配对用（主题色），两类码并排时一眼分得清
+struct QRPurposeTag: KLView {
+    let text: String
+    let pairing: Bool
+    var klBody: some View {
+        Text(text).font(.app(size: 11, weight: .semibold))
+            .foregroundStyle(pairing ? Color.white : Color.secondary)
+            .padding(.horizontal, 7).padding(.vertical, 2)
+            .background(Capsule().fill(pairing ? Color.tarsBrand : Color.primary.opacity(0.08)))
     }
 }
 

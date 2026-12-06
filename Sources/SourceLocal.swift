@@ -100,6 +100,9 @@ final class LocalSource: SourceConnection {
 
         var environment = ProcessInfo.processInfo.environment
         environment["LANG"] = "en_US.UTF-8"
+        // 本机的 watcher 不是经 ssh 登录来的：Kiteline 若是在 ssh 里打开的（open -g），这几个会被继承下来，
+        // watcher 就误以为自己在远端（一键安装 Agent 的登录会改走设备码方式）
+        for key in ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"] { environment.removeValue(forKey: key) }
         environment.merge(AgentSkill.watcherEnvironment) { _, new in new }
         if UserDefaults.standard.bool(forKey: "watcherDebug") {
             environment["CCPULSE_DEBUG"] = "1"

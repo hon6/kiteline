@@ -53,6 +53,10 @@ public sealed class NewTaskSheet
     readonly TextBlock untilLabel = Ui.Text(L("至"), 12, color: "Text2");
     Control whenRow = new Panel();
     readonly CheckBox isolated;
+    /// 使用 Git 控制版本（12-05）：项目已是 Git 仓库 → 勾着、灰掉；不是 → 默认勾上、可以取消。电脑端没有这功能（repo-info 没回 gitDefault）时不显示
+    readonly CheckBox useGit = new() { Content = Ui.Text(L("使用 Git 控制版本"), 12), VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Left, IsVisible = false, IsChecked = true };
+    string? gitFor;
+    bool gitRepo;
     /// 用哪个 agent：除了 Claude Code，还能选这台电脑上装着、可以在后台运行的（GET /api/launchable，按电脑记）。没有可选的就不显示
     readonly ComboBox agentBox = new() { MinWidth = 150, FontSize = Look.Pt(12), VerticalAlignment = VerticalAlignment.Center, IsVisible = false };
     readonly Dictionary<string, List<(string Id, string Name, bool ViaUI)>> launchable = [];
@@ -148,7 +152,8 @@ public sealed class NewTaskSheet
         var cancel = Kite.Style(new Tap(Ui.Text(L("取消"), 13).HAlign(HorizontalAlignment.Center).Pad(16, 0), () => window!.Close()) { MinWidth = 72 }, false);
         var footer = Ui.H(10, warning, status.Shrink(), new Spacer(), cancel, startButton);
 
-        var stack = new StackPanel { Spacing = 12, Children = { header, scopes, listBox, field, options, whenRow, isolated, footer } };
+        useGit.Tip(L("在项目文件夹里建立本地 Git 仓库，并先提交一次当前文件作为初始快照，Agent 改坏了可以回滚"));
+        var stack = new StackPanel { Spacing = 12, Children = { header, scopes, listBox, field, options, whenRow, useGit, isolated, footer } };
         window = Dialog.Make(stack.Pad(20), 600, L("新任务"));
         window.KeyDown += (_, e) => { if (e.Key == Key.Escape) window.Close(); };
         window.Closed += (_, _) => { shown = null; MainModel.Shared.NewTaskPreset = null; };
@@ -351,6 +356,23 @@ public sealed class NewTaskSheet
         Timing == "now" && agentBox.IsVisible && agentBox.SelectedItem is ComboBoxItem { Tag: string id } item && id != "claude-code"
             ? (id, item.Content as string ?? id) : null;
 
+    /// 这个项目是不是 Git 仓库、开关默认开不开（设置开着、这个文件夹没被关掉）
+    async void LoadGit(string sourceId, string cwd, string key)
+    {
+        try
+        {
+            var info = await AppModel.Shared.Api.Get("/api/repo-info", new Dictionary<string, string> { ["sourceId"] = sourceId, ["cwd"] = cwd });
+            if (gitFor != key) return;
+            gitRepo = info.Truthy("repo");   // 老版本回仓库根（字符串），新版回 true；Str 会把 false 读成 "false"，别用
+            if (!gitRepo && info["gitDefault"] is null) return;   // 老版本电脑端
+            useGit.IsChecked = gitRepo || info.Truthy("gitDefault");
+            useGit.IsEnabled = !gitRepo;
+            useGit.Tip(gitRepo ? L("此项目已在使用 Git") : L("在项目文件夹里建立本地 Git 仓库，并先提交一次当前文件作为初始快照，Agent 改坏了可以回滚"));
+            useGit.IsVisible = true;
+        }
+        catch { }
+    }
+
     async void LoadAgents(string sourceId)
     {
         if (!launchable.ContainsKey(sourceId))
@@ -383,6 +405,13 @@ public sealed class NewTaskSheet
             agentsFor = project.SourceId;
             agentBox.ItemsSource = null;
             LoadAgents(project.SourceId);
+        }
+        var gitKey = project is null ? null : project.SourceId + "|" + project.Cwd;
+        if (gitKey != gitFor)
+        {
+            gitFor = gitKey;
+            useGit.IsVisible = false;
+            if (project is not null) LoadGit(project.SourceId, project.Cwd, gitKey!);
         }
         agentBox.IsVisible = Timing == "now" && project is not null && launchable.TryGetValue(project.SourceId, out var choices) && choices.Count > 0;
         var other = OtherAgent;
@@ -488,6 +517,12 @@ public sealed class NewTaskSheet
         var text = (input.Text ?? "").Trim();
         try
         {
+            // 使用 Git 控制版本：还不是仓库时，勾着先建本地仓库并提交初始快照；取消了记下这个文件夹不自动建
+            if (useGit.IsVisible && !gitRepo)
+            {
+                try { await api.Post("/api/git-enable", new JsonObject { ["sourceId"] = project.SourceId, ["cwd"] = project.Cwd, ["on"] = useGit.IsChecked == true }); }
+                catch (Exception e) { if (useGit.IsChecked == true) AppModel.Shared.Flash(L("未能启用 Git：%@", e.Message)); }
+            }
             if (Timing != "now")
             {
                 var time = timePicker.SelectedTime ?? new TimeSpan(9, 0, 0);

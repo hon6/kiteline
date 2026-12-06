@@ -234,7 +234,7 @@ enum LocalASR {
     /// 识别都在这个串行队列上跑（识别器不是线程安全的）
     private static let queue = DispatchQueue(label: "local-asr", qos: .userInitiated)
     private static var recognizer: OpaquePointer?
-    /// 模型常驻约 1 GB 内存：闲置 30 分钟就释放，下次用时再加载（几秒）
+    /// 模型加载后实际占 2 GB 左右（权重加推理内存池，12-06 用 MallocStackLogging 量过）：闲置 3 分钟就释放，下次用时再加载（几秒）；连着发几条语音时不会反复加载
     private static var unloadWork: DispatchWorkItem?
 
     /// 转写一段录音（wav / m4a 等系统能解码的格式）。失败时抛错，调用方退回系统识别
@@ -306,9 +306,9 @@ enum LocalASR {
 
     private static func scheduleUnload() {
         unloadWork?.cancel()
-        let work = DispatchWorkItem { unload("闲置 30 分钟") }
+        let work = DispatchWorkItem { unload("闲置 3 分钟") }
         unloadWork = work
-        queue.asyncAfter(deadline: .now() + 30 * 60, execute: work)
+        queue.asyncAfter(deadline: .now() + 3 * 60, execute: work)
         _ = pressure
     }
 

@@ -130,6 +130,7 @@ public static class ProjectList
             Items = found.Items().Select(ProjectItem.Parse).OfType<ProjectItem>()
                 .Where(p => p.Exists || Live(p).Count > 0)
                 .Where(p => !(late && stale.Contains(p.SourceId) && !online.Contains(p.SourceId))).ToList();
+            Hidden = reply.Arr("hiddenProjects").Items().Select(ProjectItem.Parse).OfType<ProjectItem>().ToList();
             Refreshing = reply.Bool("refreshing") == true;
             Changed?.Invoke();
             // 电脑端后台问到新的了就换上：过 3 秒再读一次（最多连着读 15 次，问不到就等平时的定时刷新）
@@ -142,6 +143,29 @@ public static class ProjectList
             else { refreshTries = 0; Refreshing = false; }
         }
         catch { Loaded = true; Changed?.Invoke(); }
+    }
+
+    /// 电脑上隐藏了的项目（不显示会话、不提醒）：项目列表最下面「已隐藏」，可取消隐藏（老版本电脑端没有这项）
+    public static List<ProjectItem> Hidden { get; private set; } = [];
+
+    /// 隐藏 / 取消隐藏（几个人共用一台电脑时把别人的项目藏起来）：列表先改，再告诉电脑，回来重新读一次
+    public static async void SetHidden(ProjectItem p, bool hide)
+    {
+        if (hide)
+        {
+            Items = Items.Where(i => i.Id != p.Id).ToList();
+            if (Hidden.All(h => h.Id != p.Id)) Hidden = [.. Hidden, p];
+            if (Layout.OpenProject == p.Id) Layout.OpenProject = "";
+        }
+        else Hidden = Hidden.Where(h => h.Id != p.Id).ToList();
+        Changed?.Invoke();
+        try
+        {
+            await AppModel.Shared.Api.Post("/api/projects/hide", new Dictionary<string, object> { ["sourceId"] = p.SourceId, ["cwd"] = p.Cwd, ["hidden"] = hide });
+            AppModel.Shared.Flash(hide ? L("已隐藏「%@」", p.Name) : L("已取消隐藏「%@」", p.Name));
+        }
+        catch (Exception e) { AppModel.Shared.Show(e); }
+        Load();
     }
 
     public static ProjectItem? Get(string? id) => id is null ? null : Items.FirstOrDefault(p => p.Id == id);

@@ -48,6 +48,8 @@ public sealed partial class ChatStore : ObservableObject
     [ObservableProperty] bool terminalOpen;
     /// 刚切过的权限模式、换过的模型、发过的 /effort：后台记录里认出来之前按切过去的显示（同 iOS 版）
     public (string Mode, string? Baseline)? ModeOverride { get; set; }
+    /// 关闭的会话页输入框下面那排选的启动设置（ResumeChips）：发消息恢复会话时带上，发出后清掉
+    public ResumeTune ResumeTune { get; set; } = new();
     public (string Model, string? Baseline, string Send)? ModelOverride { get; set; }
     public (string Effort, string? Baseline, string Send)? EffortOverride { get; set; }
     public (bool On, bool Baseline, string Send)? UltracodeOverride { get; set; }
@@ -96,6 +98,7 @@ public sealed partial class ChatStore : ObservableObject
 
     public void Add(IEnumerable<ChatItem> incoming)
     {
+        MarkBases();
         var users = new List<ChatItem>();
         var any = false;
         var changed = false;
@@ -216,7 +219,7 @@ public sealed partial class ChatStore : ObservableObject
             {
                 if (p.IsFailed || settled.Contains(p.Id)) return false;
                 if (p.Voice is not null && p.Text.Length == 0) return false;   // 语音还没转写完，认不出是哪条
-                if ((u.Ts ?? double.MaxValue) < p.At - 120_000) return false;
+                if (!IsAfterSend(u, p)) return false;
                 var head = p.Text.Length > 24 ? p.Text[..24] : p.Text;
                 return head.Length == 0 ? (u.Images?.Count ?? 0) > 0 : (u.Text ?? "").Contains(head);
             }).OrderBy(p => p.At).FirstOrDefault();
@@ -229,9 +232,32 @@ public sealed partial class ChatStore : ObservableObject
         Revision++;
     }
 
+    /// 发出时对话里已有的最后一行位置：回显一定在它后面。以前只比时间（记录里的时间 ≥ 发的时刻 − 2 分钟），
+    /// 两台电脑的钟差过两分钟就永远认不出回显：12-05 开发虚拟机的钟慢了 12 分多，每条消息一条「发送中」加一条真实记录，画了两遍（同 iOS）
+    readonly Dictionary<string, long> baseOffset = new();
+
+    void MarkBases()
+    {
+        if (pending.All(p => baseOffset.ContainsKey(p.Id)))
+        {
+            return;
+        }
+        var top = items.Values.Select(i => i.Offset).DefaultIfEmpty(0).Max();
+        foreach (var p in pending) baseOffset.TryAdd(p.Id, top);
+        foreach (var key in baseOffset.Keys.Where(k => pending.All(p => p.Id != k)).ToList()) baseOffset.Remove(key);
+    }
+
+    /// 能比位置就比位置（不受钟差影响），比不了（位置是 0 的来源）才比时间
+    bool IsAfterSend(ChatItem u, PendingSend p)
+    {
+        if (u.Offset > 0 && baseOffset.TryGetValue(p.Id, out var b) && b > 0) return u.Offset > b;
+        return (u.Ts ?? double.MaxValue) >= p.At - 120_000;
+    }
+
     /// 语音的转写刚回来：回显可能已经先到了，再对一遍
     public void SettleAgain()
     {
+        MarkBases();
         var users = items.Values.Where(i => i.T == "user").ToList();
         if (users.Count > 0) Settle(users);
     }

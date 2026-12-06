@@ -13,9 +13,36 @@ public sealed record Step(ChatItem Item, ChatItem? Result, StepState State)
 public enum SendState { Sending, Sent, Filled, Queued, Failed, Unconfirmed, Later }
 
 /// 发出去、还没在对话记录里回显的消息
+/// 关闭的会话页输入框下面那排选的启动设置（同 iOS 版 ResumeTune）：发消息恢复会话时，权限模式、模型、思考等级当后台恢复的启动参数带上
+/// （后台回 launched）；带不上的（VS Code 里恢复、老版本后台）会话接上后再切。设了目标：先发 /goal，写的话随后发
+public sealed record ResumeTune
+{
+    public string? Mode { get; init; }
+    public string? Model { get; init; }
+    public string? Effort { get; init; }
+    public bool Ultracode { get; init; }
+    public string? Goal { get; init; }
+
+    public bool IsSet => Mode is not null || Model is not null || Effort is not null || Ultracode || Goal is not null;
+    /// 给后台的 launch {mode, model, effort}
+    public Dictionary<string, string> Launch
+    {
+        get
+        {
+            var d = new Dictionary<string, string>();
+            if (Mode is not null) d["mode"] = Mode;
+            if (Model is not null) d["model"] = Model;
+            if (Effort is not null) d["effort"] = Effort;
+            return d;
+        }
+    }
+}
+
 public sealed record PendingSend
 {
     public required string Id { get; init; }
+    /// 恢复关闭的会话时带的启动设置（只有恢复那一条带）
+    public ResumeTune? Tune { get; init; }
     public string Text { get; init; } = "";
     /// 附图：缩略图（显示用）和要发的内容（name + base64）
     public IReadOnlyList<byte[]> Previews { get; init; } = [];

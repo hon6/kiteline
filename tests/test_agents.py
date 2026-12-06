@@ -2318,6 +2318,8 @@ with open(os.path.join(MDIR, "session.jsonl"), "w") as handle:
     handle.write(json.dumps({"retained_frame": "session_permission_transaction", "children": []}) + "\n")
     handle.write("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in MLINES))
 os.environ["MUSE_DATA_DIR"] = MDATA
+real_home, W.HOME = W.HOME, ROOT   # 别把这台机器上真装的 Muse 记录也算进来
+os.environ.pop("XDG_DATA_HOME", None)
 muse = next(p for p in W.load_external_plugins(os.path.join(os.path.dirname(WATCHER), "..", "plugins"))[0] if p.id == "muse-code")
 mitems = [i for line, entry in enumerate(MLINES) for i in muse.normalize(line, entry)]
 check("Muse Code：记录规整（started 的 prompt 是用户的话、思考、回复、中断出提示，其余事件不出）",
@@ -2328,6 +2330,7 @@ check("Muse Code：token 按 model_completed，输入减读缓存", len(muse_use
       and (muse_use[0]["model"], muse_use[0]["input"], muse_use[0]["output"], muse_use[0]["cacheRead"], muse_use[0]["cwd"])
       == ("muse-spark-1.2", 70, 20, 30, "/tmp/muse-proj"), muse_use)
 check("Muse Code：登记的进程已经退了就不列会话", muse.sessions() == [])
+W.HOME = real_home
 mrow = next(r for r in W.AgentPlugins([], external=[muse], off=()).describe() if r["id"] == "muse-code")
 check("插件清单的功能缺口（gaps）原样带到设置页：做不到 / 未实测各有说明；Muse 能从手机确认、回答",
       {g["kind"] for g in mrow.get("gaps", [])} <= {"unsupported", "untested"} and all(g.get("text") and g.get("textEn") for g in mrow.get("gaps", []))
@@ -3052,8 +3055,15 @@ for pid, (command, flag) in expect.items():
     if plugin and flag:
         check("配方 %s：恢复编号带空格、分号这类的不给配方（不拼进命令行）" % pid,
               plugin.launch("/tmp", "x; rm -rf /") is None and plugin.launch("/tmp", "a b") is None)
-check("没给配方的插件（zcode、cursor）launch 返回 None", all(recipes[i].launch("/tmp", None) is None
-                                                         for i in ("zcode", "cursor") if i in recipes))
+check("没给配方的插件（zcode）launch 返回 None", all(recipes[i].launch("/tmp", None) is None for i in ("zcode",) if i in recipes))
+# Cursor 12-01 起有配方，但要本机装了 cursor-agent 命令行才给（没装返回 None）
+if "cursor" in recipes:
+    cfresh, cresumed = recipes["cursor"].launch("/tmp", None), recipes["cursor"].launch("/tmp", "abc-123_x")
+    check("配方 cursor：装了命令行才给，恢复用 --resume 编号，编号带空格分号不给",
+          (cfresh is None and cresumed is None)
+          or (isinstance(cfresh, dict) and cfresh.get("ready") and "--resume" not in cfresh["argv"]
+              and "abc-123_x" in cresumed["argv"] and recipes["cursor"].launch("/tmp", "x; rm -rf /") is None),
+          (cfresh, cresumed))
 
 # Codex 排队消息发送（新版桌面版、--no-daemon 终端，见 agent-integration.md（内部文档） 第八节）：往 queue_N.sqlite 加一行，
 # 持有会话的 Codex 取走就算发出。这里用一个线程冒充 Codex 取走

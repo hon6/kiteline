@@ -250,6 +250,8 @@ struct AlertInfo: Decodable, Hashable, Identifiable {
     var actions: [String]?
 
     var canReconnect: Bool { actions?.contains("reconnect") == true }
+    /// closeWindow = 点过「尝试重连」、框又出来了（重连没成功）：可以在手机上确认关掉这个 VS Code 窗口
+    var canCloseWindow: Bool { actions?.contains("closeWindow") == true }
 }
 
 /// 连着的是哪种电脑。界面文字一律写「电脑」，不写死 Mac / Windows；

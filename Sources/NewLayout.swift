@@ -72,6 +72,14 @@ struct SidebarRail: KLView {
         VStack(spacing: 0) {
             tab("sessions", "bubble.left.and.bubble.right", L("会话"), count: waiting > 0 ? waiting : model.sessions.count, alert: waiting > 0)
             tab("projects", "folder", L("项目"), count: Set(model.sessions.map { "\($0.sourceId)\n\($0.cwd)" }).count)
+            // 工单（12-03）：在「项目」下面，点了打开工单窗口；角标是要你处理的件数
+            // 设置 →「实验性功能」里打开了才有
+            if KitelineKit.deskOn {
+                RailItem(symbol: "tray.full", title: L("工单"), on: false, count: KitelineKit.deskBadge, alert: KitelineKit.deskBadge > 0, bar: false) {
+                    DeskWindowController.shared.show()
+                }
+                .tourAnchor("rail.desk")
+            }
             tab("todos", "checklist", L("待办"), count: todos.suggested > 0 ? todos.suggested : todos.open, alert: todos.suggested > 0)
             tab("favorites", "star", L("收藏"), count: KitelineKit.favoriteCount)
             Rectangle().fill(Color.primary.opacity(0.1)).frame(width: 24, height: 1).padding(.vertical, 6)

@@ -1103,7 +1103,7 @@ public static class ChatSheets
     }
 
     /// 按几下 ⇧Tab 切到这个模式（同 iOS 版 setPermissionMode）
-    static async Task SetMode(string key, PermissionMode target)
+    internal static async Task SetMode(string key, PermissionMode target)
     {
         var model = AppModel.Shared;
         if (PermissionMode.Current(key) is not { } current) { model.Flash(L("此会话当前为「跳过所有确认」模式，需在电脑上切换")); return; }
@@ -1145,11 +1145,14 @@ public static class ChatSheets
     }
 
     /// 每一家取默认和各会话在用的里面最新的版本；这个会话现在用的是旧版本时也列上
-    static List<(string Id, string Name)> Models(string? current)
+    static List<(string Id, string Name)> Models(string? current) => ModelChoices(current, AppModel.Shared.Sessions.Select(s => s.Usage?.Model).OfType<string>());
+
+    /// 同上，见过的模型由调用方给（工单客服设置：值守那台电脑上能用的，/api/groups/agents）
+    public static List<(string Id, string Name)> ModelChoices(string? current, IEnumerable<string> seen)
     {
         var best = new Dictionary<string, int[]>();
         var order = new List<string>();
-        foreach (var raw in DefaultModels.Concat(AppModel.Shared.Sessions.Select(s => s.Usage?.Model).OfType<string>()))
+        foreach (var raw in DefaultModels.Concat(seen))
         {
             if (ParseModel(raw) is not { } p) continue;
             if (!best.TryGetValue(p.Family, out var have)) { order.Add(p.Family); best[p.Family] = p.Version; }

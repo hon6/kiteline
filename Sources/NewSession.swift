@@ -309,6 +309,14 @@ enum Projects {
     /// 后台问来的新项目到了（或没问到）：项目栏据此换上新的、停掉「更新中」
     static let refreshed = Notification.Name("kiteline.projects.refreshed")
 
+    /// 某台电脑的项目刚变过（启用了 Git）：丢掉它的缓存，下次当场问（不然先回旧的「没有 Git」）
+    static func invalidate(sourceId: String) {
+        DispatchQueue.main.async {
+            cache.removeValue(forKey: "\(sourceId)|detail")
+            cache.removeValue(forKey: "\(sourceId)|brief")
+        }
+    }
+
     /// 重启后内存里的缓存是空的，头一次要当场等每台电脑回话（刚启动时它们还忙着算用量、战绩，要等几十秒）：
     /// 拿上次存盘的项目（projects-cache.json）垫上，记成「该刷新了」——马上能用，同时后台问新的（11-29 反馈：每次打开加载好久）
     private static var seeded = false
@@ -445,13 +453,17 @@ enum Projects {
                     item["kind"] as? String == SourceKind.local.rawValue && (item["git"] as? [String: Any])?["timeout"] as? Bool == true
                 }.compactMap { $0["cwd"] as? String }
             }
-            let list = order.compactMap { items[$0] }.sorted { a, b in
+            // 隐藏的项目（ProjectHide）不放进列表，另给一份「hiddenProjects」让项目页能取消隐藏
+            let hiddenList = state.config.mobile.hiddenProjects
+            let list = order.compactMap { items[$0] }.filter { item in
+                !ProjectHide.covers(hiddenList, sourceId: item["sourceId"] as? String ?? "", cwd: item["cwd"] as? String ?? "")
+            }.sorted { a, b in
                 func rank(_ x: [String: Any]) -> Int { ((x["live"] as? Int ?? 0) > 0 ? 2 : 0) + (x["open"] as? Bool == true ? 1 : 0) }
                 if rank(a) != rank(b) { return rank(a) > rank(b) }
                 return Digest.number(a["lastActive"]) > Digest.number(b["lastActive"])
             }
             let suffix = detail ? "|detail" : "|brief"
-            completion(["ok": true, "projects": list, "errors": errors, "answered": answered,
+            completion(["ok": true, "projects": list, "hiddenProjects": ProjectHide.payload(), "errors": errors, "answered": answered,
                         "refreshing": refreshing.contains { $0.hasSuffix(suffix) }])
         }
     }
@@ -476,6 +488,8 @@ enum PastSessions {
                 case .success(let response):
                     truncated = truncated || (response["truncated"] as? Bool ?? false)
                     for var item in response[field] as? [[String: Any]] ?? [] {
+                        // 隐藏的项目的历史会话、搜索结果也不列（点名要某个目录的除外）
+                        if request["cwd"] == nil, ProjectHide.isHidden(sourceId: connection.id, cwd: item["cwd"] as? String ?? "") { continue }
                         let sessionId = item["sessionId"] as? String ?? ""
                         let key = "\(connection.id)#\(sessionId)"
                         item["key"] = key

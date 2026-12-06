@@ -20,7 +20,7 @@ FIELDS = {"error", "message", "detail", "hint", "status", "reason", "activityTex
 # 只有内容（对话、文件、图片、差异……）、个头又大的接口：英文设备也原样回
 CONTENT_ONLY = {"/api/history", "/api/media", "/api/file", "/api/files", "/api/git/diff", "/api/digest/media",
                 "/api/task-output", "/api/search", "/api/changelog", "/api/agents", "/api/context", "/api/tts", "/api/translate", "/api/peers", "/api/download", "/api/stream", "/api/fileinfo", "/api/filethumb", "/api/finds", "/api/folder",
-                "/api/groups/messages", "/api/groups/media"}
+                "/api/groups/messages", "/api/groups/media", "/api/desk/media"}
 PLACEHOLDER = re.compile(r"%(?:\d+\$)?(?:lld|ld|d|@|lf|f|\.\d+f|%)")
 HAN = re.compile(r"[一-鿿]")
 

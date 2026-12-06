@@ -10,7 +10,12 @@ final class PageOpener {
 
     func open(_ model: AppModel, key: String, item: ChatItem) {
         guard let page = item.images?.first else { return }
-        let title = item.title ?? L("网页")
+        open(model, key: key, ref: page.ref, title: item.title ?? L("网页"))
+    }
+
+    /// 会话记录里的一个网页文件（工单的测试报告也走这里）
+    func open(_ model: AppModel, key: String, ref: String, title: String) {
+        let page = ChatImage(ref: ref)
         task?.cancel()
         model.hold(L("正在打开「%@」…", title))
         task = Task { [weak model] in

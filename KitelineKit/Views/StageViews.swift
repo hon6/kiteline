@@ -181,6 +181,7 @@ struct StageStrip: KLView {
     @Environment(\.chatWidth) private var chatWidth
     @State private var expanded = false
     @State private var listHeight: CGFloat = 0
+    @Environment(\.paneSpace) private var space
 
     #if os(macOS)
     private static let corner: CGFloat = 12
@@ -189,7 +190,7 @@ struct StageStrip: KLView {
     #endif
 
     var klBody: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
+        TimelineView(SecondTick.schedule(hidden: space?.dormant ?? false)) { context in
             let seconds = stage.seconds(now: context.date)
             VStack(spacing: 0) {
                 if expanded {

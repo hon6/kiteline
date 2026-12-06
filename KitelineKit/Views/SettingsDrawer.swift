@@ -290,6 +290,22 @@ struct SettingsDrawer: KLView {
                     .padding(.horizontal, 8).padding(.vertical, 3)
                     .background((source.online ? Theme.claude : Color.primary).opacity(source.online ? 0.12 : 0.06), in: Capsule())
             }
+            if source.online {
+                // 这台电脑装了哪些 Agent、还能装哪些：点开一键安装（安装、登录在电脑终端里进行）
+                Button { panel = .agents(source.id) } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "cpu").font(.ui(.subheadline)).frame(width: 16)
+                        Text("Agent").font(.ui(.subheadline).weight(.semibold))
+                        Spacer(minLength: 6)
+                        Text("查看与安装").font(.ui(.footnote)).foregroundStyle(.secondary)
+                        Image(systemName: "chevron.right").font(.ui(.caption).weight(.semibold)).foregroundStyle(.tertiary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(LiquidPressStyle(scale: 0.97))
+                .padding(.leading, 32)
+                .padding(.bottom, source.hosted != nil || !claude.isEmpty ? 4 : 10)
+            }
             if source.hosted != nil || !claude.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 6) {
@@ -402,18 +418,26 @@ struct SettingsDrawer: KLView {
                     .klOnChange(of: liveOn) { _, on in LiveActivities.shared.setEnabled(on) }
             }
             Divider()
-            DrawerRow(title: L("确认超时再次提醒"), sub: L("在电脑上的 Kiteline 中设置")) { DrawerValue(info.remindWaiting ? L("10 / 30 分钟") : L("关")) }
+            if info.prefsEditable {
+                DrawerRow(title: L("确认超时再次提醒"), sub: L("等待确认 10 分钟、30 分钟时")) {
+                    Toggle("", isOn: Binding(get: { info.remindWaiting }, set: { on in
+                        Task { await HostPrefs.set(model, "remindWaiting", on, info: $info) { $0.remindWaiting = on } }
+                    })).labelsHidden().tint(Theme.claude)
+                }
+            } else {
+                DrawerRow(title: L("确认超时再次提醒"), sub: L("在电脑上的 Kiteline 中设置")) { DrawerValue(info.remindWaiting ? L("10 / 30 分钟") : L("关")) }
+            }
             Divider()
             DrawerRow(title: L("每日推送")) {
-                DrawerValue(info.digestTime.isEmpty ? L("已关闭") : info.digestTime)
                 Button(pushing == "digest" ? L("汇总中…") : L("立即推送")) { Task { await push("digest") } }
                     .buttonStyle(DrawerLinkStyle()).disabled(pushing != nil)
+                prefTime(info.digestTime, key: "digestTime", presets: HostPrefs.digestTimes) { $0.digestTime = $1 }
             }
             Divider()
             DrawerRow(title: L("早安简报")) {
-                DrawerValue(info.morningTime.isEmpty ? L("已关闭") : info.morningTime)
                 Button(pushing == "morning" ? L("汇总中…") : L("立即推送")) { Task { await push("morning") } }
                     .buttonStyle(DrawerLinkStyle()).disabled(pushing != nil)
+                prefTime(info.morningTime, key: "morningTime", presets: HostPrefs.morningTimes) { $0.morningTime = $1 }
             }
             Divider()
             DrawerRow(title: L("Bark 备用推送")) {
@@ -433,7 +457,15 @@ struct SettingsDrawer: KLView {
     private var conversation: some View {
         @KLBindable var speaker = Speaker.shared
         return DrawerSection(symbol: "text.bubble", title: L("对话")) {
-            DrawerRow(title: L("发送方式"), sub: L("在电脑上的 Kiteline 中设置")) { DrawerValue(info.submitOnSend ? L("发送即提交") : L("仅填入输入框")) }
+            if info.prefsEditable {
+                DrawerRow(title: L("发送方式")) {
+                    PrefSubmitMenu(submit: info.submitOnSend, pick: { on in
+                        Task { await HostPrefs.set(model, "submitOnSend", on, info: $info) { $0.submitOnSend = on } }
+                    }) { DrawerPill(info.submitOnSend ? L("发送即提交") : L("仅填入输入框")) }
+                }
+            } else {
+                DrawerRow(title: L("发送方式"), sub: L("在电脑上的 Kiteline 中设置")) { DrawerValue(info.submitOnSend ? L("发送即提交") : L("仅填入输入框")) }
+            }
             Divider()
             DrawerRow(title: L("朗读模式")) { Toggle("", isOn: $speaker.autoRead).labelsHidden().tint(Theme.claude) }
             Divider()
@@ -451,7 +483,15 @@ struct SettingsDrawer: KLView {
             }
             if let on = info.autoCloseIdle {
                 Divider()
-                DrawerRow(title: L("自动关闭闲置会话"), sub: L("在电脑上的 Kiteline 中设置")) { DrawerValue(on ? L("24 小时未查看") : L("关")) }
+                if info.prefsEditable {
+                    DrawerRow(title: L("自动关闭闲置会话"), sub: L("24 小时未查看")) {
+                        Toggle("", isOn: Binding(get: { on }, set: { value in
+                            Task { await HostPrefs.set(model, "autoCloseIdle", value, info: $info) { $0.autoCloseIdle = value } }
+                        })).labelsHidden().tint(Theme.claude)
+                    }
+                } else {
+                    DrawerRow(title: L("自动关闭闲置会话"), sub: L("在电脑上的 Kiteline 中设置")) { DrawerValue(on ? L("24 小时未查看") : L("关")) }
+                }
             }
             Divider()
             VStack(alignment: .leading, spacing: 8) {
@@ -566,7 +606,8 @@ struct SettingsDrawer: KLView {
                       sub: demo ? L("全部功能可用，连接电脑后可订阅") : store.entitled ? nil : (store.isPro ? L("开发版 · 已解锁全部功能") : L("免费版可在电脑所在的 Wi-Fi 中使用全部功能"))) {
                 if store.entitled { DrawerValue(L("已订阅")) }
                 else if demo { DrawerValue(L("演示中")).fixedSize() }   // 演示里不弹付费页
-                else { Button(L("订阅")) { store.paywall = .settings }.buttonStyle(DecisionStyle(prominent: true)) }
+                // fixedSize：说明文字长时按钮会被挤成竖排「订 / 阅」（12-06 模拟器上看到）
+                else { Button(L("订阅")) { store.paywall = .settings }.buttonStyle(DecisionStyle(prominent: true)).fixedSize() }
             }
             Divider()
             DrawerRow(title: L("恢复购买")) {
@@ -757,6 +798,9 @@ struct SettingsDrawer: KLView {
         if let cached = model.api.cached(BarkConfig.self, "/api/bark") { bark = cached }
         if let items = model.cachedReadiness() { readiness = items }
         if let cached = model.api.cached(DevicesReply.self, "/api/devices") { devices = cached.devices }
+        #if SNAPSHOT
+        if let name = ProcessInfo.processInfo.environment["TARS_DEMO_DRAWER"] { page = DrawerPage(rawValue: name) }   // 截图版直接打开某个二级页
+        #endif
     }
 
     private func load() async {
@@ -785,6 +829,19 @@ struct SettingsDrawer: KLView {
             model.flash(start.isEmpty ? L("已关闭免打扰") : L("免打扰 %@–%@", "\(start)", "\(end)"))
             if let fresh = try? await model.api.getCaching(MacInfo.self, "/api/info") { info = fresh }
         } catch { model.show(error) }
+    }
+
+    /// 推送时间：电脑支持就是可点的菜单（几个常用时间 + 关闭），旧版电脑只显示
+    @ViewBuilder
+    private func prefTime(_ time: String, key: String, presets: [String], apply: @escaping (inout MacInfo, String) -> Void) -> some View {
+        let text = time.isEmpty ? L("已关闭") : time
+        if info.prefsEditable {
+            PrefTimeMenu(current: time, presets: presets, pick: { value in
+                Task { await HostPrefs.set(model, key, value, info: $info) { apply(&$0, value) } }
+            }) { DrawerPill(text) }
+        } else {
+            DrawerValue(text)
+        }
     }
 
     private func push(_ kind: String) async {
@@ -856,6 +913,7 @@ extension EnvironmentValues {
 enum DrawerPanel: Identifiable, Hashable {
     case profile, bark, watch, voice, translate, phrases, schedules, inbox, audit, storage, computerStorage, look, changelog, licenses, updateHost, updateApp
     case hosted(String)
+    case agents(String)
     var id: String { "\(self)" }
 
     @MainActor @ViewBuilder var view: some View {
@@ -877,6 +935,7 @@ enum DrawerPanel: Identifiable, Hashable {
         case .updateHost: UpdateOfferPage(app: false)
         case .updateApp: UpdateOfferPage(app: true)
         case .hosted(let id): HostedSetupSheet(sourceId: id)
+        case .agents(let id): AgentSetupSheet(source: id)
         }
     }
 }

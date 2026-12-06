@@ -184,8 +184,12 @@ final class PushSetup: NSObject, UNUserNotificationCenterDelegate, KLObservable 
 /// 推送令牌只能从 UIApplicationDelegate 拿
 final class PushAppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
-        PushSetup.shared.start()
-        LiveActivities.shared.start()
+        // 通知回调先接上（解锁后轻点通知要能进对应会话）；其余要读设置的等解锁后再做（见 ProtectedLaunch）
+        UNUserNotificationCenter.current().delegate = PushSetup.shared
+        ProtectedLaunch.shared.run {
+            PushSetup.shared.start()
+            LiveActivities.shared.start()
+        }
         EditMenuNewline.install()
         return true
     }

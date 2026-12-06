@@ -119,20 +119,35 @@ public static class FileOpen
     }
 
     /// 群里发的文件（存在电脑上）：取一份到临时目录再用默认的程序打开
-    public static async void OpenGroupFile(string groupId, GroupMedia file)
+    public static void OpenGroupFile(string groupId, GroupMedia file) =>
+        OpenStored(GroupMedia.Path, new Dictionary<string, string> { ["id"] = groupId, ["ref"] = file.Ref }, file.Name);
+
+    /// 存在电脑上的文件（群里的、工单对话里的）：从 path 取一份到临时目录再用默认的程序打开
+    public static async void OpenStored(string path, Dictionary<string, string> query, string name)
     {
         var model = AppModel.Shared;
-        model.Flash(L("正在从电脑取回「%@」…", file.Name));
+        model.Flash(L("正在从电脑取回「%@」…", name));
         try
         {
-            var data = await model.Api.MediaData(GroupMedia.Path, new Dictionary<string, string> { ["id"] = groupId, ["ref"] = file.Ref });
+            var data = await model.Api.MediaData(path, query);
             var dir = Path.Combine(Path.GetTempPath(), "Kiteline-" + Guid.NewGuid().ToString("N")[..8]);
             Directory.CreateDirectory(dir);
-            var target = Path.Combine(dir, string.Concat(file.Name.Split(Path.GetInvalidFileNameChars())) is { Length: > 0 } safe ? safe : "file");
+            var target = Path.Combine(dir, string.Concat(name.Split(Path.GetInvalidFileNameChars())) is { Length: > 0 } safe ? safe : "file");
             await File.WriteAllBytesAsync(target, data);
             Launch(target);
         }
         catch (Exception e) { model.Flash(L("无法取回文件：%@", e.Message)); }
+    }
+
+    /// 工单对话里的文件：气泡里一张小卡（图标 + 文件名 + 类型 · 大小），点了取回打开
+    public static Control DeskChip(string conv, DeskMedia file, bool mine)
+    {
+        var chip = Chip(file.Name, file.Name, mine, file.Size);
+        var bubble = new Border { Child = chip, Padding = new Avalonia.Thickness(12, 9), CornerRadius = new Avalonia.CornerRadius(12),
+                                  HorizontalAlignment = mine ? HorizontalAlignment.Right : HorizontalAlignment.Left }
+            .Res(Border.BackgroundProperty, mine ? "Bubble" : "BotBubble");
+        bubble.OnTap(() => OpenStored(DeskMedia.Path, new Dictionary<string, string> { ["key"] = conv, ["ref"] = file.Ref }, file.Name));
+        return bubble;
     }
 
     /// agent 发来的网页（agent_page）：取一份到临时目录，用默认浏览器打开（图表库这些脚本照常跑）
@@ -185,21 +200,21 @@ public static class FileOpen
         return stack;
     }
 
-    /// 一个文件：类型图标 + 文件名 + 类型
-    static StackPanel Chip(string name, string tip)
+    /// 一个文件：类型图标 + 文件名 + 类型（给了大小再加「· 大小」）；mine = 画在我的气泡里
+    static StackPanel Chip(string name, string tip, bool mine = true, long size = 0)
     {
         var ext = FileLinks.Ext(name).ToUpperInvariant();
         var symbol = ext is "PNG" or "JPG" or "JPEG" or "GIF" or "HEIC" or "WEBP" ? "photo" : "doc.text";
-        var glyph = Ui.Sym(symbol, 18, Bubble.TextColor(true));
+        var glyph = Ui.Sym(symbol, 18, Bubble.TextColor(mine));
         glyph.HorizontalAlignment = HorizontalAlignment.Center;
         glyph.VerticalAlignment = VerticalAlignment.Center;
         var icon = Ui.Box(glyph, new Avalonia.Thickness(0), "Fill10", 7);
         icon.Width = 34;
         icon.Height = 38;
-        var kind = Ui.Text(ext.Length > 0 ? ext : L("文件"), 11, color: Bubble.TextColor(true));
+        var kind = Ui.Text((ext.Length > 0 ? ext : L("文件")) + (size > 0 ? " · " + FileCards.Size(size) : ""), 11, color: Bubble.TextColor(mine));
         kind.Opacity = 0.7;
         var texts = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center };
-        texts.Children.Add(Ui.Text(name, 13, color: Bubble.TextColor(true), lines: 2));
+        texts.Children.Add(Ui.Text(name, 13, color: Bubble.TextColor(mine), lines: 2));
         texts.Children.Add(kind);
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, MaxWidth = 260, Background = Avalonia.Media.Brushes.Transparent,
                                    Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand) };

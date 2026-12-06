@@ -57,6 +57,7 @@ DEFAULT_MOBILE = {
     "deviceIdle": 30,              # 模拟器持有的会话多少分钟没用就收回
     "storageAuto": True,           # 存储清理：自动清超过 N 天没用的缓存（图片缓存、会话浏览器数据、收件图片，见 storage.py）
     "storageDays": 14,
+    "gitAuto": True,               # 使用 Git 控制版本（12-05 反馈：默认开、可关）：没有 Git 的项目自动建本地仓库并提交初始快照（watcher 的 GitAuto）
     "httpsEnabled": True,
     "httpsPort": 0,
     "mpEnabled": True,             # 微信小程序入口（加密隧道，见 mpgate.py）
@@ -67,7 +68,9 @@ DEFAULT_MOBILE = {
     "digestTime": "21:30",
     "morningTime": "08:30",
     "remindWaiting": True,
-    "autoCloseIdle": True,   # 24 小时没在 Kiteline 里打开过详情的会话自动关闭、进历史会话（见 idleclose.py）
+    "autoCloseIdle": True,
+    # 实验性功能 · 工单（12-05 反馈：正式版先不上线）：None = 没选过（以前配好过工单的第一次读到时记成打开）；关着时各端不显示工单入口、客服停下
+    "deskOn": None,   # 24 小时没在 Kiteline 里打开过详情的会话自动关闭、进历史会话（见 idleclose.py）
     # 自动更新：发现新版本就在后台下载装好（差量，只下变了的文件），等电脑空闲时自动重启换上（见 updater.py）；关掉 = 弹窗询问
     "autoUpdate": True,
     # 「支持后台运行 Claude Code」的提示（会话页、来源页）选了不再提示。开关本身按设备：来源的 hostedOn
@@ -82,6 +85,9 @@ DEFAULT_MOBILE = {
     "pinnedSessions": [],
     # 标记的会话（主题色星星，新标记的在前）：各端所有列表最上面，不受分组限制；关闭会话、会话结束时自动取消（同 Mac 版）
     "markedSessions": [],
+    # 隐藏的项目（「来源 id\n项目目录」）：这些项目（含子目录、worktree）的会话不进列表、不提醒、不推送，项目列表里收进「已隐藏」。
+    # 几个人共用一台远端电脑时各自只看自己的项目（12-05 用户；同 Mac 版 MobileConfig.hiddenProjects，见 aggregate.hidden_covers）
+    "hiddenProjects": [],
     "myName": "",
     "avatar": "text",
     "remoteEnabled": True,

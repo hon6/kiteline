@@ -73,14 +73,16 @@ public sealed class ProjectsPage : Panel
         Children.Add(PageBar.Page(bar, dock));
         Rebuild();
         void SessionsChanged(object? _, System.ComponentModel.PropertyChangedEventArgs e) { if (e.PropertyName == nameof(AppModel.Sessions)) Rebuild(); }
+        void HiddenChanged() => Dispatcher.UIThread.Post(Rebuild);   // 隐藏 / 取消隐藏后「已隐藏」一节跟着变
         AttachedToVisualTree += (_, _) =>
         {
             AppModel.Shared.PropertyChanged += SessionsChanged;
+            ProjectList.Changed += HiddenChanged;
             Load();
             timer = new DispatcherTimer(TimeSpan.FromSeconds(120), DispatcherPriority.Background, (_, _) => Load());
             timer.Start();
         };
-        DetachedFromVisualTree += (_, _) => { AppModel.Shared.PropertyChanged -= SessionsChanged; timer?.Stop(); };
+        DetachedFromVisualTree += (_, _) => { AppModel.Shared.PropertyChanged -= SessionsChanged; ProjectList.Changed -= HiddenChanged; timer?.Stop(); };
     }
 
     async void Load()
@@ -172,6 +174,7 @@ public sealed class ProjectsPage : Panel
             var card = Card(project, Live(project), cost7.GetValueOrDefault(project.Id), expanded == project.Id, past.GetValueOrDefault(project.Id));
             var tap = new Tap(card.Pad(0, 10, 0, 10), () => Toggle(project), 0).Keys("Transparent", "Transparent");
             tap.Cursor = Avalonia.Input.Cursor.Default;
+            tap.Menu(() => [Ui.Item(L("隐藏项目"), () => { projects.RemoveAll(x => x.Id == project.Id); ProjectList.SetHidden(project, true); Rebuild(); })]);
             list.Children.Add(tap);
             if (i < shown.Count - 1) list.Children.Add(Ui.Rule("Separator", 0.5).Margin(40, 0, 0, 0));
         }
@@ -179,6 +182,7 @@ public sealed class ProjectsPage : Panel
             list.Children.Add(Ui.Text(projects.Count == 0 ? L("暂无使用过 Claude Code 的项目。") : L("没有符合条件的项目。"), 13, color: "Text2").Margin(0, 10, 0, 0));
         foreach (var error in errors)
             list.Children.Add(Ui.H(6, Ui.Sym("exclamationmark.triangle", 11.5, "Text2"), Ui.Text(error, 11.5, color: "Text2", lines: 2).Wrap().Shrink()).Margin(0, 10, 0, 0));
+        SideProjects.AddHidden(list, Rebuild, 0);
     }
 
     /// 一个项目（同 Mac 版 ProjectCard）

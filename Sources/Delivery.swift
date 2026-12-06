@@ -211,6 +211,12 @@ enum Delivery {
                 if let reply {
                     let result = reply["result"] as? String ?? "ok"
                     Log.write("后台送达 \(record.snapshot.name)（\(result)）：\(prompt.prefix(60))")
+                    if result == "stalled" {
+                        // Claude Code 收下了却一直没开始处理（插件 v10，12-03 一个会话就这样吞了四句话）：照实报没送进去，
+                        // 标成结果不明，重新发送时先核对对话记录，它后来自己开始了也不会重复
+                        completion(Outcome(ok: false, submitted: false, message: Delivery.stalledMessage, unsure: true))
+                        return
+                    }
                     completion(result == "later"
                                ? Outcome(ok: true, submitted: true, message: "已排队，Claude 完成当前这一步后会读到", later: true, qid: reply["qid"] as? String)
                                : Outcome(ok: true, submitted: true, message: "已提交"))
@@ -889,6 +895,9 @@ enum Delivery {
     static var accessibilityName: String {
         ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27 ? "设备控制和数据访问" : "辅助功能"
     }
+
+    /// 插件回 stalled（Claude Code 收下了却一直没开始处理）时给手机看的话；电脑端 Python 主机 delivery.STALLED_MESSAGE 同一句
+    static let stalledMessage = "Claude Code 收下了这条消息，但一直没有开始处理，会话可能卡住了。可以重新发送（会先核对，不会重复），或在电脑上重新打开这个会话"
 
     static var needsAccessibility: String {
         "此电脑尚未为 Kiteline 开启「\(accessibilityName)」权限（系统设置 → 隐私与安全性 → \(accessibilityName)），无法模拟按键"

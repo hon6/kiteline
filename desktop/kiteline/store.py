@@ -213,6 +213,9 @@ class Store:
         self.seat_of = None        # 会话 key → 它是哪个群的席位（Kiteline 为群开的会话，App 装上 Groups.seat_of）
         self.auto_resume = None    # 会话 key → 额度用完后的接续状态（App 装上 LimitResume.payload_for）
         self._previous = {}
+        # 各来源最近一次报来的会话（过滤前）：改了隐藏的项目时拿它重新过滤（refilter）；因项目被隐藏没放进列表的会话 key（按来源）
+        self._raw = {}
+        self._hidden = {}
         self._notified_needs = {}
         self._notified_conclusions = {}
         self._last_attention = {}
@@ -229,6 +232,8 @@ class Store:
     def source_changed(self, source):
         with self.lock:
             if not source.live:
+                self._raw.pop(source.id, None)
+                self._hidden.pop(source.id, None)
                 self.records = [r for r in self.records if r.source_id != source.id]
                 self._previous = {k: v for k, v in self._previous.items() if v.source_id != source.id}
             else:
@@ -237,10 +242,31 @@ class Store:
                         record.source_name = source.name   # 改了名（别名）：会话上的设备名马上跟上，不等下一次快照
         self._on_change()
 
+    @property
+    def hidden_keys(self):
+        """因为项目被隐藏而没放进列表的会话 key：这些会话的图片、待办等提醒也不推（server.notify）"""
+        with self.lock:
+            return set().union(*self._hidden.values()) if self._hidden else set()
+
+    def refilter(self):
+        """隐藏 / 取消隐藏项目后：各来源按上次报来的会话重新过滤（隐藏的马上拿掉，取消隐藏的马上回来，不补发旧提醒）"""
+        with self.lock:
+            raw = list(self._raw.values())
+        for source, sessions in raw:
+            self.apply_snapshots(source, sessions)
+        if not raw:
+            self._on_change()
+
     def apply_snapshots(self, source, sessions):
+        from .aggregate import hidden_covers, hidden_list
         prefixes = source.config.get("pathPrefixes") or []
-        incoming = [Record(source.id, source.name, source.kind, snap) for snap in sessions
-                    if not prefixes or any((snap.get("cwd") or "").startswith(p) for p in prefixes)]
+        hidden = hidden_list(self)
+        watched = [snap for snap in sessions if not prefixes or any((snap.get("cwd") or "").startswith(p) for p in prefixes)]
+        dropped = [snap for snap in watched if hidden_covers(hidden, source.id, snap.get("cwd") or "")]
+        incoming = [Record(source.id, source.name, source.kind, snap) for snap in watched if snap not in dropped]
+        with self.lock:
+            self._raw[source.id] = (source, sessions)
+            self._hidden[source.id] = {"%s#%s" % (source.id, snap.get("sessionId")) for snap in dropped}
         transitions = []
         with self.lock:
             # 同一会话在两个窗口里同时开着时会报出两条同 id 的会话：只留最后打开的那条
