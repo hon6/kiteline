@@ -85,6 +85,49 @@ Your existing agent sessions show up on the phone right away. More in the [insta
 
 <sub>Click any clip to watch the full video.</sub>
 
+## Ticket mode (Labs)
+
+<a href="https://tars.betac.cn/assets/video/tickets-en.mp4"><img src="assets/images/tickets/tickets-en.webp" alt="Ticket mode: a question comes in through WeCom, AI support triages it, an agent fixes and tests it, you confirm on your phone and the asker is told"></a>
+
+Stores and coworkers ask about problems in WeCom or Feishu. Hand those chats to an AI support agent and stop sitting at your computer answering them:
+
+1. **Someone asks.** Connect a WeCom smart bot or a Feishu app bot on your computer; it works in group chats (@ the bot) and private chats, directly from your computer.
+2. **AI support triages.** It answers from your knowledge base and checks order numbers or accounts internally, without revealing the data to the asker.
+3. **A ticket is filed and assigned.** When it is a real bug, it files a ticket in the asker's name and routes it to a project by your rules.
+4. **An agent fixes it.** A background session finds the cause, changes the code, runs the tests and writes up what changed and what to tell the asker.
+5. **It lands on your phone.** "Fixed, awaiting release" — with the result, the changes and the test report.
+6. **You only decide.** After you release, tap *Complete and notify*; support tells the asker through the same chat.
+
+Turn it on under **Settings → Labs → Enable Tickets** on your computer. Available on Mac, Windows and Linux; handling tickets on iPhone, iPad (1.31) and in the WeChat mini program (1.0.21) is in review. Experimental: it may change between versions.
+
+<img src="assets/images/tickets/d-tickets-en.webp" alt="The Tickets window on the computer: chats, tickets and support settings">
+
+## What's new
+
+Shipped from late November to December 7 (Mac 3.49.69, Windows and Linux 1.0.72, iPhone 1.30; items marked *in review* arrive with iPhone 1.31). Every entry is in the [changelog](CHANGELOG.en.md).
+
+- **Agent teams with a lead.** Make one group member the lead: it splits the work onto a task board, assigns it and checks the results. Pull agents on any computer straight into a group — no session needed — give each a role, model and reasoning effort, `@` one member, *Interrupt and Redirect*, and approve members' requests right in the group. Save the members as a team template.
+- **Getting started.** An empty session list shows the next step; install Claude Code, Codex and more from *Settings › Sources › Install an Agent* with sign-in guided; adding a Linux or Mac server is a guided flow that sets up key-based sign-in. On iPhone, install agents or install Kiteline on a Mac or Linux computer over SSH (*in review*).
+- **Automatic Git.** When an agent works in a project without Git, Kiteline creates a local repository and snapshots the files first, so any change can be rolled back.
+- **Hide projects** on a shared computer, along with their sessions, alerts, to-dos and usage.
+- **Resume after limits.** A session stopped by the plan limit continues on its own when the limit resets.
+- **Batch actions.** Select several sessions with ⌘ / Ctrl or a range with ⇧ / Shift, then open them side by side, group, restart or close them at once.
+- **Silent delta updates.** The desktop app downloads only what changed (usually a few MB) and installs when the computer is idle.
+- **Computers link through the relay** when they are on different networks, end-to-end encrypted (Kiteline Pro).
+- **A new iPhone home.** Sessions, Projects, New, To-dos & Favorites and Overview; the + opens a new session with project, computer and agent switches; Me moves into a side drawer; create projects from your phone.
+- **Files as cards.** Preview documents and play audio and video right in the conversation; find images, files, links and pages in any chat.
+- **Status Overview widget** counts sessions by waiting, working and done (*in review*).
+- **More agents from your phone.** Kimi Code and the new Codex in VS Code take replies; Codex approvals reach your phone; on Windows, terminal agents such as Kimi Code, Grok Build CLI and Qwen Code can be driven remotely.
+
+<table>
+<tr>
+<td width="25%"><img src="assets/images/whatsnew/home-en.webp" alt="The new iPhone home"><br><sub>New home</sub></td>
+<td width="25%"><img src="assets/images/whatsnew/newtask-en.webp" alt="New session"><br><sub>New session</sub></td>
+<td width="25%"><img src="assets/images/whatsnew/todos-en.webp" alt="To-dos and favorites"><br><sub>To-dos &amp; favorites</sub></td>
+<td width="25%"><img src="assets/images/whatsnew/overview-en.webp" alt="Overview"><br><sub>Overview</sub></td>
+</tr>
+</table>
+
 ## Highlights
 
 | | |
@@ -105,7 +148,9 @@ Your existing agent sessions show up on the phone right away. More in the [insta
 | **Task progress** | Each session shows its current stage (for example "2/4 Developing"), and agents can send screenshots and reports straight to your phone. |
 | **Goals** | Give a Claude Code or Codex session a goal (`/goal`) from your phone and the agent keeps working, round after round, until it is met. The session list shows which round it is on, the chat shows what the last check said is still missing, and you get a notification when the goal is met, can't be met or stops. |
 | **To-dos** | Anything the agent needs *you* to do is picked up from the conversation and tracked until it's done. |
-| **Group chats** | Sessions on different computers and projects coordinate with each other through Kiteline. |
+| **Group chats and agent teams** | Sessions and agents on different computers and projects work together in a group. Make one member the lead: it splits the work onto a task board, assigns it and checks the results. `@` a member, interrupt and redirect, and approve members' requests right in the group. |
+| **Ticket mode (Labs)** | AI support answers questions from WeCom and Feishu, files real bugs as tickets and starts an agent session to fix and test them; you only confirm the release and tell the asker. |
+| **Getting started** | Install agents in one click, add servers with a guided flow that sets up key-based sign-in, and let Kiteline put projects without Git under version control automatically. |
 | **New layout and AR mode** | On the computer, switch to a layout like VS Code: an icon bar, project tabs, files and Git beside the conversation, a status bar. AR mode turns sessions into floating windows in space: the most active sit nearest, a window shakes when it has news, and you can reply or talk to it right there. |
 | **Send from other apps** | Pick Kiteline in WeChat's "Open with other app", Finder's Share or a browser's share menu to hand a file, image, text or link to a session, or start a new one. |
 | **World mode** | A voxel office where every session is a worker at a desk, so you can see the whole team at a glance. |
