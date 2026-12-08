@@ -53,6 +53,8 @@ public enum KitelineKit {
     /// 自检：「查找聊天记录」面板切到某个页签（all / image / file / video / audio / link / html / reply）
     /// 自检：对话里路径是 ref 的文件卡片「打开所在文件夹」
     @MainActor public static func fileFolder(_ ref: String) { NotificationCenter.default.post(name: FileCard.folderRequest, object: ref) }
+    /// 自检：对话里路径是 ref 的文件卡片拖出去时交出的文件（同拖到桌面 / 别的 App 时一样取），结果写日志「[拖出]」
+    @MainActor public static func fileDrag(_ ref: String) { FileCard.dragLog = { log($0) }; NotificationCenter.default.post(name: FileCard.dragRequest, object: ref) }
 
     @MainActor public static func findTab(_ tab: String) { NotificationCenter.default.post(name: ChatSearchSheet.tabRequest, object: tab) }
     /// 鼠标停在按钮上的说明：交给 Mac App 的 HoverTipPanel 画（文字 = 显示，nil = 收起）。

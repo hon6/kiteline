@@ -98,16 +98,16 @@ Stores and coworkers ask about problems in WeCom or Feishu. Hand those chats to 
 5. **It lands on your phone.** "Fixed, awaiting release" — with the result, the changes and the test report.
 6. **You only decide.** After you release, tap *Complete and notify*; support tells the asker through the same chat.
 
-Turn it on under **Settings → Labs → Enable Tickets** on your computer. Available on Mac, Windows and Linux; handling tickets on iPhone, iPad (1.31) and in the WeChat mini program (1.0.21) is in review. Experimental: it may change between versions.
+Turn it on under **Settings → Labs → Enable Tickets** on your computer. Available on Mac, Windows and Linux, handle tickets on iPhone and iPad (1.31) and in the WeChat mini program too. Experimental: it may change between versions.
 
 <img src="assets/images/tickets/d-tickets-en.webp" alt="The Tickets window on the computer: chats, tickets and support settings">
 
 ## What's new
 
-Shipped from late November to December 7 (Mac 3.49.69, Windows and Linux 1.0.72, iPhone 1.30; items marked *in review* arrive with iPhone 1.31). Every entry is in the [changelog](CHANGELOG.en.md).
+Shipped from late November to December 7 (Mac 3.49.69, Windows and Linux 1.0.72, iPhone 1.31). Every entry is in the [changelog](CHANGELOG.en.md).
 
 - **Agent teams with a lead.** Make one group member the lead: it splits the work onto a task board, assigns it and checks the results. Pull agents on any computer straight into a group — no session needed — give each a role, model and reasoning effort, `@` one member, *Interrupt and Redirect*, and approve members' requests right in the group. Save the members as a team template.
-- **Getting started.** An empty session list shows the next step; install Claude Code, Codex and more from *Settings › Sources › Install an Agent* with sign-in guided; adding a Linux or Mac server is a guided flow that sets up key-based sign-in. On iPhone, install agents or install Kiteline on a Mac or Linux computer over SSH (*in review*).
+- **Getting started.** An empty session list shows the next step; install Claude Code, Codex and more from *Settings › Sources › Install an Agent* with sign-in guided; adding a Linux or Mac server is a guided flow that sets up key-based sign-in. On iPhone, install agents or install Kiteline on a Mac or Linux computer over SSH.
 - **Automatic Git.** When an agent works in a project without Git, Kiteline creates a local repository and snapshots the files first, so any change can be rolled back.
 - **Hide projects** on a shared computer, along with their sessions, alerts, to-dos and usage.
 - **Resume after limits.** A session stopped by the plan limit continues on its own when the limit resets.
@@ -116,7 +116,7 @@ Shipped from late November to December 7 (Mac 3.49.69, Windows and Linux 1.0.72,
 - **Computers link through the relay** when they are on different networks, end-to-end encrypted (Kiteline Pro).
 - **A new iPhone home.** Sessions, Projects, New, To-dos & Favorites and Overview; the + opens a new session with project, computer and agent switches; Me moves into a side drawer; create projects from your phone.
 - **Files as cards.** Preview documents and play audio and video right in the conversation; find images, files, links and pages in any chat.
-- **Status Overview widget** counts sessions by waiting, working and done (*in review*).
+- **Status Overview widget** counts sessions by waiting, working and done.
 - **More agents from your phone.** Kimi Code and the new Codex in VS Code take replies; Codex approvals reach your phone; on Windows, terminal agents such as Kimi Code, Grok Build CLI and Qwen Code can be driven remotely.
 
 <table>

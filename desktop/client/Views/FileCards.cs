@@ -144,6 +144,7 @@ public static class FileCards
             "audio" => Audio(key, path, info),
             _ => Doc(key, path, kind, info),
         };
+        if (!missing) FileOpen.MakeDraggable(card, key, path, info.Num("size") is double sz ? (long)sz : null, info.Bool("secret") == true);
         return card.Menu(() =>
         [
             Ui.Item(L("打开"), () => Open(key, path, kind, info)),

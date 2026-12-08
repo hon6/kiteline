@@ -257,6 +257,20 @@ final class FileOpener {
         return file
     }
 
+    /// 拖出文件卡片用：不弹提示、不预览，只把文件取回成临时文件（大文件分段取）。本机会话里找得到的原文件由调用方直接给，不走这里
+    static func fetchForDrag(_ model: AppModel, key: String, path: String) async throws -> URL {
+        let cwd = model.session(key)?.cwd ?? model.pastMeta[key]?.cwd
+        var query = ["key": key, "path": path]
+        if let cwd { query["cwd"] = cwd }
+        let name = FileLink.displayName(path)
+        let known = FileCardStore.shared.info(key, path)
+        if model.hostFeatures.contains("fileCards"), let size = known?.size, size > 45 * 1024 * 1024 {
+            return try await fetchInChunks(model, query: query, size: size, name: name)
+        }
+        let data = try await model.api.data("/api/download", query)
+        return try save(data, name: name)
+    }
+
     /// 群里发的文件（存在电脑上）：取回后预览，同上
     func openGroupFile(_ model: AppModel, group: String, file: GroupMedia) {
         openStored(model, path: "/api/groups/media", query: ["id": group, "ref": file.ref], name: file.name)

@@ -720,6 +720,11 @@ try:
     check("忙时收到的消息也认出来，正文从标签里取", items and items[0].get("peer", {}).get("body") == "正文在这" and items[0]["peer"].get("msgId") == "m2", str(items))
     check("普通的排队消息照旧是用户说的话", W.normalize_line(0, {"type": "attachment", "timestamp": now_ts(-1), "attachment": {
         "type": "queued_command", "prompt": "顺便看看日志"}})[0].get("t") == "user")
+    notice = W.normalize_line(0, {"type": "attachment", "timestamp": now_ts(-1), "attachment": {
+        "type": "queued_command", "commandMode": "task-notification",
+        "prompt": "<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n<summary>Agent \"测\" finished</summary>\n</task-notification>"}})
+    check("忙时到的后台任务通知显示成提示，不当成用户说的话",
+          notice and notice[0].get("t") == "event" and notice[0].get("text") == "Agent \"测\" finished", str(notice))
     snap = wait_for(lambda e: e["event"] == "snapshots" and any(x["sessionId"] == SID2 and x.get("turnFrom") == "peer" for x in e["sessions"]))
     check("快照标出这一轮是别的会话来信引起的（答完不提醒用户）", snap is not None)
     peer_proc.kill()
@@ -1550,6 +1555,10 @@ try:
         {"type": "system", "subtype": "informational", "level": "notice", "timestamp": "2026-11-02T09:06:00Z",
          "content": "Goal paused · the goal check timed out · send a message to continue"},
     ]
+    busy_set = W.normalize_line(7, {"type": "attachment", "timestamp": "2026-12-07T12:05:02Z", "attachment": {
+        "type": "queued_command", "prompt": "Goal set: 继续优化", "origin": {"kind": "auto-continuation"}}})
+    check("Claude 忙时发的 /goal：排队的 Goal set 回显也记成「已设定目标」（手机上的排队中才会消失）",
+          len(busy_set) == 1 and busy_set[0].get("goal") == "set" and busy_set[0].get("detail") == "继续优化", str(busy_set))
     meter = W.ClaudeGoal()
     for line in goal_lines:
         meter.feed(line)
@@ -2200,6 +2209,35 @@ try:
     check("发起 PR 先把分支推上去（本地远端认不出网站时说明原因）", "feat/y" in remote_has and pushed_err and "认不出远端网站" in pushed_err, str(pushed_err))
 finally:
     shutil.rmtree(pr_root, ignore_errors=True)
+
+print("\n后台跑 claude 用哪个：~/.local/bin/claude 是老的普通文件时换 versions 里的新版")
+nc_root = tempfile.mkdtemp(prefix="kl-native-")
+nc_home = W.HOME
+try:
+    W.HOME = nc_root
+    bin_dir = os.path.join(nc_root, ".local", "bin")
+    ver_dir = os.path.join(nc_root, ".local", "share", "claude", "versions")
+    os.makedirs(bin_dir); os.makedirs(ver_dir)
+    native = os.path.join(bin_dir, "claude")
+
+    def exe(path, mtime):
+        with open(path, "w") as handle:
+            handle.write("#!/bin/sh\n")
+        os.chmod(path, 0o755)
+        os.utime(path, (mtime, mtime))
+    exe(native, 1000)
+    exe(os.path.join(ver_dir, "2.1.99"), 2000)
+    exe(os.path.join(ver_dir, "2.1.337"), 3000)
+    check("普通文件 + versions 有更新的 → 用最新版", W.native_claude_newer(native) == os.path.join(ver_dir, "2.1.337"))
+    check("别处的 claude（npm 全局等）不动", W.native_claude_newer("/usr/local/bin/claude") is None)
+    os.utime(native, (5000, 5000))
+    check("那个普通文件比 versions 里的都新 → 不换", W.native_claude_newer(native) is None)
+    os.remove(native)
+    os.symlink(os.path.join(ver_dir, "2.1.99"), native)
+    check("已经是链接（安装器自己管）→ 不换", W.native_claude_newer(native) is None)
+finally:
+    W.HOME = nc_home
+    shutil.rmtree(nc_root, ignore_errors=True)
 
 print("\nwatcher：%d 项通过，%d 项失败" % (PASS[0], len(FAIL)))
 sys.exit(1 if FAIL else 0)

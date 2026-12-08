@@ -1,5 +1,20 @@
 # Kiteline Release Notes
 
+## 3.49.71（2026-12-07）
+
+### New Features
+
+- **Collapse confirmation cards** (Mac, iPhone, iPad, Windows, Linux, WeChat Mini Program): When an agent asks a question or requests plan approval or permission, the card above the input box now has a collapse button in its top-right corner. Collapsed, it shrinks to a single title line so you can read the plans and explanations in the conversation first, then tap the line to expand it and answer. Options you already picked are kept.
+- **Drag files out of the conversation** (Mac, iPad, Windows, Linux): Image, video, audio, and document cards in a conversation can be dragged straight to the desktop, a folder, or another app such as WeChat or Mail to save or forward them, with no download step first. Files on another computer are fetched automatically as you drag.
+
+### Bug Fixes
+
+- **Background sessions switch to the new Claude Code automatically** (Mac, Linux): After Claude Code updated on a computer, sessions already running in the background kept using the old version, and questions it asked showed only as "Needs confirmation" on the phone and computer, with no options to choose from. Background sessions now move to the new version on their own while idle and continue the same conversation; work in progress, running commands, and scheduled wake-ups are not interrupted.
+- **A /goal sent while the agent is busy no longer stays "Queued"** (Mac, iPhone, iPad, Windows, Linux, WeChat Mini Program): When a goal was sent while the agent was working, it took effect but the message kept showing "Queued". The conversation now shows "Goal set" once the goal is active and the queued label goes away.
+- **Plan limits no longer stuck on an old reading** (Mac, Windows, Linux): After Claude Code updated itself on a computer, sessions running in the background could still start the previous version, which does not report plan limits, so the 5-hour and weekly limits in the status bar and Today's Usage stayed at the last reading. Background sessions now use the latest downloaded version, and limits update with every reply again.
+- **Hold to talk in past sessions** (iPhone, iPad, WeChat Mini Program): When you open a session that has ended, the input bar now offers the voice button just like an active session. Hold to talk and release to send; the session resumes and receives what you said. Previously the voice button was missing on iPhone and iPad, and on the Mini Program the recording failed with a "session has ended" message.
+- **Background task notices no longer appear as your messages** (Mac, iPhone, iPad, WeChat Mini Program): When a subtask finished while the agent was still working, its system notice used to appear as a message from you, shown as a block of raw markup. It now appears as a short one-line notice, like other system notices.
+
 ## 3.49.70（2026-12-07）
 
 ### Bug Fixes

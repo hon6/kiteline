@@ -16,7 +16,10 @@ enum RecentScreenshot {
 
     /// 找最近一张截图；第一次用会问相册权限（只问一次，不给就不弹）。
     /// ask = false：还没给过相册权限就不找、也不问（记待办这种打开就要打字的地方，别一打开先弹授权）
-    static func find(ask: Bool = true, since: Date? = nil) async -> Shot? {
+    /// includeOffered：点「最近截图」这种主动要的，提示过的也照样给
+    /// 12-07 反馈：截了图点「最近截图」说没有。原来一找到就记成「提示过」，藏在别的页签里的对话页也在盯截屏，抢先找到记掉了，
+    /// 用户什么都没看到、主动点也被挡住。现在只有点了、或气泡在屏幕上待满时间才算提示过（markOffered）
+    static func find(ask: Bool = true, since: Date? = nil, includeOffered: Bool = false) async -> Shot? {
         var status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         if status == .notDetermined, ask { status = await PHPhotoLibrary.requestAuthorization(for: .readWrite) }
         guard status == .authorized || status == .limited else { return nil }
@@ -37,11 +40,17 @@ enum RecentScreenshot {
             }
         }
         // 同一张只提示一次
-        guard let asset = found, UserDefaults.standard.string(forKey: offeredKey) != asset.localIdentifier else { return nil }
+        guard let asset = found, includeOffered || !wasOffered(asset.localIdentifier) else { return nil }
         guard let thumb = await thumbnail(asset) else { return nil }
-        UserDefaults.standard.set(asset.localIdentifier, forKey: offeredKey)
         return Shot(id: asset.localIdentifier, thumb: thumb, asset: asset)
     }
+
+    static func wasOffered(_ id: String) -> Bool { UserDefaults.standard.string(forKey: offeredKey) == id }
+    /// 用户真看到了（点了 / 气泡显示够时间收起）：这张以后不再自动弹
+    static func markOffered(_ id: String) { UserDefaults.standard.set(id, forKey: offeredKey) }
+
+    /// 相册只给了「部分照片」：新截图不在选好的那些里，找不到（提示用户改成完全访问）
+    static var limited: Bool { PHPhotoLibrary.authorizationStatus(for: .readWrite) == .limited }
 
     /// 刚按了截屏：系统存进相册要一会儿（缩略图还在角上时可能还没存），每 0.6 秒找一次，最多等 15 秒
     static func afterCapture() async -> Shot? {
@@ -92,18 +101,21 @@ struct WatchScreenshots: ViewModifier {
     @Binding var current: RecentScreenshot.Shot?
     var enabled: Bool = true
     @State private var job: Task<Void, Never>?
+    /// 只在屏幕上看得到时才盯：别的页签里留着的页面不抢
+    @State private var visible = false
 
     func body(content: Content) -> some View {
         content
+            .onAppear { visible = true }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.userDidTakeScreenshotNotification)) { _ in
-                guard enabled else { return }
+                guard enabled, visible else { return }
                 job?.cancel()
                 job = Task { @MainActor in
                     guard let shot = await RecentScreenshot.afterCapture(), !Task.isCancelled else { return }
                     withAnimation(.klSnappy) { current = shot }
                 }
             }
-            .onDisappear { job?.cancel() }
+            .onDisappear { visible = false; job?.cancel() }
     }
 }
 

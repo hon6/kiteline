@@ -368,10 +368,13 @@ struct NewSessionSheet: View {
     }
 
     private func addRecentShot() async {
-        guard let shot = await RecentScreenshot.find(), let data = await RecentScreenshot.data(shot.asset), let prepared = ImagePrep.prepare(data) else {
-            model.flash(L("最近 3 分钟内没有新截图"))
+        guard let shot = await RecentScreenshot.find(since: Date().addingTimeInterval(-1800), includeOffered: true), let data = await RecentScreenshot.data(shot.asset), let prepared = ImagePrep.prepare(data) else {
+            model.flash(RecentScreenshot.limited ? L("相册只允许访问部分照片，看不到新截图：请在设置中将 Kiteline 的照片权限改为完全访问")
+                                                 : L("最近半小时内没有截图"))
             return
         }
+        RecentScreenshot.markOffered(shot.id)
+        recentShot = nil
         withAnimation(Liquid.flow) {
             attachments.append(ComposeAttachment(name: "screenshot-\(attachments.count + 1).jpg", data: prepared.jpeg, preview: prepared.preview))
             plusOpen = false

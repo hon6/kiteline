@@ -110,10 +110,15 @@ struct InboundShareHost: KLViewModifier {
         }
         #if DEBUG || SNAPSHOT
         // 调试遥控：openfile / sharefile / forwardfile <会话 key> <路径> = 当作在消息里点了这个文件路径 / 长按「转发文件」/ 卡片「转发到会话」；
-        // folder <路径> = 对话里这张文件卡片「打开所在文件夹」
+        // folder <路径> = 对话里这张文件卡片「打开所在文件夹」；filedrag <路径> = 拖出这张卡片交出的文件
         .onReceive(NotificationCenter.default.publisher(for: DebugRemote.command)) { note in
             guard let line = note.object as? String else { return }
             if line.hasPrefix("folder ") { NotificationCenter.default.post(name: FileCard.folderRequest, object: String(line.dropFirst(7))); return }
+            // filedrag <路径> = 这张文件卡片拖出去时交出的文件（结果记进 remote-notes.txt）
+            if line.hasPrefix("filedrag ") {
+                FileCard.dragLog = { DebugRemote.note($0) }
+                NotificationCenter.default.post(name: FileCard.dragRequest, object: String(line.dropFirst(9))); return
+            }
             let parts = line.split(separator: " ", maxSplits: 2).map(String.init)
             guard parts.count == 3, ["openfile", "sharefile", "forwardfile"].contains(parts[0]) else { return }
             FileOpener.shared.open(model, key: parts[1], path: parts[2], share: parts[0] == "sharefile", forward: parts[0] == "forwardfile")

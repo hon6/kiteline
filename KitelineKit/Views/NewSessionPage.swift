@@ -513,7 +513,7 @@ struct NewSessionPage: KLView {
                         withAnimation(.klSnappy(duration: 0.25)) { panelOpen.toggle() }
                         if panelOpen, attachments.count < 6 {
                             Task {
-                                let shot = await RecentScreenshot.find()
+                                let shot = await RecentScreenshot.find(includeOffered: true)   // 主动点开「+」：提示过的也再给
                                 withAnimation(.klSnappy) { recentShot = shot }
                             }
                         }

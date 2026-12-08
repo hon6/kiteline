@@ -1190,6 +1190,10 @@ extension SelfTest {
             // 对话里路径是 arg 的文件卡片点「打开所在文件夹」（本机会话在访达中显示，远端会话弹出所在文件夹面板）；folder:!<路径> = 一律用面板
             KitelineKit.fileFolder(arg)
             delay = 2
+        case "filedrag":
+            // 对话里路径是 arg 的文件卡片拖出去时交出的文件（本机给原文件、远端现取），日志「[拖出]」
+            KitelineKit.fileDrag(arg)
+            delay = 4
         case "findtab":
             // 「查找聊天记录」面板切页签：findtab:image / file / video / audio / link / html / reply / all；
             // findtab:q=关键词 在搜索框里输入，findtab:go=2 点当前页签第 2 条（跳回对话里那条）

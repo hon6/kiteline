@@ -67,10 +67,16 @@ struct Composer: KLView {
     private var closed: Bool { session == nil && group == nil && desk == nil }
     /// 关闭的会话设了目标、输入框空着：也能发（恢复时只发 /goal）
     private var goalOnly: Bool { closed && chat.resumeTune.goal != nil }
-    /// 能按住说话：会话（发语音给它），群（转成文字发到群里）
-    private var voiceable: Bool { session != nil || group != nil || desk != nil }
+    /// 能按住说话：会话（发语音给它），群（转成文字发到群里），已进历史的会话（转成文字后照打字那样发，电脑先恢复会话再送进去）
+    private var voiceable: Bool { true }
     /// 能附图：会话都能；群要电脑端收得了群里的图（老版本只收文字）
     private var canAttach: Bool { group == nil || model.supportsGroupMedia }
+    /// 历史会话按住说话：电脑的语音接口只收进行中的会话，先转成文字，再走恢复会话那条路（下面那排选的启动设置、目标一并生效）
+    private var resumeSpoken: ((String, [(name: String, data: Data, preview: Data)], [(name: String, data: Data)]) -> Void)? {
+        guard closed else { return nil }
+        let key = key, model = model
+        return { text, images, files in model.send(key, text: text, images: images, files: files) }
+    }
     private var talking: Bool {
         #if os(iOS)
         voiceMode && enabled && voiceable && RemoteConfig.shared.isOn(.voice)
@@ -81,7 +87,7 @@ struct Composer: KLView {
     private var placeholder: String {
         if group != nil { return voice.converting ? L("正在转写…") : "" }
         if desk != nil { return voice.converting ? L("正在转写…") : (model.desk.online ? L("以客服身份回复") : L("客服不在线")) }
-        guard let session else { return L("发送消息即可在 VS Code 中继续对话") }
+        guard let session else { return voice.converting ? L("正在转写…") : L("发送消息即可在 VS Code 中继续对话") }
         if session.canReply { return voice.converting ? L("正在转写…") : "" }
         return session.readOnlyNote
     }
@@ -118,7 +124,8 @@ struct Composer: KLView {
                                sent: { attachments = [] },
                                // 群：转好的字连同附着的图、文件发到群里
                                spoken: desk.map { target in { text, images, files in model.send(target, text: text, images: images, files: files) } }
-                                   ?? group.map { target in { text, images, files in model.send(target, text: text, images: images, files: files) } })
+                                   ?? group.map { target in { text, images, files in model.send(target, text: text, images: images, files: files) } }
+                                   ?? resumeSpoken)
                 } else {
                     field
                 }
@@ -148,7 +155,7 @@ struct Composer: KLView {
                         #if os(iOS)
                         if chat.panelOpen, canAttach {
                             Task {
-                                let shot = await RecentScreenshot.find()
+                                let shot = await RecentScreenshot.find(includeOffered: true)   // 主动点开「+」：提示过的也再给
                                 withAnimation(.klSnappy) { recentShot = shot }
                             }
                         }
@@ -1344,6 +1351,7 @@ struct RecentShotBubble: KLView {
 
     var klBody: some View {
         Button {
+            RecentScreenshot.markOffered(shot.id)
             withAnimation(.klSnappy) { current = nil }
             Task {
                 guard let data = await RecentScreenshot.data(shot.asset), let prepared = ImagePrep.prepare(data) else {
@@ -1366,6 +1374,8 @@ struct RecentShotBubble: KLView {
         .buttonStyle(PressableStyle())
         .task(id: shot.id) {
             try? await Task.sleep(seconds: 10)
+            guard !Task.isCancelled else { return }   // 页面被切走：没看够，下次还弹
+            RecentScreenshot.markOffered(shot.id)
             withAnimation(.klSnappy) { if current?.id == shot.id { current = nil } }
         }
     }

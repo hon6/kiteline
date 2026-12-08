@@ -553,6 +553,9 @@ struct FileCard: KLView {
     @State private var store = FileCardStore.shared
     @State private var folder: FolderTarget?
     static let folderRequest = Notification.Name("kiteline.fileFolder")
+    static let dragRequest = Notification.Name("kiteline.fileDrag")
+    /// 自检结果写到哪（Mac：日志；iPhone / iPad：remote-notes.txt）
+    @MainActor static var dragLog: (String) -> Void = { _ in }
     @MainActor static var claimed: Set<String> = []
 
     var klBody: some View {
@@ -563,10 +566,10 @@ struct FileCard: KLView {
                 DocFileCard(key: key, ref: ref, kind: kind, info: info)
             } else {
                 switch kind {
-                case .image: ImageFileCard(key: key, ref: ref, info: info)
-                case .video: VideoFileCard(key: key, ref: ref, info: info)
+                case .image: ImageFileCard(key: key, ref: ref, info: info).fileDrag(key: key, ref: ref, info: info)
+                case .video: VideoFileCard(key: key, ref: ref, info: info)   // 拖动只挂在名称那一行：画面上的进度条要能拖
                 case .audio: AudioFileCard(key: key, ref: ref, info: info)
-                default: DocFileCard(key: key, ref: ref, kind: kind, info: info)
+                default: DocFileCard(key: key, ref: ref, kind: kind, info: info).fileDrag(key: key, ref: ref, info: info)
                 }
             }
         }
@@ -583,6 +586,69 @@ struct FileCard: KLView {
             if force { folder = FolderTarget(key: key, path: info?.path ?? ref, local: info?.local == true) }
             else { FileCardActions.revealFolder(model, key: key, ref: ref, info: info) { folder = $0 } }
         }
+        // 自检：拖出这张卡片时交出的文件（只认第一张同路径的卡片）
+        .onReceive(NotificationCenter.default.publisher(for: Self.dragRequest)) { note in
+            guard note.object as? String == ref, !FileCard.claimed.contains("drag:" + ref) else { return }
+            FileCard.claimed.insert("drag:" + ref)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { FileCard.claimed.remove("drag:" + ref) }
+            let provider = FileCardActions.dragProvider(model, key: key, ref: ref, info: info)
+            let type = provider.registeredTypeIdentifiers.first ?? "public.data"
+            _ = provider.loadFileRepresentation(forTypeIdentifier: type) { url, error in
+                let size = url.flatMap { try? FileManager.default.attributesOfItem(atPath: $0.path)[.size] as? Int } ?? -1
+                let text = "[拖出] \(ref) 类型 \(type) 名字 \(provider.suggestedName ?? "-") → \(url?.path ?? "无") 大小 \(size) \(error.map { "出错 \($0.localizedDescription)" } ?? "")"
+                DispatchQueue.main.async { FileCard.dragLog(text) }
+            }
+        }
+    }
+}
+
+/// 把文件卡片拖到桌面、访达、微信等别的 App 里：本机的文件给原文件；别的电脑上的，放手时才从电脑取回
+extension FileCardActions {
+    @MainActor static func dragProvider(_ model: AppModel, key: String, ref: String, info: RemoteFileInfo?) -> NSItemProvider {
+        let name = info?.name ?? FileLink.displayName(ref)
+        #if os(macOS)
+        if isLocal(model, key) || info?.local == true {
+            var local = ((info?.path ?? ref) as NSString).expandingTildeInPath
+            if !local.hasPrefix("/"), let cwd = model.session(key)?.cwd ?? model.pastMeta[key]?.cwd { local = (cwd as NSString).appendingPathComponent(local) }
+            if FileManager.default.fileExists(atPath: local), let provider = NSItemProvider(contentsOf: URL(fileURLWithPath: local)) {
+                provider.suggestedName = name
+                return provider
+            }
+        }
+        #endif
+        let provider = NSItemProvider()
+        provider.suggestedName = (name as NSString).deletingPathExtension
+        let type = UTType(filenameExtension: FileLink.ext(name)) ?? .data
+        provider.registerFileRepresentation(forTypeIdentifier: type.identifier, fileOptions: [], visibility: .all) { completion in
+            Task { @MainActor in
+                do { completion(try await FileOpener.fetchForDrag(model, key: key, path: ref), false, nil) }
+                catch { completion(nil, false, error) }
+            }
+            return nil
+        }
+        return provider
+    }
+}
+
+private struct FileDragModifier: ViewModifier {
+    @EnvModel private var model
+    let key: String
+    let ref: String
+    let info: RemoteFileInfo?
+
+    func body(content: Content) -> some View {
+        if info?.missing == true || info?.secret == true {
+            content
+        } else {
+            content.onDrag { FileCardActions.dragProvider(model, key: key, ref: ref, info: info) }
+        }
+    }
+}
+
+extension View {
+    /// 文件卡片可拖出（拖到桌面、别的 App）
+    func fileDrag(key: String, ref: String, info: RemoteFileInfo?) -> some View {
+        modifier(FileDragModifier(key: key, ref: ref, info: info))
     }
 }
 
@@ -825,6 +891,7 @@ struct VideoFileCard: KLView {
                 DownloadButton(key: key, ref: ref)
             }
             .padding(.horizontal, 10).padding(.vertical, 8)
+            .fileDrag(key: key, ref: ref, info: info)
         }
         .modifier(CardFrame())
         .task(id: info?.mtime) {
@@ -1033,6 +1100,7 @@ struct AudioFileCard: KLView {
                 .accessibilityLabel(Text(playback.playing ? "暂停" : "播放"))
                 FileCaption(name: info?.name ?? FileLink.displayName(ref), detail: FileCardActions.detail(.audio, ref: ref, info: info, meta: meta),
                             location: FileCardActions.location(ref: ref, info: info))
+                    .fileDrag(key: key, ref: ref, info: info)
                 DownloadButton(key: key, ref: ref)
             }
             if playback.player != nil {

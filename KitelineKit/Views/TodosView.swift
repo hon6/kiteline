@@ -1125,6 +1125,7 @@ struct TodoEditor: KLView {
     #if os(iOS)
     private func recentRow(_ shot: RecentScreenshot.Shot) -> some View {
         Button {
+            RecentScreenshot.markOffered(shot.id)
             Task {
                 guard let data = await RecentScreenshot.data(shot.asset), let prepared = ImagePrep.prepare(data) else {
                     model.flash(L("无法获取此截图"))

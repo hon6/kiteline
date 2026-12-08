@@ -1076,7 +1076,8 @@ def scan_transcript(path):
             # 忙时排队进来的话并进当前这一轮：别的会话的来信不改发起方，你插的话要等你看（改成 user）
             attachment = entry.get("attachment") if isinstance(entry.get("attachment"), dict) else {}
             origin = attachment.get("origin") if isinstance(attachment.get("origin"), dict) else {}
-            if (attachment.get("type") == "queued_command" and user_origin(origin)) or bridge_note(attachment):
+            if (attachment.get("type") == "queued_command" and user_origin(origin) and not queued_notice(attachment)) \
+                    or bridge_note(attachment):
                 turn_from = "user"
             continue
         if etype == "ai-title" and isinstance(entry.get("aiTitle"), str):
@@ -1999,6 +2000,17 @@ def user_origin(origin):
     return kind in (None, "human") or (kind == "plugin" and origin.get("name") == BRIDGE_MOD_NAME)
 
 
+def queued_notice(attachment):
+    """忙时排进这一轮的 queued_command 是不是系统通知而不是人说的话：后台任务 / 子 agent 跑完的 <task-notification>
+    在 Claude 忙时也记成 queued_command（commandMode = task-notification、没有 origin），不认出来会被当成你发的话"""
+    if attachment.get("commandMode") == "task-notification":
+        return True
+    prompt = attachment.get("prompt")
+    if isinstance(prompt, list):
+        prompt = next((block.get("text") for block in prompt if isinstance(block, dict) and isinstance(block.get("text"), str)), "")
+    return isinstance(prompt, str) and prompt.lstrip().startswith("<task-notification>")
+
+
 def bridge_said(entry):
     """Claude 忙时手机发的话，后台送达 mod 在两次工具调用之间插进了这一轮：记录里是 isMeta 的 user 行、origin 是 kiteline 插件，
     文字块开头垫了零宽空格，照你说的话显示（VS Code 不显示 isMeta 行）。
@@ -2264,6 +2276,19 @@ def normalize_line(offset, entry):
         if origin is not None:
             items.append(peer_in_item(base(), origin, attachment.get("prompt")))
             return items
+        if queued_notice(attachment):
+            # 忙时到的后台任务通知：和空闲时那种（user 字符串行）一样显示成一行提示
+            prompt = attachment.get("prompt")
+            if isinstance(prompt, list):
+                prompt = "\n".join(block.get("text") for block in prompt
+                                   if isinstance(block, dict) and isinstance(block.get("text"), str))
+            item = user_string_item(prompt if isinstance(prompt, str) else "<task-notification></task-notification>", base())
+            return [item] if item else []
+        # Claude 忙时发的 /goal：回显不是 local-command-stdout，而是排队的 "Goal set: …"（12-07 反馈：目标跑了很久还显示排队中）
+        if isinstance(attachment.get("prompt"), str):
+            item = goal_event(attachment["prompt"], base())
+            if item is not None and item.get("goal") in ("set", "cleared"):
+                return [item]
         origin = attachment.get("origin") if isinstance(attachment.get("origin"), dict) else {}
         if not user_origin(origin):
             return []
@@ -23673,6 +23698,9 @@ HOSTED_PROMPT_WAIT = float(os.environ.get("CCPULSE_HOSTED_PROMPT_WAIT") or 25)
 HOSTED_VERIFY_WAIT = float(os.environ.get("CCPULSE_HOSTED_VERIFY_WAIT") or 15)
 # 还没发出去的第一句在排队列表里的编号（快照 queue 里多这一条，各端输入框上方看得到，能改、能删、能点立即发送；见 HostedSessions.annotate）
 HOSTED_FIRST_QID = "kl-first-prompt"
+# 后台会话换新版（HostedSessions.upgrade_stale）：多久看一次；界面、对话记录都安静了这么久才算闲着（0 = 不换）
+HOSTED_UPGRADE_EVERY = float(os.environ.get("CCPULSE_HOSTED_UPGRADE_EVERY") or 60)
+HOSTED_UPGRADE_QUIET = float(os.environ.get("CCPULSE_HOSTED_UPGRADE_QUIET") or 600)
 # 启动时停在这些画面上 = 要用户本人处理（登录、要不要用环境变量里的 API Key），不替用户答，一认出来就报卡住，
 # 不干等到超时（终端没走完首次设置的电脑上，后台起的 claude 会停在选登录方式；手机那边的消息等不起）
 HOSTED_NEEDS_USER = ("selectloginmethod", "claudeaccountwithsubscription", "detectedacustomapikey",
@@ -24012,6 +24040,172 @@ def hosted_launch_flags(claude, launch):
     return args
 
 
+def native_claude_newer(found):
+    """原生安装的 ~/.local/bin/claude 本该是指向 ~/.local/share/claude/versions/<版本> 的链接；它变成一个普通文件
+    （老版本留下的、被拷过来的）时，自动更新下好的新版本只进了 versions、它还是老的——老版本没有额度插件要的接口，
+    额度就停在上次的读数（12-07 .11 上 2.1.281 后台会话额度一天半没更新）。这时改用 versions 里最新的那个；
+    别的位置（npm 全局等）是用户自己装的，不动。返回 None 表示照用 found"""
+    native = os.path.join(HOME, ".local", "bin", "claude" + (".exe" if IS_WINDOWS else ""))
+    versions = os.path.join(HOME, ".local", "share", "claude", "versions")
+    try:
+        if os.path.realpath(found) != os.path.realpath(native) or os.path.islink(native):
+            return None
+        names = [n for n in os.listdir(versions) if re.match(r"^\d+\.\d+\.\d+$", n)]
+        since = os.path.getmtime(native)
+    except OSError:
+        return None
+    for name in sorted(names, key=version_tuple, reverse=True):
+        path = os.path.join(versions, name)
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            # 比那个普通文件还旧的不换（用户自己拷了个更新的进来）
+            return path if os.path.getmtime(path) > since else None
+    return None
+
+
+_CLAUDE_VERSIONS = {}
+
+
+def claude_binary_version(path):
+    """claude 可执行文件的版本号：原生安装的路径里就有（versions/2.1.337），别的跑一次 --version；按（路径, 修改时间）记住"""
+    try:
+        stamp = os.path.getmtime(path)
+    except (OSError, TypeError):
+        return None
+    hit = _CLAUDE_VERSIONS.get(path)
+    if hit and hit[0] == stamp:
+        return hit[1]
+    found = re.search(r"[/\\]versions[/\\](\d+\.\d+\.\d+)$", os.path.realpath(path))
+    if found:
+        version = found.group(1)
+    else:
+        try:
+            out = subprocess.run([path, "--version"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                                 timeout=15).stdout.decode("utf-8", "replace")
+        except Exception:
+            out = ""
+        found = re.search(r"\b(\d+\.\d+\.\d+)\b", out)
+        version = found.group(1) if found else None
+    _CLAUDE_VERSIONS[path] = (stamp, version)
+    return version
+
+
+def process_argv(pid):
+    """同一用户进程的完整参数（含空格的参数不拆开）；Linux 读 /proc，macOS 用 KERN_PROCARGS2。读不到 None"""
+    try:
+        with open("/proc/%d/cmdline" % pid, "rb") as handle:
+            return [part.decode("utf-8", "replace") for part in handle.read().split(b"\0")[:-1]]
+    except OSError:
+        pass
+    if sys.platform != "darwin":
+        return None
+    try:
+        import ctypes
+        import ctypes.util
+        libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+        mib = (ctypes.c_int * 3)(1, 49, pid)   # CTL_KERN, KERN_PROCARGS2
+        size = ctypes.c_size_t(0)
+        if libc.sysctl(mib, 3, None, ctypes.byref(size), None, 0) != 0 or not size.value:
+            return None
+        buf = ctypes.create_string_buffer(size.value)
+        if libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) != 0:
+            return None
+        data = buf.raw[:size.value]
+        argc = struct.unpack("i", data[:4])[0]
+        parts = data[4:].split(b"\0")
+        index = 1
+        while index < len(parts) and not parts[index]:
+            index += 1
+        return [part.decode("utf-8", "replace") for part in parts[index:index + argc]]
+    except (OSError, ValueError, AttributeError, struct.error):
+        return None
+
+
+def process_exe(pid):
+    """进程实际在跑的可执行文件（不是启动时写的路径：~/.local/bin/claude 之后可能被换成了别的版本）。读不到 / 文件已删 None"""
+    try:
+        path = os.readlink("/proc/%d/exe" % pid)
+        return None if path.endswith(" (deleted)") else path
+    except OSError:
+        pass
+    if sys.platform == "darwin":
+        try:
+            import ctypes
+            import ctypes.util
+            lib = ctypes.CDLL(ctypes.util.find_library("proc") or "/usr/lib/libproc.dylib")
+            buf = ctypes.create_string_buffer(4096)
+            if lib.proc_pidpath(pid, buf, 4096) > 0:
+                return buf.value.decode("utf-8", "replace")
+        except (OSError, AttributeError):
+            pass
+    return None
+
+
+def claude_running_shells(pid):
+    """claude 进程底下还在跑的命令（Bash 工具起的 shell 都先 source shell-snapshots；后台命令、Monitor 也是）。
+    停掉 claude 会把它们一起结束，所以有就不换版本"""
+    try:
+        out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,command="], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             stdin=subprocess.DEVNULL, timeout=10).stdout.decode("utf-8", "replace")
+    except Exception:
+        return ["（查不了进程）"]
+    kids, cmds = {}, {}
+    for line in out.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+            kids.setdefault(int(parts[1]), []).append(int(parts[0]))
+            cmds[int(parts[0])] = parts[2] if len(parts) > 2 else ""
+    found, todo, seen = [], list(kids.get(pid, [])), set()
+    while todo:
+        child = todo.pop()
+        if child in seen:
+            continue
+        seen.add(child)
+        if "shell-snapshots" in cmds.get(child, ""):
+            found.append(child)
+        todo.extend(kids.get(child, []))
+    return found
+
+
+def transcript_timers(path, now=None):
+    """会话里还挂着的定时：ScheduleWakeup 定的唤醒还没到、CronCreate 建的没删干净（都在 claude 进程里，重开就没了）。
+    只看记录最后 2 MB；有就回原因，没有 None"""
+    if not path:
+        return None
+    now = now or time.time()
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            handle.seek(max(0, size - 2 * 1024 * 1024))
+            data = handle.read()
+    except OSError:
+        return None
+    if b"ScheduleWakeup" not in data and b"CronCreate" not in data:
+        return None
+    crons = 0
+    for line in data.split(b"\n"):
+        if b'"tool_use"' not in line or (b"ScheduleWakeup" not in line and b"Cron" not in line):
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        for block in ((row.get("message") or {}).get("content") or []):
+            if not isinstance(block, dict) or block.get("type") != "tool_use":
+                continue
+            name, args = block.get("name"), block.get("input") or {}
+            if name == "ScheduleWakeup" and not args.get("stop"):
+                at = parse_iso_ts(row.get("timestamp"))
+                delay = args.get("delaySeconds") if isinstance(args.get("delaySeconds"), (int, float)) else 3600
+                if at is None or at + min(max(delay, 60), 3600) + 120 > now:
+                    return "定了 %d 秒后唤醒" % delay
+            elif name == "CronCreate":
+                crons += 1
+            elif name == "CronDelete":
+                crons = max(0, crons - 1)
+    return "有定时任务（CronCreate）" if crons else None
+
+
 def claude_command():
     """后台跑 claude 用哪个可执行文件：登录 shell 里的 claude（同用户自己开终端）、原生安装、npm 全局的位置；
     都没有就用 VS Code 扩展自带的那份（只在 Remote-SSH 里用过 Claude Code 的服务器也能跑）。找不到返回 None"""
@@ -24030,7 +24224,7 @@ def claude_command():
         except Exception:
             pass
     if found:
-        return found
+        return native_claude_newer(found) or found
     for path in (os.path.join(HOME, ".local", "bin", "claude"), os.path.join(HOME, ".claude", "local", "claude"),
                  os.path.join(HOME, ".npm-global", "bin", "claude"), "/opt/homebrew/bin/claude", "/usr/local/bin/claude"):
         if os.path.isfile(path) and os.access(path, os.X_OK):
@@ -25161,6 +25355,8 @@ class HostedSessions:
         self.owners, self.owners_lock = {}, threading.Lock()
         # 没有进程号的别家会话认过的（托管编号 → 会话编号）：见 loose_owner
         self.bound = {}
+        # 换新版（见 upgrade_stale）：正在换、上次看的时刻、换过的（会话, 目标版本）只试一次、先不换的原因（变了才记日志）
+        self.upgrading, self.upgrade_checked, self.upgrade_tried, self.upgrade_waiting = False, 0.0, set(), {}
 
     def agent_owner(self, pid, entries):
         """别家 agent 的这个进程是不是我们在后台起的（entries：带 agent 的托管登记）。先比进程号（配方里的命令就是它本身），
@@ -25335,7 +25531,7 @@ class HostedSessions:
             if not is_abs_path(cwd) or not os.path.isdir(cwd):
                 raise RuntimeError("目录不存在：%s" % cwd)
             recipe = request.get("_recipe")
-            claude = None if recipe else claude_command()
+            claude = None if recipe else (request.get("_claude") or claude_command())   # _claude：换新版没起来时退回旧的那份
             if not recipe and not claude:
                 raise RuntimeError("HOSTED_NO_CLAUDE：这台电脑上找不到 Claude Code，请先安装 Claude Code（或在 VS Code 中安装 Claude Code 扩展）")
             if resume:
@@ -25387,6 +25583,9 @@ class HostedSessions:
             if not found:
                 raise RuntimeError("HOSTED_NO_AGENT：这台电脑上找不到 %s 命令" % command)
             recipe = dict(recipe, argv=[found] + [str(part) for part in recipe["argv"][1:]])
+        elif isinstance(request.get("_network"), dict):
+            # 换新版重开（见 upgrade_stale）：照旧进程自己的网络设置
+            source, network = "same", request["_network"]
         else:
             # 网络设置先定下来（转到后台时照的是 VS Code 里这个会话自己的，它马上要关了）
             source, network = hosted_network(request, running.get("pid") if running and running.get("entrypoint") == "claude-vscode" else None)
@@ -25414,8 +25613,10 @@ class HostedSessions:
             log("装 bridge mod 出错：%r" % exc)
         # 恢复的会话还没有对话记录（VS Code 里刚开、一句没发的标签转到后台）：--resume 会报找不到，用同一个编号新开
         flag = "--resume" if resume and find_transcript(resume) else "--session-id"
+        # _flags：换新版重开时沿用旧进程的启动参数（权限模式、模型、会话群席位的免确认规则……）
+        flags = request["_flags"] if isinstance(request.get("_flags"), list) else hosted_launch_flags(claude, request.get("launch"))
         spec = {"id": hid, "sessionId": session_id, "cwd": cwd,
-                "argv": [str(part) for part in recipe["argv"]] if recipe else [claude, flag, session_id] + hosted_launch_flags(claude, request.get("launch")),
+                "argv": [str(part) for part in recipe["argv"]] if recipe else [claude, flag, session_id] + [str(part) for part in flags],
                 "recipe": recipe,
                 "prompt": request.get("prompt") or "", "submit": bool(request.get("submit")), "sessionsDir": SESSIONS_DIR,
                 "dir": HOSTED_DIR, "sock": hosted_sock_path(hid), "cols": request.get("cols") or 120, "rows": request.get("rows") or 40}
@@ -25545,6 +25746,97 @@ class HostedSessions:
     def send(self, entry, text, keys, submit):
         hosted_call(entry, {"op": "send", "text": text, "keys": keys, "submit": submit}, timeout=20)
         return "hosted:" + entry["id"]
+
+    # --- 换新版（12-07）---
+    # 后台会话的 claude 一跑就是几天，这期间本机 Claude Code 更新了它也还是老的：老版本没有 mod 接口时提问卡片、后台送达、
+    # 额度全没有（12-07 .11 上 2.1.281 的会话弹了提问，各端只有一句「待确认」）。所以定时看一眼：哪个后台会话的版本
+    # 比本机现在装的旧、而且确实闲着，就悄悄停掉、用新版恢复同一个会话（参数、网络设置照旧），用户那边对话接着用
+
+    def upgrade_stale(self, snapshots):
+        """主循环每轮调（自己按 HOSTED_UPGRADE_EVERY 限频、在后台线程里做，一次只换一个）"""
+        if IS_WINDOWS or HOSTED_UPGRADE_QUIET <= 0 or self.upgrading or time.time() - self.upgrade_checked < HOSTED_UPGRADE_EVERY:
+            return
+        self.upgrade_checked = time.time()
+        picks = [dict(s) for s in snapshots if s.get("hosted") and s.get("agent") in (None, "claude-code") and s.get("sessionId")
+                 and s.get("activity") == "idle" and not s.get("pendingTool") and not s.get("queue")
+                 and re.match(r"^\d+\.\d+\.\d+", str(s.get("version") or ""))]
+        if not picks:
+            return
+        self.upgrading = True
+        threading.Thread(target=self._upgrade_pass, args=(picks,), name="hosted-upgrade", daemon=True).start()
+
+    def _upgrade_pass(self, picks):
+        try:
+            claude = claude_command()
+            newest = claude_binary_version(claude) if claude else None
+            if not newest:
+                return
+            for snap in picks:
+                key = (snap["sessionId"], newest)
+                if key in self.upgrade_tried or version_tuple(snap["version"]) >= version_tuple(newest):
+                    continue
+                why = self._upgrade_blocker(snap)
+                if why:
+                    if self.upgrade_waiting.get(snap["sessionId"]) != why:
+                        self.upgrade_waiting[snap["sessionId"]] = why
+                        log("后台会话 %s 是 %s（本机已装 %s），先不换：%s" % (snap["sessionId"][:8], snap["version"], newest, why))
+                    continue
+                self.upgrade_tried.add(key)
+                self.upgrade_waiting.pop(snap["sessionId"], None)
+                self._upgrade_one(snap, claude, newest)
+                return   # 一次只换一个
+        except Exception as exc:  # noqa
+            log("后台会话换新版出错：%r" % exc)
+        finally:
+            self.upgrading = False
+
+    def _upgrade_blocker(self, snap):
+        """这个会话现在能不能停：回不能的原因，能停回 None。宁可不换也不打断用户的事"""
+        entry = next((e for e in self.entries() if e.get("ready") and e.get("id") == snap.get("hosted")), None)
+        if not entry or entry.get("pid") != snap.get("pid") or entry.get("pending") or entry.get("stuck"):
+            return "登记对不上或第一句还没发出去"
+        quiet = HOSTED_UPGRADE_QUIET
+        try:
+            if hosted_call(entry, {"op": "status"}, timeout=5).get("quietFor", 0) < quiet:
+                return "终端界面最近还有动静"
+        except RuntimeError:
+            return "守护进程没有响应"
+        path = snap.get("transcriptPath")
+        try:
+            if path and time.time() - os.path.getmtime(path) < quiet:
+                return "对话记录最近还在写"
+        except OSError:
+            pass
+        if claude_running_shells(snap["pid"]):
+            return "还有在跑的后台命令"
+        timer = transcript_timers(path)
+        if timer:
+            return timer
+        return None
+
+    def _upgrade_one(self, snap, claude, newest):
+        sid, pid, cwd = snap["sessionId"], snap["pid"], snap.get("cwd")
+        argv = process_argv(pid) or []
+        flags = argv[argv.index(sid) + 1:] if sid in argv else []
+        network = net_only(process_environ(pid) or {})
+        old = process_exe(pid)
+        log("后台会话 %s：Claude Code %s → %s，闲着，换新版重开（%s）" % (sid[:8], snap["version"], newest, cwd))
+        request = {"sessionId": sid, "cwd": cwd, "_flags": flags, "_network": network}
+        self.reserve(request)   # 停到重开之间手机上发来的消息并入这次重开，不另起一份
+        try:
+            if not self.stop({"sessionId": sid}).get("stopped"):
+                log("后台会话 %s：停不下来，不换了" % sid[:8])
+                return
+            try:
+                result = self.start(request)   # 它会把 reserve 占的位置收掉
+                log("后台会话 %s：已换成 %s（进程 %s）" % (sid[:8], newest, result.get("pid")))
+                return
+            except Exception as exc:  # noqa
+                log("后台会话 %s：新版没起来（%s），用原来的 %s 恢复" % (sid[:8], exc, old))
+            if old and os.access(old, os.X_OK):
+                self.start({"sessionId": sid, "cwd": cwd, "_flags": flags, "_network": network, "_claude": old})
+        finally:
+            self.release(request)
 
 
 def read_json_file(path):
@@ -29669,7 +29961,8 @@ class Watcher:
             return self.bridge(request)
         if cmd == "hosted_start":
             wanted = request.get("agent")
-            request.pop("_recipe", None)
+            for inner in ("_recipe", "_claude", "_flags", "_network", "_lead"):   # 只给 watcher 自己用的（见 upgrade_stale），外面传来的不认
+                request.pop(inner, None)
             if request.get("handoffFrom"):
                 # 额度用完移交：原会话里用户说的话和 agent 的回复写成交接文件，提示词里的 {handoff} 换成它的路径
                 path = self.write_handoff(str(request.pop("handoffFrom")), str(request.pop("handoffAgent", "") or "claude-code"))
@@ -30801,6 +31094,7 @@ def main():
             DEVICES.annotate(snapshots)   # 在浏览器之后：会话的小窗正看模拟器时盖过 browser
             HOSTED.annotate(snapshots)
             snapshots = [snap for snap in snapshots if not unused_session(snap)]
+            HOSTED.upgrade_stale(snapshots)   # 后台会话的 claude 比本机装的旧、又闲着：换新版重开（限频、后台线程里做）
             STAGES.annotate(snapshots)
             watcher.track(snapshots)
             GOALS.annotate(snapshots)

@@ -12,13 +12,19 @@ struct PromptCard: KLView {
     #endif
     let session: SessionInfo
     let chat: ChatStore
+    /// 收起的是哪一张（按 signature 记）：收成一条细条，先看对话里的方案再展开作答；换了下一张自动展开（12-07）
+    @State private var collapsed: String?
 
     var klBody: some View {
         let tool = chat.openTool
         let signature = "\(session.key)|\(tool?.id ?? "-")|\(session.blocking ?? "")"
         if session.isWaiting, session.canReply, chat.answeredPrompt != signature {
             Group {
-                if let tool, tool.name == "AskUserQuestion", !(tool.input?["questions"]?.array ?? []).isEmpty {
+                if collapsed == signature {
+                    CollapsedBar(symbol: Self.symbol(tool), text: Self.title(session, tool)) {
+                        withAnimation(.klSnappy) { collapsed = nil }
+                    }
+                } else if let tool, tool.name == "AskUserQuestion", !(tool.input?["questions"]?.array ?? []).isEmpty {
                     QuestionCard(session: session, chat: chat, tool: tool, signature: signature)
                 } else if let tool, tool.name == "ExitPlanMode" {
                     PlanCard(session: session, chat: chat, plan: tool.input?["plan"]?.string ?? "", signature: signature)
@@ -28,7 +34,8 @@ struct PromptCard: KLView {
                     ConfirmCard(session: session, chat: chat, signature: signature)
                 }
             }
-            .padding(compact ? 10 : 14)
+            .environment(\.promptCollapse, { withAnimation(.klSnappy) { collapsed = signature } })
+            .padding(collapsed == signature ? (compact ? 8 : 10) : (compact ? 10 : 14))
             .environment(\.markdownFlatHeadings, compact)
             .transformEnvironment(\.dynamicTypeSize) { size in
                 guard compact, let index = DynamicTypeSize.allCases.firstIndex(of: size), index > 0 else { return }
@@ -48,6 +55,13 @@ struct PromptCard: KLView {
             .padding(.horizontal, 10)
             #endif
             .transition(.move(edge: .bottom).combined(with: .opacity))
+            #if SNAPSHOT
+            .task(id: signature) {
+                guard Snapshot.foldPrompt else { return }
+                try? await Task.sleep(seconds: 2)
+                withAnimation(.klSnappy) { collapsed = signature }
+            }
+            #endif
         }
     }
 }
@@ -141,8 +155,63 @@ private struct KeyButtons: KLView {
 private struct CardTitle: KLView {
     let symbol: String
     let text: String
+    @Environment(\.promptCollapse) private var collapse
     var klBody: some View {
-        Label { Text(text).font(PromptFonts.title) } icon: { Image(systemName: symbol).symbolRenderingMode(.hierarchical).foregroundStyle(Theme.claude) }
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Label { Text(text).font(PromptFonts.title) } icon: { Image(systemName: symbol).symbolRenderingMode(.hierarchical).foregroundStyle(Theme.claude) }
+            Spacer(minLength: 0)
+            // 收起卡片：先看对话里的内容（比如 Claude 刚发的几套方案），看完点细条再展开
+            if let collapse {
+                Button { Haptics.tap(); collapse() } label: {
+                    Image(systemName: "chevron.down").font(.ui(.subheadline).weight(.semibold)).foregroundStyle(.secondary)
+                        .frame(width: 32, height: 28).contentShape(Rectangle())
+                }
+                .buttonStyle(.steady(.plain))
+                .help(L("收起"))
+                .accessibilityLabel(L("收起"))
+            }
+        }
+    }
+}
+
+/// 收起后的细条：图标 + 标题 + 「展开」，整条都能点
+private struct CollapsedBar: KLView {
+    let symbol: String
+    let text: String
+    let expand: () -> Void
+    var klBody: some View {
+        Button { Haptics.tap(); expand() } label: {
+            HStack(spacing: 8) {
+                Image(systemName: symbol).symbolRenderingMode(.hierarchical).foregroundStyle(Theme.claude)
+                Text(text).font(PromptFonts.title).foregroundStyle(.primary).lineLimit(1)
+                Spacer(minLength: 6)
+                Text("展开").font(.ui(.subheadline)).foregroundStyle(Theme.claude)
+                Image(systemName: "chevron.up").font(.ui(.subheadline).weight(.semibold)).foregroundStyle(Theme.claude)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.steady(.plain))
+    }
+}
+
+extension PromptCard {
+    /// 收起后细条上的图标和标题：和展开时那张卡片的标题一样
+    static func symbol(_ tool: ChatItem?) -> String {
+        switch tool?.name {
+        case "AskUserQuestion": "questionmark.bubble.fill"
+        case "ExitPlanMode": "map.fill"
+        default: "exclamationmark.triangle.fill"
+        }
+    }
+
+    @MainActor
+    static func title(_ session: SessionInfo, _ tool: ChatItem?) -> String {
+        guard let tool else { return L("需要确认") }
+        switch tool.name {
+        case "AskUserQuestion": return L("%@ 提问", "\(session.speaker)")
+        case "ExitPlanMode": return L("%@ 已拟定计划，等待你批准", "\(session.speaker)")
+        default: return L("%@ 想使用 %@", "\(session.speaker)", "\(Tools.displayName(tool.name))")
+        }
     }
 }
 
@@ -417,6 +486,8 @@ enum Haptics {
 extension EnvironmentValues {
     /// 确认卡片里能滚的那段最多多高（分屏里矮的一块才有，默认不限）
     @Entry var promptCap: CGFloat = .infinity
+    /// 卡片标题右边的「收起」：PromptCard 给，别处用 CardTitle 时没有
+    @Entry var promptCollapse: (() -> Void)? = nil
 }
 
 /// 卡片底下的两个大按钮：放得下就左右并排；太窄（分列时窄的一列）就上下叠，主按钮在上，免得字被挤成一列

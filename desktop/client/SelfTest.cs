@@ -494,6 +494,14 @@ static class SelfTest
                 // 文件卡片「打开所在文件夹」：folder:<路径>（对左边栏选中的会话；远端会话弹出所在文件夹面板，之后用 dialogshot 截）；
                 // folder:!<路径> = 本机会话也用面板（不打开文件管理器）
                 case "folder": if (main.Selection is string folderKey) Views.ChatSheets.RevealFolder(folderKey, arg.TrimStart('!'), null, arg.StartsWith('!')); break;
+                // 文件卡片拖出去时交出的文件（本机会话给原文件、别的机器上的现取一份）：filedrag:<路径>
+                case "filedrag":
+                    if (main.Selection is not string dragKey) { Console.WriteLine("[capture] filedrag：没选会话"); break; }
+                    var dragTask = Views.FileOpen.DragFile(dragKey, arg, null);
+                    for (var i = 0; i < 100 && !dragTask.IsCompleted; i++) Pump(0.1);
+                    var dragged = dragTask.IsCompleted ? dragTask.Result : null;
+                    Console.WriteLine($"[capture] filedrag {arg} → {dragged ?? "无"} 大小 {(dragged is not null && File.Exists(dragged) ? new FileInfo(dragged).Length : -1)}");
+                    break;
                 // 会话里的终端：往正在看的终端里打字（keytext:ls -la）、按键（key:Enter / key:C+ctrl），走真的键盘事件
                 case "keytext":
                     window.GetVisualDescendants().OfType<Terminal.TermView>().FirstOrDefault(v => v.IsEffectivelyVisible)?.FocusInput();

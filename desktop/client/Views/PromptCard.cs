@@ -27,14 +27,51 @@ public static class PromptCard
         else if (tool is not null) body = Permission(session, chat, tool, signature);
         else body = Confirm(session, chat, signature);
         // 阴影单独一层（和内容放在同一个元素上，离屏截图里内容会画不出来）
-        var card = new Border { Child = body, Padding = new Thickness(14), CornerRadius = new CornerRadius(16), BorderThickness = new Thickness(0.5) };
+        var card = new Border { Padding = new Thickness(14), CornerRadius = new CornerRadius(16), BorderThickness = new Thickness(0.5) };
         card.Res(Border.BackgroundProperty, "Card").Res(Border.BorderBrushProperty, "Separator");
+        // 卡片右上角「收起」：收成一条细条，先看对话里的内容（比如 Claude 刚发的几套方案），看完点细条再展开作答（12-07）。
+        // 按 signature 记，换了下一张自动展开；卡片重建（会话状态变化）也保持收起
+        var full = new Panel { Children = { body } };
+        var hide = new Tap(Ui.Sym("chevron.down", 13, "Text2").HAlign(HorizontalAlignment.Center), null, 8)
+            { Width = 30, Height = 26, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, -4, -6, 0) }.Tip(L("收起"));
+        full.Children.Add(hide);
+        var bar = new Tap(Ui.H(8, Ui.Sym(Symbol(tool), 15, "Accent"), Ui.Text(TitleText(session, tool), 15, FontWeight.SemiBold).Shrink(),
+            new Panel().Grow(), Ui.Text(L("展开"), 13, color: "Accent"), Ui.Sym("chevron.up", 11, "Accent")), null, 10) { Padding = new Thickness(2, 0) };
+        void Show(bool collapse)
+        {
+            if (collapse) Collapsed[session.Key] = signature; else Collapsed.Remove(session.Key);
+            card.Child = collapse ? bar : full;
+            card.Padding = collapse ? new Thickness(14, 10) : new Thickness(14);
+        }
+        hide.Click = () => Show(true);
+        bar.Click = () => Show(false);
+        Show(Collapsed.TryGetValue(session.Key, out var was) && was == signature);
         var shadow = new Border { CornerRadius = new CornerRadius(16), Background = Brushes.Transparent, BoxShadow = BoxShadows.Parse("0 6 24 0 #1F000000") };
         return new Panel { MaxWidth = 832, Margin = new Thickness(24, 0), Children = { shadow, card } };
     }
 
-    static Control Title(string symbol, string text) =>
-        Ui.H(8, Ui.Sym(symbol, 15, "Accent"), Ui.Text(text, 15, FontWeight.SemiBold).Shrink());
+    /// 收起的是各会话的哪一张（signature）
+    static readonly Dictionary<string, string> Collapsed = [];
+
+    /// 收起后细条上的图标和标题：和展开时那张卡片的标题一样
+    static string Symbol(ChatItem? tool) => tool?.Name switch
+    {
+        "AskUserQuestion" => "questionmark.bubble.fill",
+        "ExitPlanMode" => "map.fill",
+        _ => "exclamationmark.triangle.fill",
+    };
+
+    static string TitleText(SessionInfo session, ChatItem? tool) => tool?.Name switch
+    {
+        null => L("需要确认"),
+        "AskUserQuestion" => L("%@ 提问", session.Speaker),
+        "ExitPlanMode" => L("%@ 已拟定计划，等待你批准", session.Speaker),
+        _ => L("%@ 想使用 %@", session.Speaker, Tools.DisplayName(tool.Name)),
+    };
+
+    /// 标题右边留出「收起」按钮的位置
+    internal static Control Title(string symbol, string text) =>
+        Ui.H(8, Ui.Sym(symbol, 15, "Accent"), Ui.Text(text, 15, FontWeight.SemiBold).Shrink()).Margin(0, 0, 30, 0);
 
     static Control Permission(SessionInfo session, ChatStore chat, ChatItem tool, string signature)
     {
@@ -217,7 +254,7 @@ public sealed class QuestionCard : StackPanel
     void Build()
     {
         Children.Clear();
-        Children.Add(Ui.H(8, Ui.Sym("questionmark.bubble.fill", 15, "Accent"), Ui.Text(L("%@ 提问", session.Speaker), 15, FontWeight.SemiBold)));
+        Children.Add(PromptCard.Title("questionmark.bubble.fill", L("%@ 提问", session.Speaker)));
         var blocks = new StackPanel { Spacing = 16 };
         for (var i = 0; i < questions.Count; i++) blocks.Children.Add(Block(i, questions[i]));
         Children.Add(new ScrollViewer { Content = blocks, MaxHeight = Math.Min(380, cap) });

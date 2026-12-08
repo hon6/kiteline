@@ -91,6 +91,78 @@ public static class FileOpen
         catch (Exception e) { model.Flash(L("无法取回文件：%@", e.Message)); }
     }
 
+    static readonly Dictionary<string, Task<string?>> DragCache = [];
+
+    /// 把文件卡片拖到桌面、文件管理器、别的程序里：本机的文件给原文件；别的机器上的，鼠标移到卡片上就先在后台取一份到临时目录（拖的时候 DoDragDrop 要同步开始），
+    /// 取到了再拖；还没取到 / 取不到 / 超过 45 MB / 名字像密钥的，不拖出（提示一句）
+    /// 拖出去的那个文件：本机的给原文件路径；别的机器上的取一份到临时目录（同一张卡片只取一次，失败了下次再取）；超过 45 MB 的给 null
+    internal static Task<string?> DragFile(string key, string path, long? size)
+    {
+        var model = AppModel.Shared;
+        var session = model.Session(key);
+        var cwd = session?.Cwd ?? (model.PastMeta.TryGetValue(key, out var past) ? past.Cwd : null);
+        if ((session?.SourceKind ?? (key.StartsWith("local") ? "local" : null)) == "local" && Local(path, cwd) is string local && File.Exists(local))
+            return Task.FromResult<string?>(local);
+        var id = key + "\n" + path;
+        if (DragCache.TryGetValue(id, out var cached) && !(cached.IsCompleted && cached.Result is null)) return cached;
+        return DragCache[id] = Fetch();
+        async Task<string?> Fetch()
+        {
+            try
+            {
+                if (size is long n && n > 45L * 1024 * 1024) return null;
+                var query = new Dictionary<string, string> { ["key"] = key, ["path"] = path };
+                if (cwd is not null) query["cwd"] = cwd;
+                var data = await model.Api.MediaData("/api/download", query);
+                var name = FileLinks.DisplayName(path);
+                var dir = Path.Combine(Path.GetTempPath(), "Kiteline-" + Guid.NewGuid().ToString("N")[..8]);
+                Directory.CreateDirectory(dir);
+                var file = Path.Combine(dir, string.Concat(name.Split(Path.GetInvalidFileNameChars())) is { Length: > 0 } safe ? safe : "file");
+                await File.WriteAllBytesAsync(file, data);
+                return file;
+            }
+            catch { return null; }
+        }
+    }
+
+    public static void MakeDraggable(Control card, string key, string path, long? size, bool secret)
+    {
+        if (secret) return;
+        Avalonia.Point? press = null;
+        var holding = false;
+        Task<string?> Resolve() => DragFile(key, path, size);
+        // 鼠标移上来就先取（10 MB 以内的；大的等按下再取，免得扫过一眼就走一趟流量）
+        card.AddHandler(Avalonia.Input.InputElement.PointerEnteredEvent, (_, _) => { if (size is null or <= 10L * 1024 * 1024) _ = Resolve(); }, Avalonia.Interactivity.RoutingStrategies.Direct);
+        card.AddHandler(Avalonia.Input.InputElement.PointerPressedEvent, (_, e) =>
+        {
+            holding = e.GetCurrentPoint(card).Properties.IsLeftButtonPressed;
+            press = holding ? e.GetPosition(card) : null;
+            if (holding) _ = Resolve();
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel | Avalonia.Interactivity.RoutingStrategies.Bubble, true);
+        card.AddHandler(Avalonia.Input.InputElement.PointerReleasedEvent, (_, _) => { press = null; holding = false; },
+            Avalonia.Interactivity.RoutingStrategies.Tunnel | Avalonia.Interactivity.RoutingStrategies.Bubble, true);
+        card.AddHandler(Avalonia.Input.InputElement.PointerMovedEvent, async (_, e) =>
+        {
+            if (press is not Avalonia.Point from || !e.GetCurrentPoint(card).Properties.IsLeftButtonPressed) return;
+            var p = e.GetPosition(card);
+            if (Math.Abs(p.X - from.X) + Math.Abs(p.Y - from.Y) < 6) return;
+            press = null;
+            var task = Resolve();
+            if (!task.IsCompleted)
+            {
+                // 还在取：提示一句，取到时鼠标还按着就接着拖
+                AppModel.Shared.Flash(L("正在从电脑取回「%@」…", FileLinks.DisplayName(path)));
+                await task;
+                if (!holding) return;
+            }
+            if (task.Result is not string file) { AppModel.Shared.Flash(L("这个文件拖不出去，可以先下载")); return; }
+            if (TopLevel.GetTopLevel(card)?.StorageProvider is not { } storage || await storage.TryGetFileFromPathAsync(new Uri(file)) is not { } item) return;
+            var data = new Avalonia.Input.DataObject();
+            data.Set(Avalonia.Input.DataFormats.Files, new[] { item });
+            await Avalonia.Input.DragDrop.DoDragDrop(e, data, Avalonia.Input.DragDropEffects.Copy);
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel | Avalonia.Interactivity.RoutingStrategies.Bubble, true);
+    }
+
     /// 打开文件所在的文件夹并选中它（Linux 的文件管理器多半不认「选中」，只打开文件夹）
     internal static void Reveal(string file)
     {
