@@ -133,7 +133,7 @@ public sealed class SideProjects : Grid
         if (items.Count == 0)
         {
             listBody.Children.Add(ProjectList.Loaded
-                ? Ui.Text(L("暂无使用过 Claude Code 的项目。"), 11.5, color: "Text2", lines: 0).Wrap().Margin(SideMetric.Pad, 8, SideMetric.Pad, 0)
+                ? Ui.Text(L("暂无项目。"), 11.5, color: "Text2", lines: 0).Wrap().Margin(SideMetric.Pad, 8, SideMetric.Pad, 0)
                 : new SkeletonView(SkeletonKind.Rows, 5));
             return;
         }

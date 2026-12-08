@@ -23,6 +23,19 @@ enum Theme {
     #endif
     static let code = dynamic(light: 0x000000, dark: 0xFFFFFF, lightAlpha: 0.05, darkAlpha: 0.09)
     static let card = dynamic(light: 0xFFFFFF, dark: 0x1C1C1E)
+    /// 浮在内容上的小块（悬浮按钮、浮层、抽屉、底栏）的底。12-08 起各端都不用透明效果（用户：性能有限，低端机吃不消）：一律不透明的卡片色
+    static var floatFill: AnyShapeStyle { AnyShapeStyle(card) }
+    static var thickFloatFill: AnyShapeStyle { AnyShapeStyle(card) }
+    /// 工具条底（代码页标签栏、对话页顶上那条）：原来是系统的 .bar 材质，现在 iPhone / iPad 用卡片色、Mac 用窗口底色
+    static var barFill: AnyShapeStyle {
+        #if os(macOS)
+        AnyShapeStyle(Color(nsColor: .windowBackgroundColor))
+        #else
+        AnyShapeStyle(card)
+        #endif
+    }
+    /// 系统 26 的液态玻璃用不用：12-08 起各端都不用（改回 true 就恢复，各处玻璃写法都还在，经这个开关走）
+    static let liquidGlass = false
     static let added = Color(red: 0.13, green: 0.6, blue: 0.3)
 
     // 微信式的输入栏、发送键、按住说话、置顶行

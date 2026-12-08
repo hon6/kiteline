@@ -67,18 +67,49 @@ struct NewTaskSheet: KLView {
     @State private var isolated = false
     /// 用哪个 agent：除了 Claude Code，还能选那台电脑上装着、能在后台运行的（Hosted.launchable，按电脑记）
     @State private var launchable: [String: [LaunchAgent]] = [:]
-    @State private var agent = "claude-code"
+    @State private var agent = NewTaskSheet.initialAgent
+    /// 打开时选的 agent：平时是 Claude Code（这台没装时问到列表后换成第一个能新建的）；离屏自检用 TARS_RENDER_AGENT 指定
+    static var initialAgent = "claude-code"
 
     struct LaunchAgent: Identifiable, Equatable {
         let id: String
         let name: String
         var viaUI = false
+        /// 装了、却不能从 Kiteline 新建：给用户看的原因（列表里灰着，选中时显示在下面、「开始」不可点）
+        var reason: String? = nil
+
+        /// watcher 的 launchable 回复 → 新任务里的 Agent 列表：Claude Code（watcher 说这台没装就不列，12-08 反馈：没装过的别总列在第一个；
+        /// 老版本 watcher 不说，当装了）、能新建的各家、新建不了的各家（带原因）。viaUI：要不要列「经界面新建」的那种（新会话草稿页不列）
+        static func list(_ info: [String: Any], viaUI allowUI: Bool = true) -> [LaunchAgent] {
+            var out: [LaunchAgent] = []
+            if info["claude"] as? Bool != false {
+                out.append(LaunchAgent(id: "claude-code", name: Agents.info("claude-code").name))
+            }
+            for row in info["agents"] as? [[String: Any]] ?? [] {
+                guard let id = row["id"] as? String, !id.isEmpty, id != "claude-code" else { continue }
+                let ui = row["via"] as? String == "ui"
+                if ui, !allowUI { continue }
+                out.append(LaunchAgent(id: id, name: row["name"] as? String ?? id, viaUI: ui))
+            }
+            for row in info["unavailable"] as? [[String: Any]] ?? [] {
+                guard let id = row["id"] as? String, !id.isEmpty, !out.contains(where: { $0.id == id }) else { continue }
+                let zh = row["reason"] as? String ?? ""
+                let text = Lang.shared.isEnglish ? (row["reasonEn"] as? String ?? ServerLang.ui(zh)) : zh
+                out.append(LaunchAgent(id: id, name: row["name"] as? String ?? id, reason: text.isEmpty ? L("无法从 Kiteline 新建") : text))
+            }
+            return out
+        }
+
+        /// 列表里显示的名字：新建不了的后面注明
+        var label: String { reason == nil ? name : L("%@（无法新建）", name) }
     }
 
-    /// 这台电脑上能选的别家 agent（还没问到、没有就是空）
+    /// 这台电脑上能选的 agent（含 Claude Code；还没问到、没有就是空）
     private var agentChoices: [LaunchAgent] { selected.flatMap { launchable[$0.sourceId] } ?? [] }
     /// 选了别家 agent（定时任务只做 Claude Code）
-    private var otherAgent: LaunchAgent? { timing == "now" ? agentChoices.first { $0.id == agent } : nil }
+    private var otherAgent: LaunchAgent? { timing == "now" ? agentChoices.first { $0.id == agent && $0.id != "claude-code" } : nil }
+    /// 选中的这家新建不了：原因
+    private var blockedReason: String? { otherAgent?.reason }
     /// now / daily / weekdays / hourly / once
     @State private var timing = NewTaskSheet.initialTiming
     /// 打开时选中的时机：平时是「现在开始」；离屏自检（--render newtask，TARS_RENDER_TIMING）截别的时机用
@@ -166,7 +197,7 @@ struct NewTaskSheet: KLView {
                     }
                     if !loading {
                         if projects.isEmpty {
-                            Text("暂无使用过 Claude Code 的项目").foregroundStyle(.secondary).klSelectionDisabled()
+                            Text("暂无项目。").foregroundStyle(.secondary).klSelectionDisabled()
                         } else if shown.isEmpty {
                             Text("没有匹配的项目").foregroundStyle(.secondary).klSelectionDisabled()
                         }
@@ -203,10 +234,9 @@ struct NewTaskSheet: KLView {
                 .labelsHidden()
                 .frame(width: Lang.shared.isEnglish ? 400 : 380)   // 五段（「按小时」= 每隔几小时）
                 Spacer()
-                if timing == "now", !agentChoices.isEmpty {
+                if timing == "now", agentChoices.contains(where: { $0.id != "claude-code" }) {
                     Picker("Agent", selection: $agent) {
-                        Text(verbatim: "Claude Code").tag("claude-code")
-                        ForEach(agentChoices) { Text(verbatim: $0.name).tag($0.id) }
+                        ForEach(agentChoices) { Text(verbatim: $0.label).tag($0.id) }
                     }
                     .labelsHidden()
                     .pickerStyle(.menu)
@@ -246,6 +276,9 @@ struct NewTaskSheet: KLView {
                 if let message = message {
                     Label(message, systemImage: "exclamationmark.triangle").font(.app(size: 11.5)).foregroundStyle(.orange)
                         .lineLimit(2)
+                } else if let blockedReason {
+                    Label(blockedReason, systemImage: "info.circle").font(.app(size: 11.5)).foregroundStyle(.secondary)
+                        .lineLimit(3).fixedSize(horizontal: false, vertical: true)
                 } else if let otherAgent {
                     Text(otherAgent.viaUI ? L("将在电脑上的 %@ 中新建任务并发送（会短暂切到 %@）", otherAgent.name, otherAgent.name)
                          : L("将在电脑后台运行 %@，可在手机上查看和操作", otherAgent.name))
@@ -271,14 +304,19 @@ struct NewTaskSheet: KLView {
         .onAppear(perform: load)
         .klOnChange(of: selected?.sourceId) { _, sourceId in
             // 换了电脑：先回到 Claude Code，问一次那台电脑上还能选哪几家（问过的记着）
-            if let sourceId, !agentChoices.contains(where: { $0.id == agent }) { agent = "claude-code" }
+            if let sourceId, !agentChoices.contains(where: { $0.id == agent }) { agent = agentChoices.first(where: { $0.reason == nil })?.id ?? "claude-code" }
             guard let sourceId, launchable[sourceId] == nil else { return }
-            Hosted.launchable(sourceId: sourceId) { rows in
-                let found = rows.compactMap { row -> LaunchAgent? in
-                    guard let id = row["id"] as? String, !id.isEmpty, id != "claude-code" else { return nil }
-                    return LaunchAgent(id: id, name: row["name"] as? String ?? id, viaUI: row["via"] as? String == "ui")
+            Hosted.launchInfo(sourceId: sourceId) { info in
+                let found = LaunchAgent.list(info)
+                DispatchQueue.main.async {
+                    launchable[sourceId] = found
+                    // 这台没装 Claude Code：默认选第一个能新建的
+                    if Self.initialAgent != "claude-code", found.contains(where: { $0.id == Self.initialAgent }) {
+                        agent = Self.initialAgent   // 离屏自测预选的那家
+                    } else if !found.contains(where: { $0.id == agent }) || (agent == "claude-code" && !found.isEmpty && found.first?.id != "claude-code") {
+                        agent = found.first(where: { $0.reason == nil })?.id ?? "claude-code"
+                    }
                 }
-                DispatchQueue.main.async { launchable[sourceId] = found }
             }
         }
         .sheetPanel(item: $browsing) { target in
@@ -290,7 +328,7 @@ struct NewTaskSheet: KLView {
 
     /// 选了项目、写了字或附了图（只附图时 Claude 收到「请查看我发来的图片」，同手机）
     private var canStart: Bool {
-        !sending && selected != nil && (!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty || !files.isEmpty)
+        !sending && selected != nil && blockedReason == nil && (!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty || !files.isEmpty)
     }
 
     /// 共享来的文件：一排小卡片，能移除

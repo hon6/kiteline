@@ -39,7 +39,7 @@ from .store import HOSTED_ISSUES, Store, display_title, hosted_issue
 from . import watcher as watcher_module
 from .watcher import LocalSource, SSHSource
 
-VERSION = "1.0.74"
+VERSION = "1.0.75"
 
 
 class App:
@@ -127,6 +127,8 @@ class App:
         agent_skill.TEST_ENABLED = bool(self.cfg.mobile.get("installTestSkill", True))
         agent_skill.TODO_ENABLED = bool(self.cfg.mobile.get("installTodoSkill", True))
         agent_skill.STAGE_ENABLED = bool(self.cfg.mobile.get("installStageSkill", True))
+        agent_skill.BRIDGE_MOD = bool(self.cfg.mobile.get("installBridgeMod", True))
+        agent_skill.USAGE_MOD = bool(self.cfg.mobile.get("installUsageMod", True))
         agent_skill.SHRINK_IMAGES = bool(self.cfg.mobile.get("shrinkAgentImages", False))
         agent_skill.COMPACT_WINDOW = agent_skill.compact_window(self.cfg.mobile.get("compactWindow"))
         agent_skill.GIT_AUTO = bool(self.cfg.mobile.get("gitAuto", True))
@@ -975,7 +977,7 @@ class App:
         items.append({"id": "remote", "title": "远程访问（不在同一 Wi-Fi 时连接）",
                       "level": "ok" if remote.get("state") == "online" else "warn",
                       "detail": "已连接 Kiteline 中继" if remote.get("state") == "online" else
-                      ("未开启：手机仅能在同一 Wi-Fi 下连接" if not enabled else "尚未连接中继：%s" % (remote.get("error") or remote.get("state"))),
+                      ("未开启：手机仅能在同一 Wi-Fi 下连接" if not enabled else ("尚未连接中继：%s" % remote["error"]) if remote.get("error") else ("正在连接中继…" if remote.get("state") == "starting" else "尚未连接中继：远程访问组件未启动")),
                       "fix": "在 Kiteline 设置中开启远程访问；无法连接时检查网络"})
         items.append({"id": "autostart", "title": "开机自动启动", "level": "ok" if autostart_enabled() else "warn",
                       "detail": "已开启：电脑重启后 Kiteline 将自动启动" if autostart_enabled() else "未开启：电脑重启后需手动打开 Kiteline，手机才能连接",
@@ -1767,6 +1769,9 @@ def launch_hosted(cwd, prompt, submit, session_id, source, agent=None, launch=No
         message = "已在后台恢复对话并提交" if session_id else "已在后台新建会话并提交"
     else:
         message = "已在后台恢复对话，内容已填入输入框" if session_id else "已在后台新建会话，内容已填入输入框"
+    if reply.get("console"):
+        # Windows：别家命令行 agent 开在一个最小化的终端窗口里（watcher 的 win_console_start），不是后台
+        message = "已在电脑上新开终端窗口运行并提交" if submitted else "已在电脑上新开终端窗口运行"
     log.write("新会话：后台会话 %s 已就绪（%s）" % (reply.get("hosted"), reply.get("sessionId")))
     if not agent:
         HOSTED_ISSUES.pop(source.id, None)   # 起来了：会话页的「后台运行未成功」提示不用了

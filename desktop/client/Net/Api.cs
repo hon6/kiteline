@@ -154,6 +154,10 @@ public sealed class Api
     public async Task<JsonNode?> Get(string path, IDictionary<string, string>? query = null, CancellationToken cancel = default) =>
         J.Parse(await Data(path, query, cancel));
 
+    /// 要等十几秒才回的查询（给下载源测速等）：用 70 秒那条连接，别被 12 秒的普通超时打断
+    public async Task<JsonNode?> GetSlow(string path, IDictionary<string, string>? query = null, CancellationToken cancel = default) =>
+        J.Parse(await Send(action, Request(HttpMethod.Get, Url(path, query)), cancel));
+
     public async Task<JsonNode?> Post(string path, object? body = null, IDictionary<string, string>? query = null, CancellationToken cancel = default)
     {
         var request = Request(HttpMethod.Post, Url(path, query));

@@ -16,10 +16,6 @@ enum RemoteFeature: String, CaseIterable {
     case voice
     /// 首页「有 N 项事项需要你处理」提示条
     case todoStrip
-    /// 首页顶上飞的纸鸢
-    case homeKite
-    /// 首页会话之间传消息时飞的纸鸢、风筝线
-    case peerFlights
     /// 和 Apple Watch 连接（下次启动 App 生效）
     case watch
     /// 竖着的 iPhone 底部的 Tab 栏（会话 / 项目 / 待办 / 概览 / 我）；关掉回到一页式首页（汇总卡片都在会话列表上面）

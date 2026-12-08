@@ -1888,6 +1888,19 @@ hermes_sc.unmatched_since -= 999
 hermes_sc.sessions()
 check("Hermes 自检：一直认不出就经 plugin_error 提示一次，带 Hermes 版本，不重复",
       len(emitted) == 1 and emitted[0]["event"] == "plugin_error" and "9.9.9" in emitted[0]["error"] and "agentVersion=9.9.9" in emitted[0]["trace"], emitted)
+# 下载 / 安装 hermes-agent 的进程（git 的 remote-https 参数是以 hermes-agent 结尾的网址）不是 Hermes（12-08 宿主机装 1.0 时误报出错）
+W.process_list = lambda: [
+    {"pid": 1, "cmd": "/usr/lib/git-core/git remote-https https://github.com/NousResearch/hermes-agent https://github.com/NousResearch/hermes-agent"},
+    {"pid": 2, "cmd": "/usr/lib/git-core/git-remote-https https://github.com/NousResearch/hermes-agent https://github.com/NousResearch/hermes-agent"},
+    {"pid": 3, "cmd": "/home/x/.local/bin/uv pip install -q hermes-agent @ git+https://github.com/NousResearch/hermes-agent@v1.0.0"},
+    {"pid": 4, "cmd": "vim /home/x/notes/hermes"}]
+emitted.clear()
+hermes_git = next(p for p in W.load_external_plugins(os.path.join(os.path.dirname(WATCHER), "..", "plugins"))[0] if p.id == "hermes")
+hermes_git.sessions()
+hermes_git.unmatched_since = (hermes_git.unmatched_since or 0) - 999
+hermes_git.sessions()
+check("Hermes：git / uv 下载 hermes-agent、编辑器打开名叫 hermes 的文件，都不当成 Hermes 进程、不报出错",
+      not hermes_git.unmatched and not emitted, (hermes_git.unmatched, emitted))
 W.emit = real_emit
 if real_list:
     W.process_list = real_list
@@ -1937,6 +1950,74 @@ guse = grok.usage(0)
 check("Grok：token 用量按 turn_completed 的 modelUsage，输入减掉读缓存（Grok 的 inputTokens 含缓存）", len(guse) == 1
       and (guse[0]["model"], guse[0]["input"], guse[0]["output"], guse[0]["cacheRead"], guse[0]["requests"]) == ("grok-4.5", 70, 20, 30, 2), guse)
 check("Grok：没有 grok 进程就没有开着的会话", grok.sessions() == [])
+# 2.0（unified 通道，agent-host）：agent-host/sessions/<id>/session.sqlite，消息按内容 sha256 存 blob，根 blob 字段 1 按顺序列哈希；
+# 等确认 / 等回答时那次调用嵌在更新的状态 blob 里（字段 4 的 JSON），还没单独存（12-08 对 2.0.15 实测）
+import hashlib as _gh, sqlite3 as _gsql
+UDIR = os.path.join(GHOME, "agent-host", "sessions", "bd6a36fc-0000-4000-8000-000000000001")
+os.makedirs(UDIR, exist_ok=True)
+def _gblob(obj): return json.dumps(obj, ensure_ascii=False).encode()
+def _gvarint(n):
+    out = b""
+    while True:
+        out += bytes([(n & 0x7F) | (0x80 if n > 0x7F else 0)])
+        n >>= 7
+        if not n: return out
+def _gfield(num, payload): return bytes([num << 3 | 2]) + _gvarint(len(payload)) + payload
+umsgs = [{"role": "system", "content": "sys"},
+         {"role": "user", "content": "<user_info>\nOS Version: darwin\n</user_info>"},
+         {"role": "user", "content": [{"type": "text", "text": "<user_query>\n跑一下测试\n</user_query>"}]},
+         {"role": "assistant", "content": [{"type": "reasoning", "text": "想一想"}, {"type": "tool-call", "toolCallId": "c1", "toolName": "Shell", "args": {"command": "make test"}}], "id": "msg-1"},
+         {"role": "tool", "content": [{"type": "tool-result", "toolCallId": "c1", "toolName": "Shell", "result": "exit: 0\nok\n"}]},
+         {"role": "assistant", "content": [{"type": "text", "text": "测试都过了"}], "id": "msg-2"}]
+ublobs = [_gblob(m) for m in umsgs]
+uhash = [_gh.sha256(b).digest() for b in ublobs]
+root = b"".join(_gfield(1, h) for h in uhash) + bytes([0x2a, 0])
+asking = {"role": "assistant", "content": [{"type": "tool-call", "toolCallId": "c2", "toolName": "AskQuestion",
+          "args": {"questions": [{"id": "q1", "prompt": "选哪个", "options": [{"id": "a", "label": "甲"}, {"id": "b", "label": "乙"}]}]}}]}
+state = root + _gfield(4, _gblob(asking))   # 更新的状态：以根为前缀、嵌着进行中的调用
+db = _gsql.connect(os.path.join(UDIR, "session.sqlite"))
+db.execute("create table ItemTable (key text unique on conflict replace, value blob)")
+db.execute("create table cursorDiskKV (key text unique on conflict replace, value blob)")
+rid = _gh.sha256(root).hexdigest()
+db.execute("insert into ItemTable values (?, ?)", ("agentHost:sessionManifest", json.dumps({"latestRootBlobIdHex": rid})))
+for b in ublobs + [root, state]:
+    db.execute("insert into cursorDiskKV values (?, ?)", ("agentKv:blob:" + _gh.sha256(b).hexdigest(), b))
+db.commit(); db.close()
+with open(os.path.join(UDIR, "meta.json"), "w") as handle:
+    json.dump({"sessionId": os.path.basename(UDIR), "title": "跑测试", "workspacePaths": ["/tmp/grok-proj"], "latestRootBlobIdHex": rid}, handle)
+with open(os.path.join(UDIR, "usage.json"), "w") as handle:
+    json.dump({"sessionId": os.path.basename(UDIR), "turns": [{"endedAt": "2026-12-08T11:11:09.118221+00:00", "modelUsage": {
+        "grok-5": {"inputTokens": 200, "outputTokens": 40, "cachedReadTokens": 50, "cacheCreationTokens": 0, "modelCalls": 2}}}]}, handle)
+umsg = grok.unified_messages(UDIR)
+check("Grok 2.0：按根 blob 的顺序读出消息，进行中嵌在状态里的那条调用也读到（系统提示不算）",
+      [m.get("role") for _, m in umsg] == ["user", "user", "assistant", "tool", "assistant", "assistant"]
+      and umsg[-1][1]["content"][0]["toolName"] == "AskQuestion", [m.get("role") for _, m in umsg])
+uitems = [i for n, (h, m) in enumerate(umsg) for i in grok.normalize(n, {"kl": "grok-unified", "h": h, "ts": 1, "message": m})]
+check("Grok 2.0：规整（环境说明不算用户的话、<user_query> 取正文、Shell → Bash、AskQuestion 换成客户端的提问格式）",
+      [i["t"] for i in uitems] == ["user", "thinking", "tool", "result", "text", "tool"]
+      and uitems[0]["text"] == "跑一下测试" and uitems[2]["name"] == "Bash" and uitems[2]["input"] == {"command": "make test"}
+      and uitems[5]["name"] == "AskUserQuestion" and uitems[5]["input"]["questions"][0]["question"] == "选哪个"
+      and [o["label"] for o in uitems[5]["input"]["questions"][0]["options"]] == ["甲", "乙"], uitems)
+# 2.0 的确认框有两种、编号不同（12-08 Win11 实测：写死 3 = 允许时，在 auto-review 拦下的框上按成了拒绝）：按屏幕上的实际数字按
+box_agent = ("  ┃  ›  Allow `rm`?\n  ┃  1 (○) Always allow: rm -f /x/zz\n  ┃  3 (●) Yes, proceed\n"
+             "  ┃  4 (○) No, reject (type to add feedback)\n  ┃  5 (○) Never allow: rm -f\n"
+             "  ┃    (○) Yes, and don't ask again for anything (always-approve mode)")
+box_review = ("Allow `echo`? … Auto-review blocked this action.\n 2 (•) Yes, proceed\n 3 (○) No, reject (type to add feedback)\n"
+              " 4 (○) Never allow: echo\n   (○) Yes, and don't ask again for anything (always-approve mode)")
+check("Grok 2.0：逐条询问的确认框按实际编号认（1 总是允许 / 3 允许 / 4 拒绝）",
+      grok.approval_menu(box_agent) == {"allow": "3", "reject": "4", "always": "1"}, grok.approval_menu(box_agent))
+check("Grok 2.0：auto-review 拦下的确认框编号不同（2 允许 / 3 拒绝），没编号的「总是允许」不算",
+      grok.approval_menu(box_review) == {"allow": "2", "reject": "3", "always": None}, grok.approval_menu(box_review))
+grok.unified.add("grok-box"); grok.menus["grok-box"] = grok.approval_menu(box_review)
+check("Grok 2.0：框上没有「总是允许」时不给这个按钮",
+      [o["key"] for o in grok.pending_options({"sessionId": "grok-box", "pendingTool": "Bash"})] == ["4", "1"],
+      grok.pending_options({"sessionId": "grok-box", "pendingTool": "Bash"}))
+grok.menus["grok-box"] = grok.approval_menu(box_agent)
+check("Grok 2.0：框上有「总是允许」时三个按钮都给",
+      [o["key"] for o in grok.pending_options({"sessionId": "grok-box", "pendingTool": "Bash"})] == ["4", "1", "2"])
+guse2 = [r for r in grok.usage(0) if r.get("model") == "grok-5"]
+check("Grok 2.0：用量按 usage.json 每轮的 modelUsage，输入减掉读缓存", len(guse2) == 1
+      and (guse2[0]["input"], guse2[0]["output"], guse2[0]["cacheRead"], guse2[0]["requests"]) == (150, 40, 50, 2), guse2)
 del os.environ["GROK_HOME"]
 
 print("\n== CodeBuddy / WorkBuddy 插件（plugins/codebuddy：sessions/<pid>.json + projects/*.jsonl + tmux；单独下发）")
@@ -3064,6 +3145,74 @@ if "cursor" in recipes:
           or (isinstance(cfresh, dict) and cfresh.get("ready") and "--resume" not in cfresh["argv"]
               and "abc-123_x" in cresumed["argv"] and recipes["cursor"].launch("/tmp", "x; rm -rf /") is None),
           (cfresh, cresumed))
+if "grok" in recipes:
+    # 12-08 Mac 真账号实测：Grok 停在确认框上时发消息，打字 + 回车选中了默认的「Yes, proceed」，被拦下的 rm 被放行。现在先拦住
+    gp = recipes["grok"]
+    # 插件拿到的 kl 是 create() 时给的对象（测试里是 watcher 全局的一份拷贝）：从 send 的闭包里取出来，换掉读屏、发字
+    gk = dict(zip(type(gp).send.__code__.co_freevars, (c.cell_contents for c in type(gp).send.__closure__)))["kl"]
+    g_old = (gk.term_screen, gk.tmux_send)
+    g_sent = []
+    try:
+        gp._pid = lambda sid: (1, "pane")
+        gk.tmux_send = lambda pid, text, keys, enter: g_sent.append(text)
+        gk.term_screen = lambda pane, lines=None: "  2 (●) Yes, proceed\n  3 (○) No, reject (type to add feedback)\n"
+        try:
+            gp.send("g-1", "再回复一个字", [])
+            g_msg = None
+        except RuntimeError as exc:
+            g_msg = str(exc)
+        check("Grok：屏幕上是确认框时不发消息、提示先在确认卡片里选", g_msg and "确认" in g_msg and not g_sent, (g_msg, g_sent))
+        gk.term_screen = lambda pane, lines=None: "  ❯ \n"
+        gp.approving["g-1"] = True
+        try:
+            gp.send("g-1", "x", [])
+            g_msg = None
+        except RuntimeError as exc:
+            g_msg = str(exc)
+        check("Grok：列表认出在等确认时也不发", g_msg and not g_sent, (g_msg, g_sent))
+        gp.approving["g-1"] = False
+        check("Grok：不在等确认时照常发", gp.send("g-1", "你好", []) == "已发送" and g_sent == ["你好"], g_sent)
+    finally:
+        gk.term_screen, gk.tmux_send = g_old
+        gp.__dict__.pop("_pid", None)
+        gp.approving.pop("g-1", None)
+if "cursor" in recipes:
+    if os.name != "nt":
+        # 12-08 Mac 实测：Cursor 命令行用着用着在后台换成 Grok Build 2.0，cursor-agent 链到 ~/.grok/bin/agent-host。这时起的是 Grok，Cursor 不再给配方（由 Grok 插件接手）
+        cg_root = tempfile.mkdtemp(prefix="kl-cursor-grok-")
+        cg_path = os.environ.get("PATH", "")
+        try:
+            os.makedirs(os.path.join(cg_root, ".grok", "bin")); os.makedirs(os.path.join(cg_root, "bin"))
+            os.makedirs(os.path.join(cg_root, "cursor-agent", "versions"))
+            for target in (os.path.join(cg_root, ".grok", "bin", "agent-host"), os.path.join(cg_root, "cursor-agent", "versions", "cursor-agent")):
+                with open(target, "w") as handle:
+                    handle.write("#!/bin/sh\n")
+                os.chmod(target, 0o755)
+            os.environ["PATH"] = os.path.join(cg_root, "bin") + os.pathsep + cg_path
+            os.symlink(os.path.join(cg_root, ".grok", "bin", "agent-host"), os.path.join(cg_root, "bin", "cursor-agent"))
+            check("配方 cursor：cursor-agent 已换成 Grok（链到 .grok/bin/agent-host）就不给配方", recipes["cursor"].launch("/tmp", None) is None)
+            os.remove(os.path.join(cg_root, "bin", "cursor-agent"))
+            os.symlink(os.path.join(cg_root, "cursor-agent", "versions", "cursor-agent"), os.path.join(cg_root, "bin", "cursor-agent"))
+            real = recipes["cursor"].launch("/tmp", None)
+            check("配方 cursor：还是 Cursor 自己的 cursor-agent 照常给", isinstance(real, dict) and real["argv"][0].endswith("cursor-agent"), real)
+        finally:
+            os.environ["PATH"] = cg_path
+            shutil.rmtree(cg_root, ignore_errors=True)
+    # Windows 的切换是换掉 cursor-agent.cmd 的内容（不是链接）：脚本里调 .grok\bin\agent-host.exe 就算已换成 Grok
+    sw = type(recipes["cursor"]).launch.__code__.co_freevars
+    sw_fn = dict(zip(sw, (c.cell_contents for c in type(recipes["cursor"]).launch.__closure__))).get("cli_command")
+    sw_fn = dict(zip(sw_fn.__code__.co_freevars, (c.cell_contents for c in sw_fn.__closure__))).get("switched_to_grok") if sw_fn and sw_fn.__closure__ else None
+    cw_root = tempfile.mkdtemp(prefix="kl-cursor-win-")
+    try:
+        with open(os.path.join(cw_root, "cursor-agent.cmd"), "w") as handle:
+            handle.write('@echo off\r\nset "CURSOR_INVOKED_AS=%~nx0"\r\n"%~dp0versions\\2026.12.01\\node.exe" "%~dp0versions\\2026.12.01\\index.js" %*\r\n')
+        with open(os.path.join(cw_root, "grok-launcher.cmd"), "w") as handle:
+            handle.write('@echo off\r\n"%USERPROFILE%\\.grok\\bin\\agent-host.exe" %*\r\n')
+        check("Cursor：Windows 启动脚本调 .grok\\bin\\agent-host.exe 算已换成 Grok，Cursor 自己的脚本不算",
+              sw_fn is not None and sw_fn(os.path.join(cw_root, "grok-launcher.cmd")) is True
+              and sw_fn(os.path.join(cw_root, "cursor-agent.cmd")) is False, sw_fn)
+    finally:
+        shutil.rmtree(cw_root, ignore_errors=True)
 
 # Codex 排队消息发送（新版桌面版、--no-daemon 终端，见 agent-integration.md（内部文档） 第八节）：往 queue_N.sqlite 加一行，
 # 持有会话的 Codex 取走就算发出。这里用一个线程冒充 Codex 取走

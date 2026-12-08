@@ -283,6 +283,10 @@ def create(kl):
 
     class ZCode(kl.AgentPlugin):
         name = "ZCode"
+        # 新任务面板里为什么不能新建（watcher 的 launchable 用）：ZCode 只有桌面应用，它的后台服务只对已有会话收消息，还没找到、也没实测新建会话的办法
+        new_task_note = "ZCode 是桌面应用，没有提供让其他应用新建会话的方式，请在 ZCode 里新建；建好后会出现在 Kiteline 里（使用 API Key 的模型还能回复和确认）"
+        new_task_note_en = ("ZCode is a desktop app and doesn't offer a way for other apps to start sessions. Start one in ZCode; it will then "
+                            "show up in Kiteline (sessions using an API-key model can also be replied to and approved).")
 
         def __init__(self):
             self.last = {}    # 会话 id → 推到的最新消息时间

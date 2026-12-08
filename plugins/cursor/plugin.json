@@ -1,7 +1,7 @@
 {
  "id": "cursor",
  "name": "Grok Build Desktop (Cursor)",
- "version": "1.0.5",
+ "version": "1.0.6",
  "summary": "Grok Build 桌面版（原 Cursor，11 月 30 日起改名）编辑器和命令行 agent：查看对话、状态和完整记录，从手机发消息、确认、拒绝和中断",
  "summaryEn": "Grok Build desktop app (formerly Cursor, renamed on Nov 30) editor and CLI agent: view chats, status and full history, and send, approve, reject or stop from your phone",
  "needs": [
@@ -110,6 +110,6 @@
   }
  ],
  "speaker": "Cursor",
- "notes": "Cursor 命令行不用 tmux 也能从手机操作了：新建任务时可选 Cursor 命令行，由 Kiteline 在后台运行（Mac、Linux）；Windows 上在命令行窗口里运行的也能回复、确认、中断和关闭。已在 Mac 和 Windows 11 上用 2026.12.01 版实测。中断改用它新版的 Ctrl+C，「跳过」会直接跳过这条命令。手机上的确认按钮在已发布的各版电脑端上都能用了（以前点「允许」等按钮可能提示「不支持的按键」）。 Cursor 命令行正在改名为 Grok Build，切换后由 Grok Build CLI 插件接手。",
- "notesEn": "You can now control the Cursor CLI from your phone without tmux: choose the Cursor CLI when creating a task and Kiteline runs it in the background (Mac, Linux); on Windows, a Cursor CLI running in a command-line window can be replied to, confirmed, interrupted and closed. Tested with version 2026.12.01 on Mac and Windows 11. Interrupting now uses its newer Ctrl+C, and Skip skips the command directly. Confirmation buttons on your phone now work with every released version of Kiteline on your computer (tapping Allow and similar buttons could previously say \"unsupported key\"). The Cursor CLI is being renamed Grok Build; after it switches, the Grok Build CLI plugin takes over."
+ "notes": "Cursor 命令行不用 tmux 也能从手机操作了：新建任务时可选 Cursor 命令行，由 Kiteline 在后台运行（Mac、Linux）；Windows 上在命令行窗口里运行的也能回复、确认、中断和关闭。已在 Mac 和 Windows 11 上用 2026.12.01 版实测。中断改用它新版的 Ctrl+C，「跳过」会直接跳过这条命令。手机上的确认按钮在已发布的各版电脑端上都能用了（以前点「允许」等按钮可能提示「不支持的按键」）。 Cursor 命令行正在改名为 Grok Build，切换后由 Grok Build CLI 插件接手：命令行在后台自动换成 Grok Build 2.0 后，新建任务改用 Grok Build CLI，不再误把它当成 Cursor 启动。",
+ "notesEn": "You can now control the Cursor CLI from your phone without tmux: choose the Cursor CLI when creating a task and Kiteline runs it in the background (Mac, Linux); on Windows, a Cursor CLI running in a command-line window can be replied to, confirmed, interrupted and closed. Tested with version 2026.12.01 on Mac and Windows 11. Interrupting now uses its newer Ctrl+C, and Skip skips the command directly. Confirmation buttons on your phone now work with every released version of Kiteline on your computer (tapping Allow and similar buttons could previously say \"unsupported key\"). The Cursor CLI is being renamed Grok Build; after it switches, the Grok Build CLI plugin takes over: once the command line has updated itself to Grok Build 2.0 in the background, new tasks use Grok Build CLI instead of wrongly starting it as Cursor."
 }

@@ -728,10 +728,10 @@ extension View {
     /// 成员面板的底：iOS 26 / macOS 26 起是液态玻璃，更早的系统用磨砂材质 + 细边
     @ViewBuilder
     fileprivate func drawerGlass<S: Shape>(in shape: S) -> some View {
-        if #available(iOS 26.0, macOS 26.0, *) {
+        if #available(iOS 26.0, macOS 26.0, *), Theme.liquidGlass {
             glassEffect(.regular, in: shape)
         } else {
-            background(.regularMaterial, in: shape)
+            background(Theme.floatFill, in: shape)
                 .overlay(shape.stroke(Color.primary.opacity(0.08), lineWidth: 0.6))
         }
     }

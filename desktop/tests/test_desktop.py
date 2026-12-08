@@ -64,6 +64,7 @@ check("别的来源不受影响（用换出来的新码）", pairing.check_code(
 print("== 技能（交给 watcher 装，这里只带开关）")
 os.environ["KITELINE_SKILL_TEST"] = "1"
 agent_skill.ENABLED, agent_skill.TEST_ENABLED, agent_skill.TODO_ENABLED, agent_skill.STAGE_ENABLED = True, False, True, True
+agent_skill.GIT_AUTO = False   # 「使用 Git 控制版本」（git）默认开，这几项只看技能本身
 env = agent_skill.local_env("/x/ccpulse-watch.py")
 check("开着的技能经 CCPULSE_SKILLS 带给 watcher", env.get("CCPULSE_SKILLS") == "screenshots,terminal,browser,todos,stages", str(env))
 check("远端：python 不是 python3 时告诉它", agent_skill.remote_env("python3.11").get("CCPULSE_PYTHON") == "python3.11")
@@ -73,6 +74,13 @@ agent_skill.SHRINK_IMAGES, agent_skill.COMPACT_WINDOW = True, agent_skill.compac
 check("节省 token 两项开着：和技能同一条通道带给 watcher（images、compact:<N>）", agent_skill.remote_env("python3") == {"CCPULSE_SKILLS": "images,compact:300000"})
 agent_skill.SHRINK_IMAGES, agent_skill.COMPACT_WINDOW = False, agent_skill.compact_window(12345)
 check("自动整理的窗口只认 20 万 / 30 万 / 40 万，别的当不设", agent_skill.COMPACT_WINDOW == 0 and agent_skill.remote_env("python3") == {"CCPULSE_SKILLS": "''"})
+# Claude Code 的两个插件（12-08 起由用户勾选）：关了带 nobridge / nousage 让 watcher 删掉；开着不带（老电脑端也不带 = 照旧装）
+agent_skill.BRIDGE_MOD, agent_skill.USAGE_MOD = False, True
+check("没勾后台送达插件：带 nobridge", agent_skill.remote_env("python3") == {"CCPULSE_SKILLS": "nobridge"})
+agent_skill.BRIDGE_MOD, agent_skill.USAGE_MOD = False, False
+check("两个插件都没勾：带 nobridge、nousage", agent_skill.remote_env("python3") == {"CCPULSE_SKILLS": "nobridge,nousage"})
+agent_skill.BRIDGE_MOD = agent_skill.USAGE_MOD = True
+agent_skill.GIT_AUTO = True
 os.environ.pop("KITELINE_SKILL_TEST")
 os.environ["KITELINE_CONFIG_DIR"] = os.environ.get("KITELINE_CONFIG_DIR") or "/tmp/kl-isolated"
 check("隔离的测试实例不带技能开关（不动真的技能目录）", agent_skill.local_env("/x/ccpulse-watch.py") == {})
@@ -2155,7 +2163,7 @@ def _vd_transcribe(path):
     return "都可以。"
 
 
-_vd_app = _VdNS(idle_close=_VdNS(touch=lambda keys: None), cfg=_VdNS(mobile={"submitOnSend": True}), transcribe=_vd_transcribe,
+_vd_app = _VdNS(idle_close=_VdNS(touch=lambda keys: None), desk=_VdNS(sent=lambda key: None), cfg=_VdNS(mobile={"submitOnSend": True}), transcribe=_vd_transcribe,
                 voices=_VdNS(save_audio=lambda audio, mime: "/nonexistent/vd.wav",
                              record=lambda key, text, duration, path, mime: {"id": "v%d" % len(_vd_sent)}))
 _vd_s = _VdNS(app=_vd_app, cap_check=lambda request: None, resolve=lambda request: (_VdNS(key="k1"), None), siblings=lambda record: 0,
@@ -2272,6 +2280,42 @@ check("项目列表不含隐藏的，hiddenProjects 里有它", [p["cwd"] for p 
 _hp_past = _pc_ag.past_sessions(_hp_ps)
 check("历史会话不列隐藏项目的", [i["cwd"] for i in _hp_past["sessions"]] == ["/home/u/her-blog"], _hp_past)
 check("点名要那个目录的照列", len(_pc_ag.past_sessions(_hp_ps, cwd="/home/u/his-app")["sessions"]) == 2)
+
+# 每小时检查更新按墙上时间算（12-08）：睡眠期间 time.sleep 不走，醒来后墙上时间已过了一小时，下一次一分钟内就查
+class _WkClock:
+    now = 1000000.0
+
+
+class _WkStop(Exception):
+    pass
+
+
+_wk_upd = _uh.Updater.__new__(_uh.Updater)
+_wk_upd.phase = "none"
+_wk_calls = []
+_wk_sleeps = []
+_wk_upd.check = lambda: _wk_calls.append(_WkClock.now)
+
+
+def _wk_sleep(seconds):
+    _wk_sleeps.append(seconds)
+    if len(_wk_sleeps) == 2:
+        _WkClock.now += 3 * 3600   # 第一次检查之后合盖睡了三小时：sleep(60) 只算醒着的一分钟
+    else:
+        _WkClock.now += seconds
+    if len(_wk_sleeps) > 4:
+        raise _WkStop()
+
+
+_wk_saved = (_uh.time.sleep, _uh.time.time)
+_uh.time.sleep, _uh.time.time = _wk_sleep, (lambda: _WkClock.now)
+try:
+    _wk_upd._loop()
+except _WkStop:
+    pass
+finally:
+    _uh.time.sleep, _uh.time.time = _wk_saved
+check("睡眠醒来后一分钟内补查一次更新（不必再醒着等满一小时）", len(_wk_calls) == 2 and max(_wk_sleeps[1:]) <= 60, (_wk_calls, _wk_sleeps))
 
 print("\n电脑端单元测试：%s" % ("全部通过" if not FAILED else "%d 项失败" % FAILED))
 sys.exit(1 if FAILED else 0)

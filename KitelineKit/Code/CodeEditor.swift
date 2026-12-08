@@ -224,7 +224,7 @@ struct CodeKeyBar: KLView {
             key(systemImage: "keyboard.chevron.compact.down") { controller.command("blur") }
         }
         .padding(.vertical, 4)
-        .background(.bar)
+        .background(Theme.barFill)
     }
 
     private func key(systemImage: String, action: @escaping () -> Void) -> some View {

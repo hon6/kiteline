@@ -454,13 +454,15 @@ struct GeneralPane: KLView {
                 Toggle("安装网页测试技能", isOn: binding(\.mobile.installTestSkill))
                 Toggle("安装待办与关键信息技能", isOn: binding(\.mobile.installTodoSkill))
                 Toggle("安装任务阶段技能", isOn: binding(\.mobile.installStageSkill))
+                Toggle("安装后台送达插件（Claude Code）", isOn: binding(\.mobile.installBridgeMod))
+                Toggle("安装额度记录插件（Claude Code）", isOn: binding(\.mobile.installUsageMod))
                 KLLabeledContent("其他编程 agent") {
                     Button("在「插件」中管理") { SettingsWindowController.shared.show(tab: .plugins) }
                 }
             } header: {
                 Text("Agent 集成")
             } footer: {
-                Text("技能会装给这台电脑和远端电脑上的各个编程 agent（Claude Code、Codex、OpenCode、DeepSeek Harness 等）。截图技能使 agent 回复时尽量附带相关截图；网页测试技能使 agent 完成网页功能后在浏览器中实际操作一遍，并发来带截图的测试报告；待办与关键信息技能使 agent 把需要以后处理的事加入待办，并把账号、密码等关键信息单独发来，方便收藏；任务阶段技能使 agent 按任务的实际做法规划步骤，并在进入每一步时主动报告，会话列表据此显示「2/4 开发中」；Claude Code 进入下一步却没有报告时，Kiteline 会提醒它补报（未安装时按 agent 的操作自动识别）。各 agent 的接入、开关和兼容情况在「插件」页查看和管理。")
+                Text("技能会装给这台电脑和远端电脑上的各个编程 agent（Claude Code、Codex、OpenCode、DeepSeek Harness 等）。截图技能使 agent 回复时尽量附带相关截图；网页测试技能使 agent 完成网页功能后在浏览器中实际操作一遍，并发来带截图的测试报告；待办与关键信息技能使 agent 把需要以后处理的事加入待办，并把账号、密码等关键信息单独发来，方便收藏；任务阶段技能使 agent 按任务的实际做法规划步骤，并在进入每一步时主动报告，会话列表据此显示「2/4 开发中」；Claude Code 进入下一步却没有报告时，Kiteline 会提醒它补报（未安装时按 agent 的操作自动识别）。后台送达插件让手机发来的消息和确认直接交给 Claude Code 会话，不切换窗口（未安装时切到 VS Code 或终端送达）；额度记录插件在每次回复后记下 Claude Code 的 5 小时和每周额度（未安装时看不到）。各 agent 的接入、开关和兼容情况在「插件」页查看和管理。")
                     .foregroundStyle(.secondary)
             }
             Section {

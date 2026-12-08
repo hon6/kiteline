@@ -722,7 +722,7 @@ struct IDELayout: KLView {
         }
         .padding(.horizontal, 12)
         .frame(height: 28)
-        .background(.bar)
+        .background(Theme.barFill)
         .confirmationDialog(L("电脑上的「%@」在你打开之后被修改过（可能是 Claude 改的）", CodePaths.name(path)),
                             isPresented: Binding(get: { session?.conflict == true }, set: { if !$0 { session?.conflict = false } }), titleVisibility: .visible) {
             Button("用我的版本覆盖", role: .destructive) { Task { await session?.save(from: ws.editor, id: tab.id, force: true) } }
@@ -734,7 +734,7 @@ struct IDELayout: KLView {
     private func diffBar(_ payload: DiffPayload) -> some View {
         DiffToolbar(key: ws.key, payload: payload, editor: ws.editor, split: Binding(get: { ws.split }, set: { ws.split = $0; ws.render(payload) }),
                     wide: true, openFile: payload.mode == "commit" ? nil : { ws.openFile(payload.path) }) { await ws.reloadActiveDiff() }
-            .background(.bar)
+            .background(Theme.barFill)
     }
 }
 

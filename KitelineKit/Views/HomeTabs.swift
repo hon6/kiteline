@@ -617,6 +617,9 @@ private struct SceneCard<Icon: View>: KLView {
 extension EnvironmentValues {
     /// 底部是自己画的悬浮 Tab 栏（iOS 26 以前）：各页签第一层藏起系统 Tab 栏、底下给悬浮栏留出位置
     @Entry var legacyTabBar = false
+    /// 自己画的悬浮 Tab 栏本身（MainView 给）：挂在各页签第一层页面上，跟着页面走——推进对话等页面时，
+    /// 新页面整页滑进来把它和列表一起盖住（12-08 用户真机：原来浮在最上层，推页面时在新页面上面往下滑走，看着一跳）
+    @Entry var legacyTabBarView: AnyView? = nil
 }
 
 /// iOS 18～25 的系统 Tab 栏是贴底的一整条，和 iOS 26 的悬浮液态玻璃差得远（11-30：低版本效果没变化，至少要和小程序一样）。
@@ -740,7 +743,7 @@ struct LegacyTabBar: KLView {
     /// 玻璃底：磨砂 + 半透明底色 + 细边 + 顶上一道高光（iOS 26 液态玻璃的边缘）
     @ViewBuilder
     private var glass: some View {
-        if #available(iOS 26.0, *) {
+        if #available(iOS 26.0, *), Theme.liquidGlass {
             // iOS 26 起（开了工单时也用这条）：系统的液态玻璃，和系统 Tab 栏一个质感
             Capsule().fill(.clear).glassEffect(.regular, in: Capsule())
         } else {
@@ -750,7 +753,7 @@ struct LegacyTabBar: KLView {
 
     private var legacyGlass: some View {
         ZStack {
-            Capsule().fill(.regularMaterial)
+            Capsule().fill(Theme.floatFill)
             Capsule().fill(dark ? Color(red: 30 / 255, green: 30 / 255, blue: 32 / 255).opacity(0.6) : Color(red: 249 / 255, green: 249 / 255, blue: 251 / 255).opacity(0.6))
         }
         .overlay(Capsule().strokeBorder(dark ? Color.white.opacity(0.10) : Color.black.opacity(0.08), lineWidth: 0.5))
@@ -816,6 +819,7 @@ struct LegacyTabBar: KLView {
 /// 页签第一层挂这个：用自己画的 Tab 栏时藏起系统 Tab 栏、底下给悬浮栏留位置（推进去的页面不挂，系统那边本来就藏着）
 struct LegacyTabRoot: ViewModifier {
     @Environment(\.legacyTabBar) private var on
+    @Environment(\.legacyTabBarView) private var bar
 
     func body(content: Content) -> some View {
         if on {
@@ -824,6 +828,7 @@ struct LegacyTabRoot: ViewModifier {
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     Color.clear.frame(height: LegacyTabBar.reserve).allowsHitTesting(false)
                 }
+                .overlay { bar }
         } else {
             content
         }

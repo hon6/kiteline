@@ -28,8 +28,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         // 新版界面各栏让出标题栏用的高度（TitlebarInset 不能自己来问 shared，见那里）
         let band = window.frame.height - window.contentLayoutRect.maxY
         if band > 20 { TitlebarInset.band = band }
-        // 窗口顶上飞的纸鸢（透明子窗口，窗口出现时自动挂上）
-        KiteOverlay.shared.attach(to: window)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -203,8 +201,6 @@ struct MainChrome: KLViewModifier {
 
     func klBody(content: Content) -> some View {
         content
-        // 会话之间互发消息：纸鸢从发信会话飞到收信会话（开在分屏里时在标签之间飞），侧栏左边的风筝线连起最近有往来的会话
-        .overlay { KitelineKit.PeerStageView(order: model.filtered.map(\.id)) }
         // 会话浏览器放到「整个应用 / 全屏」：盖满整个窗口
         .overlay { KitelineKit.BrowserAppView() }
         // 系统翻译的常驻宿主（看不见）：对话里所有消息的系统翻译排队交给它
@@ -334,6 +330,11 @@ struct SidebarView: KLView {
             }
         }
         .listStyle(.sidebar)
+        // 不透明的侧栏底（12-08 去掉系统侧栏的半透明材质：透出桌面要实时模糊，显卡差的机器上拖窗口、滚动会卡）
+        .klScrollContentBackground(.hidden)
+        .background(SideColumnShade().ignoresSafeArea())
+        // macOS 26 起列表顶边那层模糊（标题栏 + 搜索框那一带的滚动口袋）也不要：不然顶上一条和下面颜色不一样（12-08 截图）
+        .modifier(SidebarNoTopEdge())
         .overlay {
             if model.filtered.isEmpty && !model.query.isEmpty {
                 KLUnavailableView("没有匹配的会话", systemImage: "magnifyingglass")
@@ -684,15 +685,6 @@ struct SidebarChrome: KLViewModifier {
 
     func klBody(content: Content) -> some View {
         content
-            // 把侧栏宽度报给顶上的纸鸢（它飞在侧栏这一段上方；侧栏收起时不飞）。只报出去、不参与排版，不会互相撑
-            .background {
-                GeometryReader { geometry in
-                    Color.clear
-                        .onAppear { KiteOverlay.shared.sidebarWidth = geometry.size.width }
-                        .klOnChange(of: geometry.size.width) { _, width in KiteOverlay.shared.sidebarWidth = width }
-                }
-            }
-            .onDisappear { KiteOverlay.shared.sidebarWidth = 0 }
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Button { model.newTask() } label: { Label("新任务", systemImage: "square.and.pencil") }
@@ -788,6 +780,13 @@ struct SidebarRowHighlight: KLViewModifier {
             .onTapGesture(perform: select)
             .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
             .accessibilityAction(.default, select)
+    }
+}
+
+/// 侧栏列表不要 macOS 26 顶边的模糊（同对话页的 NoTopEdgeEffect）：侧栏底已经是实色，顶上那层模糊只会让标题栏、搜索框一带颜色不一样，还白占显卡
+struct SidebarNoTopEdge: KLViewModifier {
+    func klBody(content: Content) -> some View {
+        if #available(macOS 26, *) { content.scrollEdgeEffectHidden(true, for: .top) } else { content }
     }
 }
 
@@ -999,7 +998,7 @@ private struct SidebarTile: KLView {
                                     .offset(x: 6, y: -6)
                             }
                         }
-                    Spacer(minLength: 6)
+                    Spacer(minLength: compact ? 2 : 6)
                     if !value.isEmpty {
                         HStack(alignment: .firstTextBaseline, spacing: 2) {
                             Text(value).font(.app(size: compact ? 15 : 18, weight: .bold).monospacedDigit()).foregroundStyle(valueColor ?? .primary)
@@ -1014,8 +1013,11 @@ private struct SidebarTile: KLView {
                 }
                 .lineLimit(1)
             }
-            .padding(10)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            // 一行四个小格（开了工单）时每格只分到 60 点左右：内边距收一点，格子允许压到比内容的理想宽度窄，
+            // 不然整行被撑宽、往左溢出，和上面的卡片对不齐（12-08 截图）
+            .padding(.horizontal, compact ? 8 : 10)
+            .padding(.vertical, 10)
+            .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(selected ? Color.tarsBrand.opacity(0.16) : Color.primary.opacity(hovering ? 0.08 : 0.05), in: shape)
             .overlay { if selected { shape.strokeBorder(Color.tarsBrand.opacity(0.4), lineWidth: 1) } }
             .contentShape(shape)
@@ -1130,7 +1132,6 @@ struct SessionRow: KLView {
         HStack(alignment: .top, spacing: 10) {
             if avatar {
                 SessionAvatar(key: item.id, title: item.title, activity: item.activity, size: 34)
-                    .tarsPeerAnchor(item.id)
                     .padding(.top, 1)
             }
             VStack(alignment: .leading, spacing: 2) {

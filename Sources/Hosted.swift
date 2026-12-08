@@ -282,11 +282,14 @@ enum Hosted {
                 } else {
                     message = sessionId == nil ? "已在后台新建会话，内容已填入输入框" : "已在后台恢复对话，内容已填入输入框"
                 }
+                // Windows 电脑：别家命令行 agent 开在一个最小化的终端窗口里（watcher 的 win_console_start），不是后台
+                let console = reply["console"] as? Bool == true
+                let shown = console ? (submitted ? "已在电脑上新开终端窗口运行并提交" : "已在电脑上新开终端窗口运行") : message
                 Log.write("新会话：后台会话 \(reply["hosted"] as? String ?? "?") 已就绪（\(reply["sessionId"] as? String ?? "")）")
                 if agent == nil { setIssue(source.id, nil) }
                 // 这个项目有会话在后台了：它那个最小化着、里面没有会话的 VS Code 窗口用不着了（见 EditorWindows）
                 EditorWindows.settle(.started, cwd: cwd, sourceId: source.id)
-                completion(.success(NewSession.Outcome(ok: true, submitted: submitted, openedWindow: false, message: message,
+                completion(.success(NewSession.Outcome(ok: true, submitted: submitted, openedWindow: false, message: shown,
                                                        sessionId: reply["sessionId"] as? String)))
             case .failure(let error):
                 Log.write(agent == nil ? "新会话：后台启动失败（\(error.description)），改在 VS Code 中打开"
@@ -316,32 +319,44 @@ enum Hosted {
 
     /// 新任务里能选的别家 agent（这台电脑上装着、插件给了后台启动的配方）。老版本 watcher、Windows 电脑返回空
     /// 装了哪几家很少变：上次的结果先回，超过 60 秒的在后台再问一次换掉（新任务面板每次打开都等它太慢，11-20 反馈）。只在主线程读写
-    private static var launchableCache: [String: (at: Date, agents: [[String: Any]])] = [:]
+    private static var launchableCache: [String: (at: Date, reply: [String: Any])] = [:]
     private static var launchableRefreshing: Set<String> = []
 
     static func launchable(sourceId: String, completion: @escaping ([[String: Any]]) -> Void) {
+        launchInfo(sourceId: sourceId) { completion($0["agents"] as? [[String: Any]] ?? []) }
+    }
+
+    /// 那台电脑的新任务 Agent 列表（watcher 的 launchable 原样）：agents 能新建的别家、claude 有没有装 Claude Code、
+    /// unavailable 装了却新建不了的和原因。老版本 watcher 没有 claude / unavailable：调用方按「有 Claude Code」处理
+    /// 离屏自测（--render newtask，TARS_RENDER_LAUNCH）：当作每台电脑都这样回
+    static var selfTestReply: [String: Any]?
+
+    static func launchInfo(sourceId: String, completion: @escaping ([String: Any]) -> Void) {
+        if let selfTestReply { completion(selfTestReply); return }
         guard Thread.isMainThread else {
-            DispatchQueue.main.async { launchable(sourceId: sourceId, completion: completion) }
+            DispatchQueue.main.async { launchInfo(sourceId: sourceId, completion: completion) }
             return
         }
         guard let connection = AppState.shared.source(withId: sourceId), connection.state.isLive,
-              connection.hostFeatures.contains("hosted_agents") else { completion([]); return }
+              connection.hostFeatures.contains("hosted_agents") || connection.hostFeatures.contains("launch_info") else {
+            completion(["agents": []]); return
+        }
         if let hit = launchableCache[sourceId], Date().timeIntervalSince(hit.at) < Projects.cacheMaxAge {
-            completion(hit.agents)
+            completion(hit.reply)
             guard Date().timeIntervalSince(hit.at) > Projects.cacheFresh, !launchableRefreshing.contains(sourceId) else { return }
             launchableRefreshing.insert(sourceId)
             connection.request(["cmd": "launchable"], timeout: 25) { result in
                 launchableRefreshing.remove(sourceId)
-                if case .success(let reply) = result, let agents = reply["agents"] as? [[String: Any]] {
-                    launchableCache[sourceId] = (Date(), agents)
+                if case .success(let reply) = result, reply["agents"] is [[String: Any]] {
+                    launchableCache[sourceId] = (Date(), reply)
                 }
             }
             return
         }
         connection.request(["cmd": "launchable"], timeout: 25) { result in
-            guard case .success(let reply) = result, let agents = reply["agents"] as? [[String: Any]] else { completion([]); return }
-            launchableCache[sourceId] = (Date(), agents)
-            completion(agents)
+            guard case .success(let reply) = result, reply["agents"] is [[String: Any]] else { completion(["agents": []]); return }
+            launchableCache[sourceId] = (Date(), reply)
+            completion(reply)
         }
     }
 

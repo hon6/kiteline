@@ -108,7 +108,7 @@ enum Readiness {
                           level: remote.online ? "ok" : "warn",
                           detail: !AppState.shared.config.mobile.remoteEnabled ? "未开启：手机仅能在同一 Wi-Fi 下连接"
                               : (remote.online ? (ownRelay ? "已连接自建中继" : "已连接 Kiteline 中继")
-                                 : "尚未连接中继：\(remote.error ?? remote.state)"),
+                                 : remote.error.map { "尚未连接中继：\($0)" } ?? (remote.state == "starting" ? "正在连接中继…" : "尚未连接中继：远程访问组件未启动")),
                           fix: "在电脑上打开「Kiteline 设置 → 远程访问」并开启；无法连接时请查看该页日志"))
 
         // Mac 会不会自动睡眠：睡着时手机连不上

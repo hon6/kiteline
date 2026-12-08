@@ -1123,7 +1123,7 @@ struct CopyCorner: KLViewModifier {
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(copied ? Theme.added : Color.secondary)
                             .frame(width: 26, height: 24)
-                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .background(Theme.floatFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.primary.opacity(0.1)))
                             .contentShape(Rectangle())
                     }

@@ -42,6 +42,8 @@ struct NewSessionPage: KLView {
     @State private var gitState: Bool?
     @State private var useGit = true
     @State private var agents: [ComposeTask.LaunchableAgent] = []
+    /// 那台电脑有没有 Claude Code（没有就不列它，默认选第一个能新建的）
+    @State private var hasClaude = true
     @State private var agent = "claude-code"
     // 输入框下面那排（同对话页、Mac 新会话标签）：权限模式、模型、思考等级、Ultracode、目标；空 = 照 Claude Code 的默认。
     // 发的时候 launch 带给电脑端（后台运行时当 claude 的启动参数），没带上的等会话出来再切（AppModel.planLaunch）
@@ -241,8 +243,8 @@ struct NewSessionPage: KLView {
                 Text("Agent")
                 Spacer(minLength: 8)
                 Picker("Agent", selection: $agent) {
-                    Text(verbatim: "Claude Code").tag("claude-code")
-                    ForEach(agents) { Text(verbatim: $0.name).tag($0.id) }
+                    if hasClaude { Text(verbatim: "Claude Code").tag("claude-code") }
+                    ForEach(agents) { Text(verbatim: $0.label).tag($0.id) }
                 }
                 .pickerStyle(.menu).labelsHidden()
             }
@@ -316,6 +318,7 @@ struct NewSessionPage: KLView {
         if scheduled {
             return L("到达设定时间后，Kiteline 将在该项目的 VS Code 窗口中新建会话并发送任务（电脑需保持开机；因睡眠错过的任务会在 1 小时内补执行）。")
         }
+        if let reason = otherAgent?.reason { return reason }
         if let otherAgent {
             return otherAgent.viaUI ? L("将在电脑上的 %@ 中新建任务并发送（会短暂切到 %@）", otherAgent.name, otherAgent.name)
                 : L("将在电脑后台运行 %@，可在手机上查看和操作", otherAgent.name)
@@ -377,7 +380,7 @@ struct NewSessionPage: KLView {
                         .overlay(alignment: .top) { if index > 0 { Divider().padding(.leading, 62) } }
                     }
                     if shown.isEmpty {
-                        Text(all.isEmpty ? "暂无使用过 Claude Code 的项目" : "无匹配的项目").font(.ui(.subheadline)).foregroundStyle(.secondary)
+                        Text(all.isEmpty ? "暂无项目。" : "无匹配的项目").font(.ui(.subheadline)).foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity).padding(16)
                     }
                     if model.hostFeatures.contains("dirs") {
@@ -824,10 +827,13 @@ struct NewSessionPage: KLView {
             gitState = canIsolate || info["repo"] as? String != nil
             useGit = info["gitDefault"] as? Bool ?? true
         }
-        agents = ((reply?["agents"] as? [[String: Any]]) ?? []).compactMap { row in
-            guard let id = row["id"] as? String, !id.isEmpty, id != "claude-code" else { return nil }
-            return ComposeTask.LaunchableAgent(id: id, name: row["name"] as? String ?? id, viaUI: row["via"] as? String == "ui")
-        }
+        (hasClaude, agents) = ComposeTask.LaunchableAgent.parse(reply)
+        if !hasClaude { agent = agents.first { $0.reason == nil }?.id ?? "claude-code" }
+
+        #if SNAPSHOT
+        // 截图版点不了选单：TARS_DEMO_AGENT 预选某家（看「无法新建」的说明）
+        if let want = ProcessInfo.processInfo.environment["TARS_DEMO_AGENT"], agents.contains(where: { $0.id == want }) { agent = want }
+        #endif
     }
 
     // MARK: 发送
@@ -841,6 +847,7 @@ struct NewSessionPage: KLView {
         }
         let prompt = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty || (!scheduled && !attachments.isEmpty) || (claudeTune && launchGoal != nil) else { model.flash(L("请先填写任务内容")); focused = true; return }
+        if let reason = otherAgent?.reason { model.flash(reason); return }
         let images = scheduled ? [] : attachments
         let key = draftKey
         Haptics.tap()

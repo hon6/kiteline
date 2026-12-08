@@ -926,7 +926,7 @@ struct ProjectsView: KLView {
                             Button { setHidden(p, true) } label: { Label("隐藏项目", systemImage: "eye.slash") }
                         }
                 }
-                if loaded, failed == nil, shown.isEmpty { PageNote(text: projects.isEmpty ? L("暂无使用过 Claude Code 的项目。") : L("无符合条件的项目。")) }
+                if loaded, failed == nil, shown.isEmpty { PageNote(text: projects.isEmpty ? L("暂无项目。") : L("无符合条件的项目。")) }
                 if let failed, projects.isEmpty { LoadFailed(error: failed) { await load() }.padding(.top, 40) }
                 ForEach(errors, id: \.self) { PageNote(text: $0) }
                 if !hidden.isEmpty { hiddenSection }
@@ -1202,15 +1202,15 @@ extension View {
     @ViewBuilder
     func pageGlass<S: InsettableShape>(in shape: S) -> some View {
         #if os(iOS)
-        if #available(iOS 26.0, *) {
+        if #available(iOS 26.0, *), Theme.liquidGlass {
             // 玻璃垫在后面单独一层（11-29）：直接挂在内容上，玻璃会把里面纯色的图形（Agent 标志等）渲染成半透明的灰
             self.background { Color.clear.glassEffect(.regular, in: shape) }
         } else {
-            self.background(.regularMaterial, in: shape)
+            self.background(Theme.floatFill, in: shape)
                 .overlay(shape.strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
         }
         #else
-        self.background(.regularMaterial, in: shape)
+        self.background(Theme.floatFill, in: shape)
             .overlay(shape.strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
         #endif
     }
@@ -2023,14 +2023,14 @@ struct SelectionGlass<S: InsettableShape>: View {
         let dark = scheme == .dark
         Group {
             #if os(iOS)
-            if #available(iOS 26.0, *) {
+            if #available(iOS 26.0, *), Theme.liquidGlass {
                 shape.fill(Theme.claude.opacity(dark ? 0.16 : 0.1))
                     .glassEffect(.regular.tint(Theme.claude.opacity(dark ? 0.2 : 0.14)), in: shape)
             } else {
-                shape.fill(.thickMaterial).overlay(shape.fill(Theme.claude.opacity(dark ? 0.18 : 0.12)))
+                shape.fill(Theme.thickFloatFill).overlay(shape.fill(Theme.claude.opacity(dark ? 0.18 : 0.12)))
             }
             #else
-            shape.fill(.thickMaterial).overlay(shape.fill(Theme.claude.opacity(dark ? 0.18 : 0.12)))
+            shape.fill(Theme.thickFloatFill).overlay(shape.fill(Theme.claude.opacity(dark ? 0.18 : 0.12)))
             #endif
         }
         // 11-29 反馈：选中色要留着——玻璃上叠淡品牌色底 + 品牌色细边

@@ -182,6 +182,18 @@ public final class ProjectSpaces: KLObservable {
     /// 这个项目有没有存着的一套
     public func hasLayout(_ project: String) -> Bool { layouts[project] != nil || project == active }
 
+    /// 开着标签（会话详情、文件、新会话草稿）的项目 id：正显示的那套看分屏，别的看存着的那份。
+    /// 顶上那排项目只列这些和有会话在跑的（12-08 反馈：没打开的不要显示）。按存着的几份缓存，界面重画时不用每次都解一遍
+    public var tabbed: Set<String> {
+        var result: Set<String> = []
+        if !active.isEmpty, !panes.keys.isEmpty { result.insert(active) }
+        if tabbedCache?.layouts != layouts {
+            tabbedCache = (layouts, Set(layouts.filter { !ChatPanes.tabs(in: $0.value).isEmpty }.keys))
+        }
+        return result.union(tabbedCache?.ids.filter { $0 != active && $0 != "" && $0 != "\u{1}" } ?? [])
+    }
+    private var tabbedCache: (layouts: [String: Data], ids: Set<String>)?
+
     /// 项目从顶上那排关掉了：它那一套也扔掉（再打开时重新开）
     public func forget(_ project: String) {
         guard project != active else { return }

@@ -59,25 +59,18 @@ public sealed class MainWindow : Window
             ExtendClientAreaToDecorationsHint = true;
             ExtendClientAreaChromeHints = ExtendClientAreaChromeHints.PreferSystemChrome;
             ExtendClientAreaTitleBarHeightHint = TitlebarHeight;
-            // 窗口底用系统材质（同 Mac 的液态玻璃侧栏）：亚克力透出后面并模糊，其次云母。
-            // Windows 10（亚克力拖动窗口会卡）、关了透明效果、没有显卡加速（虚拟机、远程桌面：系统只画一块灰底）时不透明
-            if (WindowChrome.WindowsGlass)
-            {
-                TransparencyLevelHint = [WindowTransparencyLevel.AcrylicBlur, WindowTransparencyLevel.Mica, WindowTransparencyLevel.None];
-                Background = Brushes.Transparent;
-            }
-            else this.Res(BackgroundProperty, "Window");
+            // 窗口底不透明（12-08 去掉亚克力 / 云母：显卡差的机器上拖窗口、滚动都卡）
+            this.Res(BackgroundProperty, "Window");
         }
         else if (WindowChrome.Custom)
         {
             SystemDecorations = SystemDecorations.None;
-            TransparencyLevelHint = [WindowTransparencyLevel.Blur, WindowTransparencyLevel.Transparent, WindowTransparencyLevel.None];
+            // 只为圆角和外圈阴影要透明（里面全是不透明底色）；不要模糊
+            TransparencyLevelHint = [WindowTransparencyLevel.Transparent, WindowTransparencyLevel.None];
             Background = Brushes.Transparent;
         }
         else this.Res(BackgroundProperty, "Window");
 
-        // 模糊壁纸要跟着窗口在屏幕上的位置取
-        PositionChanged += (_, _) => { if (SidebarGlass.Current == SidebarGlass.Mode.Wallpaper) glass.InvalidateVisual(); };
         // 有新版本时的绿色箭头在侧栏底栏里（SidebarFooter）；装好了弹窗问要不要现在重启
         // 发现新版本（自己的 / 手机端的）：后台说该弹了就自动弹一次（不抢焦点）。主窗口换语言会重搭：先摘掉再挂，不重复
         UpdateState.Shared.Ready -= UpdateDialog.Open;
@@ -96,14 +89,13 @@ public sealed class MainWindow : Window
         Opened += (_, _) =>
         {
             WindowChrome.RoundCorners(this);
-            UpdateGlass();
             UpdateFrame();
             // 第一次打开（还没配过手机）：四步新手引导，压在主窗口上面
             OnboardingWindow.ShowOnFirstLaunch();
             // 第一次打开主窗口：弹一次「多 Agent 协作」教程（新手引导开着时等它走完）
             TeamGuideWindow.ShowOnce();
         };
-        PropertyChanged += (_, e) => { if (e.Property == ActualTransparencyLevelProperty) UpdateGlass(); };
+        PropertyChanged += (_, e) => { if (e.Property == ActualTransparencyLevelProperty) UpdateFrame(); };
 
         main.PropertyChanged += SelectionChanged;
         main.NewTaskRequested += () => NewTaskSheet.Open(main.NewTaskPreset);
@@ -124,13 +116,13 @@ public sealed class MainWindow : Window
         Lang.Changed += () =>
         {
             Build();
-            UpdateGlass();
+            UpdateFrame();
         };
         // 换了经典 / 新版界面：整个窗口重搭（右边的会话分屏是同一份数据，不重开会话）
         Layout.Changed += () =>
         {
             Build();
-            UpdateGlass();
+            UpdateFrame();
         };
         KeyDown += OnKey;
         // 切到别的程序再切回来（投递把 VS Code 切到前台又还回来、Alt+Tab）：Avalonia 不会把键盘焦点还给原来的输入框，
@@ -171,8 +163,6 @@ public sealed class MainWindow : Window
         };
         sidebarPanel = sidebar;
         Grid.SetColumn(sidebar, 0);
-        // 顶上飞的纸鸢（透明小窗口挂在主窗口上沿，同 Mac 版）
-        KiteOverlay.Attach(this, sidebar);
         // 拖动改宽度的把手铺满面板和右边内容之间的空隙（透明）
         var splitter = new GridSplitter
         {
@@ -215,7 +205,6 @@ public sealed class MainWindow : Window
         var side = new RailSidebar();
         sidebarPanel = side;
         Grid.SetColumn(side, 0);
-        KiteOverlay.Attach(this, side);
         var splitter = new GridSplitter
         {
             Width = 5, MinWidth = 0, Margin = new Thickness(-3, 0, 0, 0), HorizontalAlignment = HorizontalAlignment.Left, Background = Brushes.Transparent,
@@ -316,28 +305,6 @@ public sealed class MainWindow : Window
         bar.VerticalAlignment = VerticalAlignment.Top;
         bar.HorizontalAlignment = HorizontalAlignment.Left;
         return bar;
-    }
-
-    /// 系统给了什么透明效果 → 侧栏用哪种玻璃
-    void UpdateGlass()
-    {
-        var level = ActualTransparencyLevel;
-        // Linux 上只有 KDE 真有窗口模糊（GNOME 报了 Blur 也只是透明）
-        var realBlur = level == WindowTransparencyLevel.AcrylicBlur || level == WindowTransparencyLevel.Mica
-            || (level == WindowTransparencyLevel.Blur && (!OperatingSystem.IsLinux() || (Environment.GetEnvironmentVariable("XDG_CURRENT_DESKTOP") ?? "").Contains("KDE", StringComparison.OrdinalIgnoreCase)));
-        if (realBlur)
-            SidebarGlass.Use(SidebarGlass.Mode.System);
-        else if ((level == WindowTransparencyLevel.Transparent || level == WindowTransparencyLevel.Blur) && OperatingSystem.IsLinux())
-        {
-            SidebarGlass.Use(SidebarGlass.Mode.Wallpaper);
-            if (Screens.ScreenFromWindow(this) is { } screen) Wallpaper.Load(screen.Bounds.Size, ActualThemeVariant == Avalonia.Styling.ThemeVariant.Dark);
-        }
-        else
-        {
-            SidebarGlass.Use(SidebarGlass.Mode.Opaque);
-            if (!OperatingSystem.IsLinux()) this.Res(BackgroundProperty, "Window");
-        }
-        UpdateFrame();
     }
 
     bool Rounded => WindowState == WindowState.Normal && ActualTransparencyLevel != WindowTransparencyLevel.None;
@@ -445,7 +412,6 @@ public sealed class MainWindow : Window
         UpdateWorldButtons();
         var collapsed = on && main.SidebarCollapsed;
         foreach (var c in new[] { sidebarPanel, sidebarSplitter }) if (c is not null) c.IsVisible = !collapsed;
-        KiteOverlay.Shared?.Refresh();
         sidebarColumn.MinWidth = collapsed ? 0 : SidebarMin;
         sidebarColumn.Width = new GridLength(collapsed ? 0 : SidebarColumnWidth);
     }

@@ -286,7 +286,7 @@ struct StatusBar: KLView {
         .frame(maxWidth: .infinity)
         // 选了 VS Code 配色方案：状态栏用方案的底和字（Dark+ / Light+ 是那条蓝的）
         .foregroundStyle(Look.shared.scheme?.statusFgColor ?? Color.secondary)
-        .background { if let scheme = Look.shared.scheme { scheme.statusBarColor } else { Rectangle().fill(.bar) } }
+        .background { if let scheme = Look.shared.scheme { scheme.statusBarColor } else { Rectangle().fill(Color(nsColor: .windowBackgroundColor)) } }
         .overlay(alignment: top ? .bottom : .top) { Rectangle().fill(Color.primary.opacity(0.1)).frame(height: 1) }
         .onAppear { perf.start() }
         .onDisappear { perf.stop() }
@@ -502,8 +502,6 @@ struct NewLayoutRoot: KLView {
             if !model.statusOnTop { StatusBar(model: model) }
         }
         .id(model.layoutEpoch)
-        // 导航栏收起时纸鸢不再飞在它上方；展开时导航栏出现会自己报宽度
-        .klOnChange(of: navFolded) { _, folded in if folded { KiteOverlay.shared.sidebarWidth = 0 } }
         // 各栏宽度：默认侧栏取最窄（导航栏 290、文件 / 会话栏 230，11-21 起的默认宽度），拖过就按栏记住（换界面、进出数据流、重启都不变）
         .background(SplitWidths(columns: columns.filter { column in
             !(!column.contains("nav") && !column.contains("tabs") && collapse.has("column." + column.joined(separator: ",")))
@@ -597,15 +595,6 @@ struct NewLayoutRoot: KLView {
         case "nav":
             RailSidebar(model: model, below: below)
                 .frame(minHeight: 180, maxHeight: .infinity)
-                // 纸鸢飞在最左一栏上方：导航栏在最左时报宽度给它，不在最左就不飞
-                .background {
-                    GeometryReader { geo in
-                        Color.clear
-                            .onAppear { KiteOverlay.shared.sidebarWidth = first ? geo.size.width : 0 }
-                            .klOnChange(of: geo.size.width) { _, width in KiteOverlay.shared.sidebarWidth = first ? width : 0 }
-                            .klOnChange(of: first) { _, now in KiteOverlay.shared.sidebarWidth = now ? geo.size.width : 0 }
-                    }
-                }
         case "tabs":
             ProjectSplit(model: model).frame(minHeight: 220, maxHeight: .infinity)
         default:

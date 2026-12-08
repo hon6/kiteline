@@ -323,7 +323,7 @@ struct InboundShareView: KLView {
             }
             if projects == nil { loadingRows }
             else if shown.isEmpty {
-                Text(loadError ?? (projects?.isEmpty == true ? L("暂无使用过 Claude Code 的项目") : L("无匹配的项目"))).foregroundStyle(.secondary)
+                Text(loadError ?? (projects?.isEmpty == true ? L("暂无项目。") : L("无匹配的项目"))).foregroundStyle(.secondary)
             }
         } footer: {
             Text("在所选项目中新建 Claude Code 会话，并把文件和说明作为第一条消息发送。")

@@ -181,7 +181,7 @@ struct TerminalPanel: KLView {
         }
         .padding(12)
         .frame(maxWidth: 420)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(Theme.floatFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
         .padding(10)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)

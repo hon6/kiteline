@@ -137,11 +137,26 @@ final class Updater: ObservableObject {
         if AppConfig.isolated && env["CCPULSE_UPDATE_URL"] == nil { return }
         let first = Double(env["CCPULSE_UPDATE_DELAY"] ?? "") ?? 30
         DispatchQueue.main.asyncAfter(deadline: .now() + first) { [weak self] in self?.check() }
-        timer = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in self?.check() }
+        // 「每小时」按墙上时间算：Timer 走的是不含睡眠的系统时钟，常合盖 / 睡眠的 Mac 要醒着累计满一小时才查一次，
+        // 老婆的 Mac 因此两天没发现新版本（12-08）。改成每 5 分钟看一眼离上次查过了多久，醒来后 20 秒（等网络）也看一眼
+        every = Double(env["CCPULSE_UPDATE_EVERY"] ?? "") ?? 3600   // 测试时缩短
+        timer = Timer.scheduledTimer(withTimeInterval: min(300, every), repeats: true) { [weak self] _ in self?.checkIfDue() }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 20) { self?.checkIfDue() }
+        }
+    }
+
+    /// 上次例行检查的时间（墙上时间）
+    private var lastCheck = Date.distantPast
+    private var every: TimeInterval = 3600
+    private func checkIfDue() {
+        guard Date().timeIntervalSince(lastCheck) >= every else { return }
+        check()
     }
 
     func check(manual: Bool = false) {
         guard [.idle, .none, .available, .error].contains(phase) else { return }
+        lastCheck = Date()
         let previous = phase
         phase = .checking
         var request = URLRequest(url: feed, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
@@ -177,7 +192,8 @@ final class Updater: ObservableObject {
                         // 自动更新：不弹窗，直接在后台下载装好（手动点「检查更新」的也一样，窗口里看得到进度）
                         if !manual { Log.write("自动更新：开始在后台下载 \(version)") }
                         self.begin(auto: !manual)
-                    } else if !manual, self.due(Self.ownKey(version)) {
+                    } else if !manual, self.supported, self.due(Self.ownKey(version)) {
+                        // 本机编译的开发版不主动弹：装不了，发版流程随后会装快照，弹了只是打扰（12-08）；侧栏箭头照样在
                         self.markShown(Self.ownKey(version))
                         self.prompts.send(.own)
                     }

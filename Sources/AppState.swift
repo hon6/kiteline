@@ -29,6 +29,8 @@ final class AppState {
         AgentSkill.testEnabled = config.mobile.installTestSkill
         AgentSkill.todoEnabled = config.mobile.installTodoSkill
         AgentSkill.stageEnabled = config.mobile.installStageSkill
+        AgentSkill.bridgeMod = config.mobile.installBridgeMod
+        AgentSkill.usageMod = config.mobile.installUsageMod
         AgentSkill.openCodePlugin = config.mobile.installOpenCodePlugin
         AgentSkill.shrinkImages = config.mobile.shrinkAgentImages
         AgentSkill.compactWindow = config.mobile.compactWindow
@@ -147,6 +149,8 @@ final class AppState {
         AgentSkill.testEnabled = newConfig.mobile.installTestSkill
         AgentSkill.todoEnabled = newConfig.mobile.installTodoSkill
         AgentSkill.stageEnabled = newConfig.mobile.installStageSkill
+        AgentSkill.bridgeMod = newConfig.mobile.installBridgeMod
+        AgentSkill.usageMod = newConfig.mobile.installUsageMod
         AgentSkill.openCodePlugin = newConfig.mobile.installOpenCodePlugin
         AgentSkill.shrinkImages = newConfig.mobile.shrinkAgentImages
         AgentSkill.compactWindow = newConfig.mobile.compactWindow
@@ -228,6 +232,8 @@ final class AppState {
         AgentSkill.testEnabled = next.mobile.installTestSkill
         AgentSkill.todoEnabled = next.mobile.installTodoSkill
         AgentSkill.stageEnabled = next.mobile.installStageSkill
+        AgentSkill.bridgeMod = next.mobile.installBridgeMod
+        AgentSkill.usageMod = next.mobile.installUsageMod
         AgentSkill.openCodePlugin = next.mobile.installOpenCodePlugin
         AgentSkill.shrinkImages = next.mobile.shrinkAgentImages
         AgentSkill.compactWindow = next.mobile.compactWindow

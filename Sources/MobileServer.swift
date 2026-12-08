@@ -1085,7 +1085,10 @@ final class MobileServer {
                 // auth=1：顺带查装了的是否已登录（面板打开时才带，要跑各家的状态命令）
                 var ask: [String: Any] = ["cmd": "agent_setup"]
                 if request.query["auth"] == "1" { ask["auth"] = true }
-                connection.request(ask, timeout: 25) { result in
+                // 下载源（12-08）：mirror = 改用哪个（存在那台电脑上）；speed=1 / force = 只回各下载源测速结果
+                if let mirror = request.query["mirror"], !mirror.isEmpty { ask["mirror"] = mirror }
+                if let speed = request.query["speed"], !speed.isEmpty { ask["speed"] = speed == "force" ? "force" : true }
+                connection.request(ask, timeout: 30) { result in
                     switch result {
                     case .success(var reply):
                         reply.removeValue(forKey: "event"); reply.removeValue(forKey: "id")
@@ -1196,8 +1199,12 @@ final class MobileServer {
                 self.dirs(request, respond: respond)
             case ("GET", "/api/launchable"):
                 // 新任务里除了 Claude Code 还能选哪几家（在那台电脑上后台运行）
-                Hosted.launchable(sourceId: request.query["sourceId"] ?? "") { agents in
-                    respond(.json(["ok": true, "agents": agents]))
+                // claude：那台电脑有没有 Claude Code（没装的不列它）；unavailable：装了却新建不了的各家和原因（列表里灰着，点了说明）
+                Hosted.launchInfo(sourceId: request.query["sourceId"] ?? "") { info in
+                    var body: [String: Any] = ["ok": true, "agents": info["agents"] ?? []]
+                    if let claude = info["claude"] as? Bool { body["claude"] = claude }
+                    if let rows = info["unavailable"] as? [[String: Any]] { body["unavailable"] = rows }
+                    respond(.json(body))
                 }
             case ("POST", "/api/new-session"):
                 self.capGuard(request, respond: respond) { self.newSession(request, respond: respond) }
@@ -2229,7 +2236,10 @@ final class MobileServer {
             }
             return
         }
-        withSessionCwd(request, fallback: payload["cwd"] as? String, respond: respond) { target, cwd in
+        // 一键安装 Agent 的终端（会话键 <来源>#kl-setup-…）没有真会话：open 时带了 cwd「~」，之后的 read / input / resize / close
+        // 客户端不带 cwd，原来一律回 404「未找到该会话的工作目录」——安装过程的输出拉不到、键盘输入送不进去（12-08 实测发现）
+        let setupTerm = (request.query["key"] ?? "").contains("#kl-setup-")
+        withSessionCwd(request, fallback: (payload["cwd"] as? String) ?? (setupTerm ? "~" : nil), respond: respond) { target, cwd in
             var body = payload
             body["sessionId"] = target.sessionId
             body["cwd"] = cwd

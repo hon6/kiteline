@@ -1,7 +1,7 @@
 {
  "id": "kimi-code",
  "name": "Kimi Code",
- "version": "1.1.3",
+ "version": "1.1.5",
  "summary": "月之暗面的编程 agent：查看会话、状态和完整对话；在 tmux 中运行、或由 Kiteline 在后台运行时可回复、确认、回答提问和中断；VS Code 扩展里可从手机发消息",
  "summaryEn": "Moonshot AI's coding agent: view sessions, status and full conversations; reply, confirm, answer questions and interrupt when it runs in tmux or in the background through Kiteline; send messages to its VS Code extension from your phone",
  "needs": [
@@ -113,8 +113,8 @@
  ],
  "speaker": "Kimi",
  "caps": [],
- "notes": "VS Code 里的 Kimi Code 会话可以从手机发消息了（需要电脑上的 Kiteline 为 Mac 3.49.63、Windows / Linux 1.0.66 及以上，并在安装后重启一次 VS Code），空闲时也会一直显示；适配 Kimi Code 2.8，会话的模型名重新显示；VS Code 扩展、桌面版的会话会标出运行在哪里。已在 Mac 上实测后台运行的全流程。 Windows 上在终端里运行的 Kimi Code 也能从手机回复、确认和中断了。 修复：插件更新的瞬间可能误删 VS Code 里正在使用的配套扩展。",
- "notesEn": "You can now send messages from your phone to Kimi Code chats in VS Code (needs Kiteline 3.49.63 on Mac or 1.0.66 on Windows / Linux, and one VS Code restart after installing), and they stay listed while idle. Adds support for Kimi Code 2.8 so the model name shows again, and marks whether a session runs in VS Code or the desktop app. The background workflow is now tested on Mac. Kimi Code running in a Windows terminal can now be replied to, confirmed and interrupted from your phone. Fix: updating the plugin could briefly remove the companion extension in use in VS Code.",
+ "notes": "适配 Kimi Code 2.9：在新的项目文件夹里新建任务时，会自动通过它新版的「信任此项目」确认，不再停在确认框上直到超时。已在 Mac、Linux、Windows 上用 2.9.1 实测新建、回复、关闭和恢复。",
+ "notesEn": "Works with Kimi Code 2.9: starting a task in a new project folder now gets past its new \"Trust this project?\" prompt instead of waiting there until it times out. Tested with 2.9.1 on Mac, Linux and Windows: starting, replying, closing and resuming.",
  "gaps": [
   {
    "kind": "unsupported",

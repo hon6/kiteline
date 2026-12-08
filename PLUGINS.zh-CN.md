@@ -19,7 +19,7 @@
 | **DeepSeek Harness** <br><sub>内置插件，需手动开启</sub> | 桌面版 | 全部 ✓ | 全部 ✓ | — <sup>4</sup> |
 |  | 命令行 | 全部 | 全部 | 全部 ✓ |
 | **Proma** <br><sub>内置插件</sub> | 桌面版 | 只读 <sup>5</sup> | 只读 <sup>5</sup> | 只读 ✓ <sup>5</sup> |
-| **ACP** <br><sub>[插件](plugins/acp)</sub> | 命令行 | 查看 · 回复 · 确认 · 中断 ✓ <sup>6</sup> | — <sup>7</sup> | 查看 · 回复 · 确认 · 中断 ✓ <sup>8</sup> |
+| **ACP** <br><sub>[插件](plugins/acp)</sub> | 命令行 | 查看 · 回复 · 确认 · 中断 ✓ <sup>6</sup> | 查看 · 回复 · 确认 · 中断 ✓ <sup>7</sup> | 查看 · 回复 · 确认 · 中断 ✓ <sup>8</sup> |
 | **Antigravity** <br><sub>[插件](plugins/antigravity)</sub> | 命令行 | 全部 ✓ <sup>9</sup> | 全部 ✓ <sup>10</sup> | 全部 ✓ <sup>9</sup> |
 |  | 桌面版 | 只读 <sup>11</sup> | 只读 <sup>11</sup> | 只读 <sup>11</sup> |
 | **CodeBuddy / WorkBuddy** <br><sub>[插件](plugins/codebuddy)</sub> | 命令行 | 全部 ✓ <sup>12</sup> | 全部 ✓ <sup>13</sup> | 全部 ✓ <sup>12</sup> |
@@ -45,7 +45,7 @@
 4. DeepSeek Harness 桌面版没有 Linux 版
 5. Proma 没有开放远程操作的接口，只能查看；回复和确认请在电脑上的 Proma 里操作
 6. 只接 Kiteline 新建的任务
-7. Windows 上还没实测，暂不在新任务面板里列出
+7. 只接 Kiteline 新建的任务（12-08 Win11 用 Gemini CLI + 假模型实测新建与回复）
 8. 只接 Kiteline 新建的任务（协议用 OpenCode 的 ACP 入口 + 假模型实测）
 9. 回复和确认需要 Antigravity CLI 在 tmux 中运行，或在 Kiteline 新建任务时选它（后台运行）
 10. 命令行在 Windows 终端里运行时可回复和确认（不用 tmux）

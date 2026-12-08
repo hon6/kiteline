@@ -1468,7 +1468,7 @@ struct DeskGlassGroup<Content: View>: View {
     var spacing: CGFloat = 8
     @ViewBuilder let content: Content
     var body: some View {
-        if #available(iOS 26.0, macOS 26.0, *) {
+        if #available(iOS 26.0, macOS 26.0, *), Theme.liquidGlass {
             GlassEffectContainer(spacing: spacing) { content }
         } else {
             content
@@ -1481,7 +1481,7 @@ extension View {
     /// solid：主按钮那种实心色块，旧系统直接涂满 tint
     @ViewBuilder
     func deskGlass<S: Shape>(in shape: S, tint: Color? = nil, interactive: Bool = false, solid: Bool = false) -> some View {
-        if #available(iOS 26.0, macOS 26.0, *) {
+        if #available(iOS 26.0, macOS 26.0, *), Theme.liquidGlass {
             let base: SwiftUI.Glass = tint.map { SwiftUI.Glass.regular.tint($0) } ?? .regular
             glassEffect(interactive ? base.interactive() : base, in: shape)
         } else if solid, let tint {
@@ -1489,7 +1489,7 @@ extension View {
         } else {
             background {
                 ZStack {
-                    shape.fill(.regularMaterial)
+                    shape.fill(Theme.floatFill)
                     if let tint { shape.fill(tint) }
                 }
             }

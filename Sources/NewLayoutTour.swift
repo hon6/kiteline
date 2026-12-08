@@ -154,7 +154,7 @@ struct TourOverlay: KLView {
             .padding(.top, 4)
         }
         .padding(DialogMetric.pad)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 1))
         .shadow(color: .black.opacity(0.3), radius: 14, y: 4)
     }
@@ -186,7 +186,7 @@ struct NewLayoutAnnouncement: KLView {
             }
             .padding(DialogMetric.pad)
             .frame(width: 300)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 1))
             .shadow(color: .black.opacity(0.3), radius: 14, y: 4)
             .padding(.top, TitlebarInset.band + 4)

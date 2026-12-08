@@ -458,8 +458,9 @@ def create(kl):
             if resume and not (4 <= len(str(resume)) <= 128 and all(c.isalnum() or c in "_.:-" for c in str(resume))):
                 return None
             return {"argv": ["muse", "resume", str(resume)] if resume else ["muse"],
-                    # 输入提示符（信任框、登录画面里都没有它）
-                    "ready": ["\u276f"],
+                    # 输入提示符（信任框、登录画面里都没有它）。Windows 控制台里提示符画成 >（1.4.25，12-08 Win11 实测一直等不到 ❯ 超时），
+                    # 再认输入框上方那行语音输入说明
+                    "ready": ["\u276f", "voice input (alt+v"],
                     # 第一次在这个文件夹里跑会问信不信任它（默认选中「Trust and continue」）：用户在 Kiteline 里选了这个项目开任务，回车
                     "answers": [{"when": "do you trust this workspace?", "keys": ["Enter"]}],
                     # 没登录时停在选登录方式上：要用户本人在终端里登录

@@ -480,6 +480,8 @@ def create(kl):
         return procs
 
     def process_cwd(pid):
+        if hasattr(kl, "process_cwd"):   # 中台的跨平台版（HOST_CAPS proc.cwd，Windows 读 PEB；12-08 Win11 实测之前 Windows 上拿不到，新会话认不回来）
+            return kl.process_cwd(pid)
         try:
             return os.readlink("/proc/%d/cwd" % pid)
         except OSError:
@@ -490,6 +492,11 @@ def create(kl):
         except (OSError, subprocess.SubprocessError):
             return None
 
+    def same_dir(a, b):
+        if not a or not b:
+            return False
+        return os.path.normcase(os.path.normpath(a)).rstrip("\\/") == os.path.normcase(os.path.normpath(b)).rstrip("\\/")
+
     def newest_in(cwd, exclude):
         """这个工作目录下最近更新的会话（还没被别的进程占的）"""
         best = None
@@ -499,7 +506,8 @@ def create(kl):
         except (OSError, ValueError):
             rows = []
         for row in rows:
-            if not isinstance(row, dict) or row.get("workDir") != cwd or row.get("sessionId") in exclude:
+            # Windows 上索引里写的是 C:/x/y，进程工作目录是 C:\\x\\y（12-08 Win11 实测）：比较前统一
+            if not isinstance(row, dict) or not same_dir(row.get("workDir"), cwd) or row.get("sessionId") in exclude:
                 continue
             state = read_json(os.path.join(row.get("sessionDir") or "", "state.json")) or {}
             if state.get("archived"):
@@ -590,8 +598,9 @@ def create(kl):
             return {"argv": ["kimi"] + (["--session", str(resume)] if resume else []),
                     # 右下角的上下文用量出来 = 进了主界面
                     "ready": ["context:"],
-                    # 第一次在这个文件夹里跑会问信不信任它（默认选中「Trust and continue」）：用户在 Kiteline 里选了这个项目开任务，回车
-                    "answers": [{"when": "trust this folder?", "keys": ["Enter"]}],
+                    # 第一次在这个文件夹里跑会问信不信任它（默认选中「Trust and continue」）：用户在 Kiteline 里选了这个项目开任务，回车。
+                    # 2.9 起标题改成「Trust this project?」（12-08 Mac 新目录实测，只认旧字样会停在框上 40 秒后报没启动完成）
+                    "answers": [{"when": "trust this folder?", "keys": ["Enter"]}, {"when": "trust this project?", "keys": ["Enter"]}],
                     "settle": 1.0}
 
         def detect(self):

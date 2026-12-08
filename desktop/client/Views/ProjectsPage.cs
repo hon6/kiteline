@@ -179,7 +179,7 @@ public sealed class ProjectsPage : Panel
             if (i < shown.Count - 1) list.Children.Add(Ui.Rule("Separator", 0.5).Margin(40, 0, 0, 0));
         }
         if (shown.Count == 0 && !loading)
-            list.Children.Add(Ui.Text(projects.Count == 0 ? L("暂无使用过 Claude Code 的项目。") : L("没有符合条件的项目。"), 13, color: "Text2").Margin(0, 10, 0, 0));
+            list.Children.Add(Ui.Text(projects.Count == 0 ? L("暂无项目。") : L("没有符合条件的项目。"), 13, color: "Text2").Margin(0, 10, 0, 0));
         foreach (var error in errors)
             list.Children.Add(Ui.H(6, Ui.Sym("exclamationmark.triangle", 11.5, "Text2"), Ui.Text(error, 11.5, color: "Text2", lines: 2).Wrap().Shrink()).Margin(0, 10, 0, 0));
         SideProjects.AddHidden(list, Rebuild, 0);

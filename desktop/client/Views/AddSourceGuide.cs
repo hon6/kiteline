@@ -54,7 +54,7 @@ public static class AddSourceGuide
 
     // MARK: 一键安装 Agent
 
-    sealed record Row(string Id, string Name, string Kind, bool Installed, string Summary, string? Install, string? Login, string? LoginNote, string? AppUrl, bool Recommended, bool CanInstall, bool? LoggedIn = null)
+    sealed record Row(string Id, string Name, string Kind, bool Installed, string Summary, string? Install, string? Login, string? LoginNote, string? AppUrl, bool Recommended, bool CanInstall, bool? LoggedIn = null, bool Outdated = false)
     {
         public static Row? Parse(JsonNode? n)
         {
@@ -63,7 +63,8 @@ public static class AddSourceGuide
             string? Pick(string zh, string enKey) => en && n.Str(enKey) is { Length: > 0 } e ? e : n.Str(zh) is { Length: > 0 } z ? z : null;
             return new Row(id, n.Str("name") ?? id, n.Str("kind") ?? "cli", n.Bool("installed") ?? false, Pick("summary", "summaryEn") ?? "",
                 n.Str("install") is { Length: > 0 } i ? i : null, n.Str("login") is { Length: > 0 } l ? l : null, Pick("loginNote", "loginNoteEn"),
-                n.Str("appUrl") is { Length: > 0 } u ? u : null, n.Bool("recommended") ?? false, n.Bool("canInstall") ?? false, n.Bool("loggedIn"));
+                n.Str("appUrl") is { Length: > 0 } u ? u : null, n.Bool("recommended") ?? false, n.Bool("canInstall") ?? false, n.Bool("loggedIn"),
+                n.Bool("outdated") ?? false);   // 装了但版本低于实测过的最低版本（12-08）：summary 是要升级到多少的说明
         }
     }
 
@@ -79,6 +80,98 @@ public static class AddSourceGuide
         Action<string, int>? handler = null;
         box.DetachedFromVisualTree += (_, _) => { if (handler is not null) TerminalStore.Shared.Exited -= handler; };
         string Device() => devices.FirstOrDefault(d => d.Id == source)?.Name ?? L("本机");
+        // 下载源（12-08 反馈：下载要可以选镜像，最好能测速）：官方 / 国内 npm 镜像，每个写上在那台电脑上测出的速度
+        var mirrorBox = new StackPanel { Spacing = 6, IsVisible = false };
+        var mirrors = new List<(string Id, string Name, bool? Ok, double? Speed)>();
+        var mirror = "official";
+        string? fastest = null;
+        var testing = false;
+        var tested = new HashSet<string>();
+        var mirrorable = new List<string>();
+
+        void ApplyMirrors(System.Text.Json.Nodes.JsonNode? reply)
+        {
+            var found = reply.Arr("mirrors").Items().Select(n => n.Str("id") is string id
+                ? (id, (Lang.IsEnglish ? n.Str("nameEn") : null) ?? n.Str("name") ?? id, n.Bool("ok"), n.Num("speed")) : default)
+                .Where(m => m.Item1 is not null).ToList();
+            if (found.Count > 0) { mirrors.Clear(); mirrors.AddRange(found!); }
+            mirror = reply.Str("mirror") ?? mirror;
+            fastest = reply.Str("fastest") ?? fastest;
+            RenderMirrors();
+        }
+
+        static string? SpeedText(bool? ok, double? speed) => ok is null ? null : ok == false || speed is null ? L("连不上")
+            : speed >= 1_000_000 ? $"{speed / 1_000_000:0.0} MB/s" : $"{Math.Max(1, (int)(speed / 1000))} KB/s";
+
+        void RenderMirrors()
+        {
+            mirrorBox.Children.Clear();
+            mirrorBox.IsVisible = mirrors.Count > 1;
+            if (mirrors.Count <= 1) return;
+            var action = testing
+                ? (Control)Ui.Text(L("正在测速…"), 12, color: "Text2")
+                : new Tap(Ui.Text(tested.Contains(source ?? "") ? L("重新测速") : L("测速"), 12, FontWeight.Medium, "Accent"), () => _ = TestSpeed(true));
+            var head = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+            head.Children.Add(Ui.Text(L("下载源"), 12, FontWeight.SemiBold, "Text2"));
+            Grid.SetColumn(action, 1);
+            head.Children.Add(action);
+            mirrorBox.Children.Add(head);
+            var chips = mirrors.Select(m =>
+            {
+                var speed = SpeedText(m.Ok, m.Speed);
+                return (Control)new ScopeChip(speed is null ? m.Name : m.Name + " · " + speed, null, m.Id == fastest ? "bolt.fill" : null, m.Id == mirror,
+                    () => _ = Choose(m.Id));
+            }).ToList();
+            mirrorBox.Children.Add(new FilterBar(chips, "agent-setup-mirror"));
+            string text;
+            if (mirror == "official")
+            {
+                var official = mirrors.FirstOrDefault(m => m.Id == "official");
+                var best = mirrors.FirstOrDefault(m => m.Id == fastest);
+                text = fastest is not null && fastest != "official" && (official.Speed ?? 0) < 1_000_000
+                    ? L("官方源在这台电脑上较慢，建议改用「%@」。", best.Name) : L("按各 Agent 官方推荐的方式下载安装。");
+            }
+            else
+            {
+                var names = string.Join(L("、"), mirrorable.Take(3));
+                text = names.Length == 0 ? L("有 npm 安装包的 Agent 会从所选镜像下载；其余仍按官方方式安装。")
+                    : L("%@ 等有 npm 安装包的 Agent 会从所选镜像下载；其余仍按官方方式安装。", names);
+            }
+            mirrorBox.Children.Add(Ui.Text(text, 12, color: "Text2", lines: 0).Wrap());
+        }
+
+        // 选下载源：存到那台电脑上（watcher 的 setup-mirror.json），之后在那台上点「一键安装」都用它
+        async Task Choose(string id)
+        {
+            if (source is null || id == mirror) return;
+            var asked = source;
+            var previous = mirror;
+            mirror = id;
+            RenderMirrors();
+            try
+            {
+                var reply = await Model.Api.GetSlow("/api/agent-setup", new Dictionary<string, string> { ["source"] = asked, ["mirror"] = id, ["speed"] = "1" });
+                if (asked == source) ApplyMirrors(reply);
+            }
+            catch (Exception e) { mirror = previous; RenderMirrors(); note.Text = e.Message; }
+        }
+
+        // 在那台电脑上测各下载源的速度（约 10 秒；watcher 记 10 分钟，force 时重测）
+        async Task TestSpeed(bool force)
+        {
+            if (source is null || testing) return;
+            var asked = source;
+            testing = true;
+            tested.Add(asked);
+            RenderMirrors();
+            try
+            {
+                var reply = await Model.Api.GetSlow("/api/agent-setup", new Dictionary<string, string> { ["source"] = asked, ["speed"] = force ? "force" : "1" });
+                if (asked == source) { testing = false; ApplyMirrors(reply); }
+            }
+            catch (Exception e) { if (asked == source) note.Text = L("测速失败：%@", e.Message); }
+            finally { testing = false; RenderMirrors(); }
+        }
 
         async Task Load()
         {
@@ -93,6 +186,11 @@ public static class AddSourceGuide
                 list.Children.Clear();
                 var rows = reply.Arr("agents").Items().Select(Row.Parse).OfType<Row>().ToList();
                 note.Text = rows.Count == 0 ? L("这台电脑上的 Kiteline 组件版本较旧，请先更新后再试") : "";
+                mirrorable.Clear();
+                mirrorable.AddRange(reply.Arr("agents").Items().Where(n => n.Bool("mirrorable") == true).Select(n => n.Str("name") ?? ""));
+                ApplyMirrors(reply);
+                // 老版本 watcher 不给下载源：不显示这一节；新的每台电脑第一次打开时自动测一次速
+                if (mirrors.Count > 1 && !tested.Contains(asked)) _ = TestSpeed(false);
                 var installed = rows.Where(r => r.Installed).ToList();
                 var missing = rows.Where(r => !r.Installed).ToList();
                 if (installed.Count > 0) list.Children.Add(Section(L("已安装"), installed));
@@ -115,11 +213,15 @@ public static class AddSourceGuide
         Control RowView(Row row)
         {
             Control? action = null;
-            if (row.Installed && row.LoggedIn == true)
+            if (row.Installed && row.Outdated && row.CanInstall)
+                // 版本太旧：重新安装就是装最新版
+                action = Form.Button(L("升级"), () => Start(row, "install"), true).Tip(L("重新安装最新版"));
+            else if (row.Installed && row.LoggedIn == true)
                 // 已登录：不再给「登录」按钮（12-06），换账号从右键菜单「重新登录」
                 action = Ui.H(5, Ui.Sym("checkmark.circle.fill", 15, "Green"), Ui.Text(L("已登录"), 12, FontWeight.Medium, "Text2")).Tip(L("已安装并已登录"));
             else if (row.Installed)
-                action = row.Login is not null ? Form.Button(L("登录"), () => Start(row, "login"))   // 对号只表示已登录，不和「登录」按钮并排
+                // 只有确定没登录才给「登录」按钮；判断不了登录状态的不显示（12-08），要登录从右键菜单进。对号只表示已登录，不和「登录」按钮并排
+                action = row.Login is not null && row.LoggedIn == false ? Form.Button(L("登录"), () => Start(row, "login"))
                     : Ui.H(5, Ui.Sym("checkmark.circle.fill", 15, "Green"), Ui.Text(L("已安装"), 12, FontWeight.Medium, "Text2"));
             else if (row.CanInstall)
                 action = Form.Button(L("一键安装"), () => Start(row, "install"), row.Recommended);
@@ -128,11 +230,12 @@ public static class AddSourceGuide
             var head = Ui.H(6, Ui.Text(row.Name, 13, FontWeight.SemiBold),
                 row.Recommended && !row.Installed ? Ui.Box(Ui.Text(L("推荐"), 10.5, FontWeight.Medium, "Accent"), new Thickness(5, 1), "AccentFill14", 8) : null);
             var line = Ui.H(10, Ui.Box(new AgentGlyph(row.Id, 18, "Text").HAlign(HorizontalAlignment.Center).VAlign(VerticalAlignment.Center), new Thickness(0), "Fill06", 7).Size(28, 28),
-                Ui.VFill(2, head, row.Summary.Length > 0 ? Ui.Text(row.Summary, 11.5, color: "Text2", lines: 2).Wrap() : null).Grow().Shrink(), action).Pad(10, 8);
-            if (row.Installed && row.LoggedIn == true && row.Login is not null)
+                Ui.VFill(2, head, row.Summary.Length > 0 ? Ui.Text(row.Summary, 11.5, color: row.Outdated ? "Orange" : "Text2", lines: row.Outdated ? 0 : 2).Wrap() : null).Grow().Shrink(), action).Pad(10, 8);
+            var menu = row.Installed && row.LoggedIn != false && row.Login is not null;
+            if (menu)
                 line.Background = Avalonia.Media.Brushes.Transparent;   // 整行都能右键
-            return row.Installed && row.LoggedIn == true && row.Login is not null
-                ? line.Menu(() => [Ui.Item(L("重新登录"), () => Start(row, "login"))])
+            return menu
+                ? line.Menu(() => [Ui.Item(row.LoggedIn == true ? L("重新登录") : L("登录"), () => Start(row, "login"))])
                 : line;
         }
 
@@ -163,7 +266,7 @@ public static class AddSourceGuide
             var stop = Form.Button(installing ? L("停止安装") : L("结束登录"), async () =>
             {
                 await TerminalStore.Shared.Close(key, termId);
-                if (installing) Back(); else Done(row);
+                if (installing) Back(); else Done(await Fresh(row));
             });
             box.Children.Add(Ui.H(10, new Spacer(), stop));
             Dispatcher.UIThread.Post(view.FocusInput, DispatcherPriority.Background);
@@ -179,14 +282,9 @@ public static class AddSourceGuide
         async Task Finished(Row row, string phase, int code)
         {
             if (handler is not null) { TerminalStore.Shared.Exited -= handler; handler = null; }
-            if (phase == "login") { Done(row); return; }
-            Row? now = null;
-            try
-            {
-                var reply = await Model.Api.Get("/api/agent-setup", new Dictionary<string, string> { ["source"] = source! });
-                now = reply.Arr("agents").Items().Select(Row.Parse).OfType<Row>().FirstOrDefault(r => r.Id == row.Id);
-            }
-            catch { }
+            if (phase == "login") { Done(await Fresh(row)); return; }
+            var fresh = await Fresh(row);
+            Row? now = ReferenceEquals(fresh, row) ? null : fresh;
             box.Children.Clear();
             box.Children.Add(Ui.H(10, new AgentGlyph(row.Id, 20, "Text"), Ui.Text(L("安装 %@", row.Name), 15, FontWeight.SemiBold)));
             if (code == 0 || now?.Installed == true)
@@ -196,7 +294,7 @@ public static class AddSourceGuide
                 box.Children.Add(Steps(2));
                 box.Children.Add(Ui.H(6, Ui.Sym("checkmark.circle.fill", 15, "Green"), Ui.Text(L("%@ 已安装完成。", row.Name), 13)));
                 box.Children.Add(Ui.Text(row.LoginNote ?? L("下一步登录你的账号，登录后即可开始使用。"), 12, color: "Text2", lines: 0).Wrap());
-                box.Children.Add(Ui.H(10, new Spacer(), Form.Button(L("稍后登录"), () => Done(row)), Form.Button(L("登录 %@", row.Name), () => Start(row, "login"), true)));
+                box.Children.Add(Ui.H(10, new Spacer(), Form.Button(L("稍后登录"), () => Done(row, skipped: true)), Form.Button(L("登录 %@", row.Name), () => Start(row, "login"), true)));
             }
             else
             {
@@ -205,13 +303,33 @@ public static class AddSourceGuide
             }
         }
 
-        void Done(Row row)
+        /// 重新查这一家（带登录状态）；查不到就原样返回
+        async Task<Row> Fresh(Row row)
+        {
+            try
+            {
+                var reply = await Model.Api.Get("/api/agent-setup", new Dictionary<string, string> { ["source"] = source!, ["auth"] = "1" });
+                return reply.Arr("agents").Items().Select(Row.Parse).OfType<Row>().FirstOrDefault(r => r.Id == row.Id) ?? row;
+            }
+            catch { return row; }
+        }
+
+        void Done(Row row, bool skipped = false)
         {
             box.Children.Clear();
             box.Children.Add(Steps(3));
-            box.Children.Add(Ui.H(8, Ui.Sym("checkmark.seal.fill", 18, "Green"),
-                Ui.Text(L("%@ 已就绪。之后在这台电脑上用它工作，会话会自动出现在 Kiteline 中。", row.Name), 13, lines: 0).Wrap().Shrink()));
-            box.Children.Add(Ui.H(10, new Spacer(), Form.Button(L("再装一个"), Back), Form.Button(L("完成"), () => { changed?.Invoke(); sheet.Close(); }, true)));
+            // 确定没登录就别报「已就绪」（12-08 实测直接点「结束登录」也显示已就绪）
+            var notIn = row.LoggedIn == false && row.Login is not null;
+            if (notIn)
+                box.Children.Add(Ui.H(8, Ui.Sym(skipped ? "checkmark.circle" : "exclamationmark.circle", 18, skipped ? "Text2" : "Orange"),
+                    Ui.Text(skipped ? L("%@ 已安装，登录后即可使用；可以现在登录，也可以稍后再登录。", row.Name)
+                                    : L("还没有检测到 %@ 已登录。可以重新登录，也可以稍后再登录。", row.Name), 13, lines: 0).Wrap().Shrink()));
+            else
+                box.Children.Add(Ui.H(8, Ui.Sym("checkmark.seal.fill", 18, "Green"),
+                    Ui.Text(L("%@ 已就绪。之后在这台电脑上用它工作，会话会自动出现在 Kiteline 中。", row.Name), 13, lines: 0).Wrap().Shrink()));
+            box.Children.Add(Ui.H(10, new Spacer(),
+                notIn ? Form.Button(skipped ? L("登录") : L("重新登录"), () => Start(row, "login")) : Form.Button(L("再装一个"), Back),
+                Form.Button(L("完成"), () => { changed?.Invoke(); sheet.Close(); }, true)));
         }
 
         void Back()
@@ -231,12 +349,16 @@ public static class AddSourceGuide
                 {
                     if (d.Id == source) return;
                     source = d.Id;
+                    mirrors.Clear();
+                    fastest = null;
                     box.Children.Clear();
                     Header();
                     _ = Load();
                 })).ToList();
                 box.Children.Add(Ui.V(6, Ui.Text(L("安装到"), 12, FontWeight.SemiBold, "Text2"), new FilterBar(chips, "agent-setup-device")));
             }
+            RenderMirrors();
+            box.Children.Add(mirrorBox);
             box.Children.Add(note);
             box.Children.Add(list);
         }

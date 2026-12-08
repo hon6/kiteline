@@ -1601,10 +1601,10 @@ struct TraceButton: KLView {
 
     /// 系统 26 起是液态玻璃（打开时带一点主题色）；更早的系统是磨砂 + 细边。Mac 和手机共用（Mac 不编 Glass.swift）
     @ViewBuilder private var glass: some View {
-        if #available(iOS 26.0, macOS 26.0, *) {
+        if #available(iOS 26.0, macOS 26.0, *), Theme.liquidGlass {
             Circle().fill(.clear).glassEffect(isOn ? .regular.tint(Theme.claude.opacity(0.18)).interactive() : .regular.interactive(), in: Circle())
         } else {
-            Circle().fill(.regularMaterial)
+            Circle().fill(Theme.floatFill)
                 .overlay(Circle().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.8))
         }
     }

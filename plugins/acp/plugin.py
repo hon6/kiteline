@@ -10,6 +10,7 @@ agent 推来的 session/update（回复的文字分片、思考、工具调用�
 会话跟着 watcher 进程：电脑上的 Kiteline 重启后这些子进程会结束，记录还在（存在数据目录），可以在历史里看。
 """
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -19,10 +20,10 @@ import time
 # 支持 ACP 的命令行 agent（命令、参数照各家文档；找得到命令才出现在新任务面板里）。
 # 已有专门插件的（Qwen Code、Kimi、CodeBuddy、Cursor、OpenCode……）不在这里重复列：它们能连用户自己开的会话，比 ACP 更全
 CATALOG = (
-    {"variant": "gemini", "name": "Gemini CLI", "argv": ["gemini", "--experimental-acp"]},
+    {"variant": "gemini", "name": "Gemini CLI", "argv": ["gemini", "--experimental-acp"], "login": "gemini（打开后按提示登录 Google 账号或配置 API Key）"},
     {"variant": "goose", "name": "Goose", "argv": ["goose", "acp"]},
-    {"variant": "copilot", "name": "GitHub Copilot CLI", "argv": ["copilot", "--acp"]},
-    {"variant": "auggie", "name": "Augment（Auggie）", "argv": ["auggie", "--acp"]},
+    {"variant": "copilot", "name": "GitHub Copilot CLI", "argv": ["copilot", "--acp"], "login": "copilot login"},
+    # Augment（auggie --acp）12-08 起暂时移出：真账号登录不上、没能实测
     {"variant": "droid", "name": "Factory Droid", "argv": ["droid", "exec", "--output-format", "acp"]},
 )
 # 实测用：CCPULSE_ACP_TEST=1 时把 OpenCode 的 ACP 入口也列出来（接假模型测协议，见 guide/plugin-development.md）
@@ -46,12 +47,17 @@ def create(kl):
             rows += list(TEST_EXTRA)
         return rows
 
+    def real_which(name):
+        # VS Code 自带的 copilot 引导壳（.../copilot-shim/copilot）不算装了 Copilot CLI（12-08 kl-ubuntu 实测误报「已安装」）
+        found = shutil.which(name)
+        return None if found and (os.sep + "copilot-shim" + os.sep) in os.path.realpath(found) else found
+
     def find_command(name):
         finder = getattr(kl, "agent_command", None)
         try:
-            return (finder(name) if finder else None) or shutil.which(name)
+            return (finder(name) if finder else None) or real_which(name)
         except Exception:  # noqa: BLE001
-            return shutil.which(name)
+            return real_which(name)
 
     def now_ms():
         return int(time.time() * 1000)
@@ -59,11 +65,12 @@ def create(kl):
     class Session:
         """一个 ACP 子进程 + 它里面的一个会话"""
 
-        def __init__(self, entry, cwd):
+        def __init__(self, entry, cwd, sid=None):
             self.entry = entry
             self.cwd = cwd
-            self.sid = "acp-%s-%d" % (entry["variant"], now_ms())
+            self.sid = sid or "acp-%s-%d" % (entry["variant"], now_ms())
             self.acp_sid = None
+            self.loading = False     # session/load 时 agent 会把旧对话重放一遍：我们自己存着，重放的丢掉
             self.items = []          # 对话项（按顺序）
             self.sent = 0            # pump 已推到第几项
             self.changed = set()     # 推过之后又改了的项（文字分片接上、工具结果到了）
@@ -133,16 +140,39 @@ def create(kl):
                     self.dispatch(message)
                 except Exception as exc:  # noqa: BLE001
                     kl.log("ACP 处理消息出错：%r" % (exc,))
+            try:
+                self.proc.wait(timeout=3)
+            except Exception:  # noqa: BLE001
+                pass
+            why = self.exit_reason()
             with self.lock:
                 self.ended = True
                 self.busy = False
                 self.pending = None
                 for event, box in self.waiters.values():
-                    box["error"] = {"message": "已退出"}
+                    box["error"] = {"message": "已退出" + ("：" + why if why else "")}
                     event.set()
                 self.waiters.clear()
-            self.event("%s 已退出" % self.entry["name"])
+            self.event("%s 已退出%s" % (self.entry["name"], "：" + why if why else ""))
             self.save()
+
+        def exit_reason(self):
+            """进程退出时它自己在 stderr 里说的原因（最后几行里带 error 的那行，没有就最后一行），用来告诉用户为什么起不来。
+            12-08 Win11：Droid 缺本机平台的程序包时只在 stderr 说「No droid binary for win32-x64」，以前手机上只看到「已退出」"""
+            try:
+                self.stderr.flush()
+                with open(self.stderr.name, "rb") as handle:
+                    handle.seek(0, 2)
+                    handle.seek(max(0, handle.tell() - 4000))
+                    lines = [l.strip() for l in handle.read().decode("utf-8", "replace").splitlines() if l.strip()]
+            except (OSError, ValueError):
+                return ""
+            if not lines:
+                return ""
+            text = next((l for l in reversed(lines[-8:]) if "error" in l.lower()), lines[-1])
+            if re.search(r"no \S+ binary for \S+ was found", text, re.I):
+                return "安装不完整，缺少这台电脑平台的程序包，请重新安装 %s（%s）" % (self.entry["name"], text[:160])
+            return text[:200]
 
         def dispatch(self, message):
             if "id" in message and ("result" in message or "error" in message) and "method" not in message:
@@ -189,6 +219,8 @@ def create(kl):
             self.add({"t": "event", "text": text})
 
         def update(self, u):
+            if self.loading:
+                return
             kind = u.get("sessionUpdate")
             content = u.get("content")
             if kind in ("agent_message_chunk", "agent_thought_chunk"):
@@ -311,16 +343,52 @@ def create(kl):
                 self.reply(rid, error={"code": -32000, "message": str(exc)})
 
         # ---------- 我们这边的操作 ----------
-        def start(self, prompt):
-            init = self.call("initialize", {"protocolVersion": 1, "clientCapabilities": {"fs": {"readTextFile": True, "writeTextFile": True}, "terminal": False},
-                                            "clientInfo": {"name": "Kiteline", "version": str(getattr(kl, "WATCHER_VERSION", "") or "")}}, timeout=40)
+        def start(self, prompt, resume=None):
+            # Copilot 在 Windows 上冷启动要 40 秒以上（12-08 Win11），原来等 40 秒就报没有回应；客户端 hosted_start 等 70 秒，这里最多 60 秒
+            try:
+                init = self.call("initialize", {"protocolVersion": 1, "clientCapabilities": {"fs": {"readTextFile": True, "writeTextFile": True}, "terminal": False},
+                                                "clientInfo": {"name": "Kiteline", "version": str(getattr(kl, "WATCHER_VERSION", "") or "")}}, timeout=60)
+            except RuntimeError as exc:
+                if "没有回应" in str(exc):
+                    raise RuntimeError("%s 启动后 60 秒没有回应，可能还在第一次初始化，请稍后再新建一次" % self.entry["name"])
+                raise
             self.agent_info = (init or {}).get("agentInfo") or {}
-            result = self.call("session/new", {"cwd": self.cwd, "mcpServers": []}, timeout=60)
+            if resume:
+                # 接着旧会话（ACP 的 session/load；agent 在 initialize 里声明 loadSession 才有）。重放的旧对话丢掉，我们自己存着
+                if not ((init or {}).get("agentCapabilities") or {}).get("loadSession"):
+                    raise RuntimeError("%s 不支持恢复旧会话（它的 ACP 接口没有 loadSession），无法接着这个会话继续；请新建任务" % self.entry["name"])
+                self.loading = True
+                try:
+                    self.call("session/load", {"sessionId": resume, "cwd": self.cwd, "mcpServers": []}, timeout=60)
+                except RuntimeError as exc:
+                    raise RuntimeError(self.explain(str(exc)))
+                finally:
+                    self.loading = False
+                self.acp_sid = resume
+                self.save()
+                if prompt:
+                    self.prompt(prompt)
+                return
+            try:
+                result = self.call("session/new", {"cwd": self.cwd, "mcpServers": []}, timeout=60)
+            except RuntimeError as exc:
+                raise RuntimeError(self.explain(str(exc)))
+            model = next((o.get("currentValue") for o in (result or {}).get("configOptions") or []
+                          if isinstance(o, dict) and o.get("id") == "model"), None)
+            if model == "unknown/unknown" and self.entry.get("login"):
+                # Auggie 没登录时照样建出会话，只是没有模型，发第一句才报 Internal error（12-08 Win11）：这里就说清楚
+                raise RuntimeError("%s 还没有登录（没有可用的模型）：请在电脑终端运行 %s 登录后再新建" % (self.entry["name"], self.entry["login"]))
             self.acp_sid = (result or {}).get("sessionId")
             if not self.acp_sid:
                 raise RuntimeError("%s 没有建出会话" % self.entry["name"])
             if prompt:
                 self.prompt(prompt)
+
+        def explain(self, message):
+            """「Authentication required」这类报错补上怎么登录（Copilot 没登录时 session/new 就这么报，12-08 Win11）"""
+            if self.entry.get("login") and re.search(r"auth|login|sign in|unauthori|api key", message, re.I) and "终端运行" not in message:
+                return "%s（需要先登录：请在电脑终端运行 %s）" % (message, self.entry["login"])
+            return message
 
         def prompt(self, text):
             if self.ended:
@@ -344,8 +412,8 @@ def create(kl):
                     elif reason in ("max_tokens", "max_turn_requests", "refusal"):
                         self.event({"max_tokens": "回复达到长度上限", "max_turn_requests": "达到单轮请求上限", "refusal": "模型拒绝了这个请求"}[reason])
                 except Exception as exc:  # noqa: BLE001
-                    self.error = str(exc)
-                    self.event(str(exc))
+                    self.error = self.explain(str(exc))
+                    self.event(self.error)
                 finally:
                     with self.lock:
                         self.busy = False
@@ -379,7 +447,8 @@ def create(kl):
         def save(self):
             try:
                 with open(os.path.join(DATA, self.sid + ".json"), "w", encoding="utf-8") as handle:
-                    json.dump({"entry": self.entry, "cwd": self.cwd, "title": self.title, "items": self.items[-2000:]}, handle, ensure_ascii=False)
+                    json.dump({"entry": self.entry, "cwd": self.cwd, "title": self.title, "acpSid": self.acp_sid, "started": self.started,
+                               "items": self.items[-2000:]}, handle, ensure_ascii=False)
             except (OSError, ValueError):
                 pass
 
@@ -423,9 +492,8 @@ def create(kl):
             return ["view", "reply", "approve", "interrupt"]
 
         def new_task_targets(self):
-            """新任务面板里的条目：找得到命令的 ACP agent（Windows 还没实测，不列）"""
-            if os.name == "nt":
-                return []
+            """新任务面板里的条目：找得到命令的 ACP agent。ACP 走标准输入输出管道、不要终端，Windows 一样能跑
+            （12-08 Win11 实测 Gemini CLI 新建并回复、Copilot 没登录时如实报 Authentication required；原来 Windows 一律不列、也不说原因）"""
             return [{"variant": e["variant"], "name": e["name"] + "（ACP）" if "ACP" not in e["name"] else e["name"]}
                     for e in catalog() if find_command(e["argv"][0])]
 
@@ -443,6 +511,42 @@ def create(kl):
                 raise
             self.live[session.sid] = session
             return {"message": "已在后台新建 %s 会话%s" % (entry["name"], "并提交" if text else "")}
+
+        def resume_task(self, sid, cwd, text):
+            """接着之前在 Kiteline 里新建的 ACP 会话（中台 hosted_start 带 sessionId 时调）：重新起进程、session/load 接回原会话再发这句。
+            会话号不变，之前的对话项从数据目录读回来（12-08 Mac：Gemini 关了以后恢复报「暂不支持在后台运行」）"""
+            if sid in self.live and not self.live[sid].ended:
+                if text:
+                    self.live[sid].prompt(text)
+                return {"message": "会话还开着，已发送" if text else "会话还开着"}
+            try:
+                with open(os.path.join(DATA, os.path.basename(sid) + ".json"), encoding="utf-8") as handle:
+                    saved = json.load(handle)
+            except (OSError, ValueError):
+                raise RuntimeError("找不到这个会话的记录，无法接着继续；请新建任务")
+            entry = next((e for e in catalog() if e["variant"] == (saved.get("entry") or {}).get("variant")), None)
+            if not entry or not find_command(entry["argv"][0]):
+                raise RuntimeError("HOSTED_NO_AGENT：这台电脑上没有找到 %s" % ((saved.get("entry") or {}).get("name") or sid))
+            if not saved.get("acpSid"):
+                raise RuntimeError("这个会话是旧版插件建的，没有记下 %s 那边的会话号，无法接着继续；请新建任务" % entry["name"])
+            cwd = saved.get("cwd") or cwd
+            if not cwd or not os.path.isdir(cwd):
+                raise RuntimeError("项目目录不存在：%s" % cwd)
+            session = Session(entry, cwd, sid=sid)
+            session.items = list(saved.get("items") or [])
+            session.sent = len(session.items)
+            # 编号接着旧的往下数：从 1 重新数会和恢复前的对话项重号，手机按编号去重、翻页时会丢消息（12-08 实测 Goose 恢复后又从 .1 开始）
+            session.n = max([int(str(i.get("id", "")).rsplit(".", 1)[-1]) for i in session.items
+                             if str(i.get("id", "")).rsplit(".", 1)[-1].isdigit()] or [0])
+            session.title = saved.get("title") or ""
+            session.started = saved.get("started") or session.started
+            try:
+                session.start(text, resume=saved["acpSid"])
+            except Exception:
+                session.close()
+                raise
+            self.live[sid] = session
+            return {"message": "已接着 %s 会话继续%s" % (entry["name"], "并提交" if text else "")}
 
         def sessions(self):
             # 结束超过 10 分钟的不再列在「进行中」（记录在数据目录里）

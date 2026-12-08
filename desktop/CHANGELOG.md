@@ -1,5 +1,47 @@
 # Kiteline 电脑端（Windows / Linux）更新记录
 
+## 1.0.75（2026-12-08）
+
+### 新功能
+
+- **一键安装 Agent 可以选择下载源并测速**（Windows、Linux）：一键安装 Agent 的面板新增「下载源」，可在官方源和阿里云、腾讯云、华为云镜像之间选择。打开面板时会在要安装的那台电脑上自动测一次各下载源的速度，标出最快的一个；官方源较慢时会建议改用镜像，也可以随时重新测速。选好的下载源记在那台电脑上，之后安装 Claude Code、Codex、OpenCode、Qwen Code、Gemini CLI 等有 npm 安装包的 Agent 都从这个镜像下载，没有 Node.js 的电脑连 Node.js 也一并从镜像安装；其余 Agent 仍按官方方式安装。
+
+### 改进
+
+- **Agent 版本过旧时提醒升级**（Windows、Linux）：一键安装 Agent 的面板会检查电脑上已安装 Agent 的版本，低于 Kiteline 支持的最低版本时以醒目颜色注明当前版本、需要升级到哪个版本以上，并提供「升级」按钮一键重新安装最新版；新建会话时，版本过旧的 Agent 会注明无法新建的原因和升级办法。DeepSeek Harness 需要较新的 Node.js 时同样会提示，一键安装时会自动安装所需版本的 Node.js。
+- **会话列表更流畅**（Windows、Linux）：会话之间互发消息时，列表上不再飞纸鸢、不再画连接两个会话的虚线，列表滚动更轻快。对话中「致 / 来自」某会话的信件照常显示；设置中相应去掉了「纸鸢传信」「风筝线」两个开关。
+- **打开较长的对话不再跳动**（Windows、Linux）：离开一段时间或断线重连后，对话里补回中间缺的内容时，会一次显示到位，不再连续跳动好几下。
+- **新建会话时列出电脑上所有的 Agent**（Windows、Linux）：新建会话时按那台电脑实际装了的 Agent 列出可选项，没有安装 Claude Code 的电脑不再默认选它，而是选第一个能新建的 Agent。只装了 Codex 桌面版、没有单独安装命令行的电脑，也会直接使用桌面版自带的命令行新建会话。装了但暂时无法从 Kiteline 新建的（例如只装了 Antigravity 桌面版）也会列出，并注明「无法新建」和原因、给出解决办法；已有的会话照常可以查看和继续。
+- **Windows 上也能新建更多 Agent 的会话**（Windows）：Codex、OpenCode、Qwen Code、CodeBuddy、Cursor、Gemini CLI 等 Agent 可以直接从 Kiteline 新建会话，会新开一个最小化的终端窗口运行并自动发送第一条消息；需要你登录或确认时会如实提示。新安装的命令行不必重启电脑即可识别。
+- **DeepSeek Harness 也能从 Kiteline 新建会话**（Windows、Linux）：在设置中接入 DeepSeek Harness 后，新建会话时可以直接选择它，Kiteline 会在电脑上的 DeepSeek Harness 里新建会话并发送第一条消息；DeepSeek Harness 没有运行时会注明原因。
+- **从手机确认 Windows 上的 Codex**（Windows）：在终端窗口中运行的 Codex（包括从 Kiteline 新建的）需要你确认命令时，手机上会显示确认卡片，可以直接允许、拒绝或设为不再询问；也可以从手机回复、关闭会话，以及接着之前的会话继续。以前只能在电脑上操作。
+- **Agent 没登录或没装好时说明原因**（Windows、Linux）：新建 Gemini CLI、GitHub Copilot CLI、Droid 等通过 ACP 接入的 Agent 会话时，如果还没有登录，会直接提示用哪个命令登录；安装不完整、启动后退出时会显示 Agent 自己给出的原因，不再只显示「已退出」或「出错：Internal error」。GitHub Copilot CLI 在 Windows 上第一次启动较慢，也不再误报没有回应（需同时更新 ACP 插件）。
+- **恢复会话时说明原因**（Windows、Linux）：接着之前的会话继续时，如果所选的 Agent 本身不支持恢复旧会话（例如 trae-agent），会明确说明原因并建议新建任务，不再笼统地提示「暂不支持在后台运行」。
+- **Gemini CLI 等 Agent 也能接着之前的会话继续**（Windows、Linux）：通过 ACP 接入的 Gemini CLI、GitHub Copilot CLI 等 Agent，会话结束后可以从手机或电脑接着原来的会话继续，之前的对话内容都在（需同时更新 ACP 插件）；Agent 本身不支持时会说明原因。
+- **没装 VS Code 也能新建 Claude Code 会话**（Windows）：只安装了 Claude Code 命令行、没有安装 VS Code 的电脑，从手机或电脑新建 Claude Code 会话时，Kiteline 会在一个最小化的终端窗口中运行它，可以从手机回复、确认；装了 VS Code 的电脑仍在 VS Code 中打开。
+- **OpenCode 也能从 Kiteline 新建会话**（Windows、Linux）：新建会话时可以选择 OpenCode，Kiteline 会在电脑上运行它并发送第一条消息，之后可以接着回复；以前装了 OpenCode 也只能查看和回复已经开着的会话。
+- **由你决定是否给 Agent 安装技能**（Windows、Linux）：新手引导新增「Agent 技能」一步，逐项说明每个技能和 Claude Code 插件（后台送达、订阅额度记录）的用途，以及不安装时会少哪些功能，由你自己勾选；全新安装时默认一项都不安装。已在使用的用户保持原有设置，可随时在「设置」中开关。
+- **运行更轻快**（Windows、Linux）：去掉了主窗口顶部一直在飞的纸鸢；窗口和侧栏不再使用亚克力、毛玻璃等透明效果，改为不透明底色，在显卡较弱的电脑上拖动窗口、滚动列表更流畅。
+- **安全软件提示**（Windows）：新手引导「检查运行环境」和「设置 → 权限」中说明 Kiteline 的运行方式和所需权限；如被火绒、360 等安全软件拦截，可按提示放行，或复制需要加入信任区的文件夹路径。
+- **顶上那排项目更清爽**（Windows、Linux 新版界面）：只显示有未关闭会话、或正开着会话标签的项目，没打开的项目不再占位置；每个项目右侧常显关闭按钮，关闭后该项目有新会话或再次打开时会自动回来。右键菜单还可以一次关闭所有没有会话在运行的项目。
+- **新手引导里一键安装 Agent**（Windows、Linux）：第一步检测 Agent 时，可以直接点「一键安装 Agent」，按各家官方推荐方式安装并引导登录；装好后回到引导窗口会自动重新检测。列表中始终显示 Claude Code 是否已安装。
+- **暂时移除 Augment CLI**（Windows、Linux）：一键安装 Agent 和新建任务中暂时不再提供 Augment CLI，适配完善后会重新加入。
+
+### 问题修复
+
+- **从托盘退出时不再弹出错误窗口**（Windows）：以前从托盘退出时偶尔会弹出「Unhandled exception in script」窗口，现已修复。
+- **新建 Claude Code 会话偶尔卡在确认框**（Windows、Linux）：第一次在某个文件夹新建 Claude Code 会话时，「是否信任此文件夹」的确认偶尔没有生效，会话一直停在确认框，现在会自动重试。
+- **一键安装 Goose 不再失败**（Windows、Linux）：从手机或后台一键安装 Goose 时，以前会因为安装脚本要等终端里的配置问答而失败，现在可以正常装好，装好后再按提示配置。
+- **第一次启动要下载工具的 Agent 不再新建失败**（Linux）：pi 等 Agent 第一次运行要先下载所需的工具，网络较慢时以前等一分钟就提示新建失败。现在会先建好会话，第一条消息排队等候，工具下载完成后自动发送；排队的消息可以修改或删除。
+- **Agent 没登录时提示更明确**（Linux）：新建 Cursor 等 Agent 的会话时，如果它还停在登录画面，会直接提示还没有登录、该运行哪个命令登录。
+- **可以新建 Gemini CLI 等 Agent 的会话**（Windows、Linux）：选择 Gemini CLI、GitHub Copilot CLI、Droid 等通过 ACP 接入的 Agent 新建会话时，Linux 上以前会提示「暂不支持在后台运行」，Windows 上则根本不在列表中，现在都可以正常新建并发送第一条消息；没有登录对应账号时会如实提示需要登录。
+- **经常睡眠的电脑也能及时收到更新**（Windows、Linux）：以前「每小时检查一次新版本」只计算电脑醒着的时间，经常睡眠或休眠的电脑可能好几天都发现不了新版本。现在按实际时间每小时检查，电脑醒来后一分钟内就会检查一次。
+- **一键安装 Agent 的登录状态更准确**（Windows、Linux）：通义千问 Qwen Code、Gemini CLI 用会员账号或 API Key 登录后，现在会显示「已登录」；无法判断登录状态的 Agent 显示「已安装」，不再一直提示「登录」，需要时可在右键菜单中登录。电脑连不上安装源（如 GitHub）时，安装会在一两分钟内提示原因，不再长时间没有反应；装了 VS Code 的 Linux 电脑不再误报「GitHub Copilot CLI 已安装」。登录步骤结束后会重新检测，没有登录成功时提示「还没有检测到已登录」并可重新登录，不再直接显示「已就绪」。下载卡住时会及时停止；Claude Code、Codex、OpenCode、GitHub Copilot CLI 的官方安装脚本没能装好时，会自动改用 npm 安装，npm 默认源连不上时自动换用国内镜像。安装源下载失败时不再误报「安装完成」；装好的 Kimi Code 现在能被识别；Kimi Code、GitHub Copilot CLI 改用各自的登录命令，Kimi Code、Goose、Grok Build、Hermes、oh-my-pi 也能显示是否已登录；trae-agent 可以正常安装。
+- **安装和登录用的终端能正常显示彩色界面**（Windows、Linux）：部分 Agent 的登录界面使用真彩色，以前在一键安装的终端里显示一片空白，现在可以正常显示和操作。
+- **「待完成事项」中的远程访问一项不再显示英文状态**（Windows、Linux）。
+- **Kimi Code、Hermes、Muse Code 等 Agent 在 Windows 上新建会话更可靠**（Windows）：Muse Code 和磁盘空间紧张时的 Hermes 以前会一直等到超时、提示没有启动完成；从 Kiteline 新建的 Kimi Code、pi 会话以前有时认不出来，或者同一个项目在列表中显示成两个；pi 会话做完后有时仍显示「正在工作」、无法关闭，接着之前的 pi 会话继续时偶尔提示没有启动完成；在 Windows 上用一键安装装的 trae-agent 新建会话后认不出来。现已修复（pi、trae-agent 需同时更新插件）。
+- **一键安装更多 Agent 更顺利**（Linux）：选择国内镜像后，oh-my-pi 也从镜像安装，镜像暂未同步完整时自动改用官方源；trae-agent 所需的 uv 和 Python 也从镜像下载，并修复了 trae-agent 装好后无法启动的问题。pi 等 Agent 第一次运行需要先下载工具时，从 Kiteline 新建会话会多等一会儿，仍未下载完会说明原因。
+
 ## 1.0.74（2026-12-07）
 
 ### 新功能

@@ -92,6 +92,15 @@ static class SelfTest
                 }
                 // 项目栏的缓存（自测不读偏好）：projectscache:<json 文件，一组项目> 当作上次存的，再读一次
                 case "projectscache": if (J.Parse(File.ReadAllBytes(arg)) is System.Text.Json.Nodes.JsonArray savedProjects) Model.ProjectList.SeedForTest(savedProjects); break;
+                // 顶上那排项目（12-08）：strip 打印列着哪些、当前是哪个；stripclose:<项目名> 同点它的 ×
+                case "strip":
+                    Console.WriteLine("[capture] 项目排：" + string.Join("、", Model.ProjectSpaces.Shown.Select(id => Model.ProjectList.Get(id)?.Name ?? id.Replace("\n", "|")))
+                        + "；当前 " + (Model.ProjectList.Get(Model.ProjectSpaces.Current)?.Name ?? (Model.ProjectSpaces.Current.Length == 0 ? "全部" : Model.ProjectSpaces.Current)));
+                    break;
+                case "stripclose":
+                    if (Model.ProjectList.Items.FirstOrDefault(x => x.Name == arg) is { } closing) Model.ProjectSpaces.Remove(closing.Id);
+                    else Console.WriteLine("stripclose：没有项目 " + arg);
+                    break;
                 case "project" when arg == "off": Model.Layout.OpenProject = ""; Model.ProjectSpaces.Switch(""); break;
                 case "project" when arg.StartsWith("file:"):
                     if (Model.ProjectList.Get(Model.Layout.OpenProject) is { } fp && Model.ProjectList.CodeKey(fp) is string ck) Model.CodeTabs.Open(ck, "file", arg[5..]);
@@ -265,7 +274,10 @@ static class SelfTest
                 case "updateshot": Pump(0.4); if (Views.UpdateDialog.Current is Window updateDialog) Shot(updateDialog, arg); else Console.Error.WriteLine("更新弹窗没开"); break;
                 case "phoneshot": Pump(0.4); if (Views.PhoneUpdateDialog.Current is Window phoneDialog) Shot(phoneDialog, arg); else Console.Error.WriteLine("手机端弹窗没开"); break;
                 case "link": Model.PromptLinks.Handle(arg); break;   // 当作点了这条提示词链接（kiteline://new#p=…）
-                case "newtask": Views.NewTaskSheet.Open(arg.Length > 0 && Model.AppModel.Shared.Sessions.FirstOrDefault(x => x.Title == arg) is { } picked ? (picked.SourceId, picked.Cwd ?? "") : null); break;
+                // newtask:<会话标题> 用那个会话的项目；newtask:@<电脑 id>|<目录> 直接指定项目（没有会话的测试环境）
+                case "newtask": Views.NewTaskSheet.Open(arg.StartsWith('@') && arg.IndexOf('|') is var presetBar and > 1 ? (arg[1..presetBar], arg[(presetBar + 1)..])
+                    : arg.Length > 0 && Model.AppModel.Shared.Sessions.FirstOrDefault(x => x.Title == arg) is { } picked ? (picked.SourceId, picked.Cwd ?? "") : null); break;
+                case "pickagent": Views.NewTaskSheet.PickAgentForTest(arg); break;   // 新任务面板里选这家 agent（看「无法新建」的说明）
                 case "todoedit": Views.TodoEditor.Open(Views.TodoEditor.Target.New()); break;
                 // send:<文字>：往选中的会话发一句（同在输入框里回车），测发送状态（排队、未出现、重新发送）
                 case "send": if (main.Selection is string sendKey) model.Send(sendKey, arg, []); break;
@@ -434,7 +446,7 @@ static class SelfTest
                 case "settingsshot": Pump(0.4); if (Views.SettingsWindow.Current is Window settings) Shot(settings, arg); break;
                 // 更新记录窗口：changelog 打开，changelogshot:<png> 截它
                 case "changelog": Views.ChangelogWindow.Open(); break;
-                // 新手引导：onboarding:<第几步，0～3>[:none]（none = 假装一个 Agent 都没检测到），onboardingshot:<png> 截它
+                // 新手引导：onboarding:<第几步，0～4（0 了解、1 技能、2 环境、3 手机、4 虚拟屏幕）>[:none]（none = 假装一个 Agent 都没检测到），onboardingshot:<png> 截它
                 case "onboarding":
                     var ob = arg.Split(':');
                     Views.OnboardingWindow.PretendNone = ob.Length > 1 && ob[1] == "none";
@@ -444,6 +456,9 @@ static class SelfTest
                     Pump(4);
                     break;
                 case "onboardingshot": Pump(0.4); if (Views.OnboardingWindow.Current is Window onboarding) Shot(onboarding, arg); break;
+                // 来源页的「添加设备 / Agent」引导：addsource:agents 直接到一键安装面板；它是独立小窗，用 topshot 截最后打开的窗口
+                case "addsource": Views.AddSourceGuide.Open(arg.Length > 0 ? arg : "choose"); Pump(3); break;
+                case "topshot": Pump(0.4); if (Windows().LastOrDefault() is Window top) Shot(top, arg); break;
                 // 「多 Agent 协作」教程：teamguide:<第几页，0～4>，teamguideshot:<png> 截它；teamguidestart 走「开始组队」（关掉教程、打开拉群面板）
                 // 工单使用说明：deskguide:<第几页，0～4>，deskguideshot:<png> 截它；deskguidehide 勾「不再提示」
                 case "deskguide": Views.DeskGuideWindow.Open(int.Parse(arg)); Pump(1.5); break;

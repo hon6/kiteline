@@ -477,7 +477,8 @@ public sealed class StatusBar : Border
     }
 }
 
-/// 分屏上面一排项目（同 Mac 版 ProjectStrip）：「全部」+ 打开过的项目，顺序固定（同浏览器标签）；点一个，下面整套标签换成这个项目的；
+/// 分屏上面一排项目（同 Mac 版 ProjectStrip）：「全部」+ 有没关闭的会话、或开着标签的项目（12-08 起，见 ProjectSpaces.Shown），
+/// 顺序固定（同浏览器标签）；每格一个常显的 ×；点一个，下面整套标签换成这个项目的；
 /// 「+」打开别的项目。铺在标题栏那一带，空白处拖窗口，右边让给界面切换按钮和窗口按钮
 public sealed class ProjectStrip : Border
 {
@@ -527,7 +528,9 @@ public sealed class ProjectStrip : Border
         row.Children.Clear();
         var current = ProjectSpaces.Current;
         row.Children.Add(Chip("", L("全部"), null, current.Length == 0, null));
-        foreach (var id in ProjectSpaces.Opened)
+        var shown = ProjectSpaces.Shown;
+        ProjectSpaces.Adopt(shown);
+        foreach (var id in shown)
         {
             var project = ProjectList.Get(id);
             var name = project?.Name ?? System.IO.Path.GetFileName(id.Split('\n').Last().TrimEnd('/', '\\'));
@@ -543,11 +546,11 @@ public sealed class ProjectStrip : Border
         row.Children.Add(plus);
     }
 
-    /// 一格：选中 = 淡主题色底 + 细边（同会话标签的选中样子）；项目格悬停或选中时右边一个 ×
+    /// 一格：选中 = 淡主题色底 + 细边（同会话标签的选中样子）；项目格右边一个 ×，一直显示（12-08 反馈：要有关闭按钮），平时淡一点
     static Control Chip(string id, string title, string? dot, bool on, string? tip)
     {
         var close = id.Length == 0 ? null : new Tap(Ui.Sym("xmark", 8, "Text2").HAlign(HorizontalAlignment.Center).VAlign(VerticalAlignment.Center), () => ProjectSpaces.Remove(id), 8)
-            { Width = 16, Height = 16, Opacity = on ? 1 : 0 }.Keys("Transparent", "Fill10").Tip(L("从这一排移出（项目的标签仍会保留）"));
+            { Width = 16, Height = 16, Opacity = on ? 1 : 0.55 }.Keys("Transparent", "Fill10").Tip(L("从这一排移出（项目的标签仍会保留，开了新会话或再打开时回来）"));
         var content = Ui.H(SideMetric.Gap,
             dot is null ? Ui.Sym("rectangle.split.3x1", 11, on ? "Accent" : "Text2") : Ui.Dot(7, dot),
             Ui.Text(title, 12, on ? FontWeight.SemiBold : FontWeight.Medium, on ? "Text" : "Text2").Trim().MaxW(180),
@@ -559,16 +562,18 @@ public sealed class ProjectStrip : Border
         if (close is not null)
         {
             chip.PointerEntered += (_, _) => close.Opacity = 1;
-            chip.PointerExited += (_, _) => close.Opacity = on ? 1 : 0;
+            chip.PointerExited += (_, _) => close.Opacity = on ? 1 : 0.55;
         }
-        chip.Menu(() => id.Length == 0 ? [] : [Ui.Item(L("从这一排移出"), () => ProjectSpaces.Remove(id)), Ui.Item(L("在项目栏中显示"), () => { Layout.OpenProject = id; Layout.SideTab = "projects"; })]);
+        chip.Menu(() => id.Length == 0 ? [] : [Ui.Item(L("从这一排移出"), () => ProjectSpaces.Remove(id)),
+            Ui.Item(L("关闭没有会话在跑的项目"), () => { foreach (var other in ProjectSpaces.Shown) if (ProjectList.Get(other) is not { } p || ProjectList.Live(p).Count == 0) ProjectSpaces.Remove(other); }),
+            Ui.Item(L("在项目栏中显示"), () => { Layout.OpenProject = id; Layout.SideTab = "projects"; })]);
         return chip.Tip(tip ?? L("所有项目的会话标签"));
     }
 
     /// 「+」：没在这一排的项目（活动中的在前），最后「新建任务…」
     static IEnumerable<Control> PlusMenu()
     {
-        var opened = ProjectSpaces.Opened.ToHashSet();
+        var opened = ProjectSpaces.Shown.ToHashSet();
         var rest = ProjectList.Items.Where(p => !opened.Contains(p.Id)).OrderByDescending(ProjectList.Active).ThenByDescending(p => p.LastActive).Take(20).ToList();
         foreach (var p in rest)
             yield return Ui.Item($"{p.Name}  ·  {p.SourceName}", () => ProjectSpaces.Switch(p.Id));

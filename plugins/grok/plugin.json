@@ -1,7 +1,7 @@
 {
  "id": "grok",
  "name": "Grok Build CLI",
- "version": "1.1.1",
+ "version": "1.2.2",
  "summary": "Grok Build 的终端版（命令 grok）：查看会话、状态和完整对话；在 tmux 中运行、或由 Kiteline 在后台运行时可回复、确认、回答提问和中断",
  "summaryEn": "Grok Build's terminal app (the grok command): view sessions, status and full conversations; reply, confirm, answer questions and interrupt when it runs in tmux or in the background through Kiteline",
  "needs": [
@@ -69,13 +69,18 @@
  ],
  "speaker": "Grok",
  "caps": [],
- "notes": "插件改名为「Grok Build CLI」，与 Grok Build 桌面版（原 Cursor）区分；已在 Grok Build 1.0.96 上实测。已在 Mac 上实测；修复家目录在软链接下时认不出会话。 Windows 上在终端里运行的 Grok Build 也能从手机查看、回复、确认和中断了。",
- "notesEn": "Renamed Grok Build CLI to tell it apart from the Grok Build desktop app (formerly Cursor); tested with Grok Build 1.0.96. Now tested on Mac; fixes sessions not being recognized when the home folder is behind a symlink. Grok Build running in a Windows terminal can now be viewed, replied to, confirmed and interrupted from your phone.",
+ "notes": "适配 Grok Build 2.0（新的统一版命令行）：新版换了会话的存储方式，之前新建后一直认不出会话、手机上看不到对话，现在能正常查看、回复、确认（按确认框上实际的编号按，新版有两种确认框、编号不同；新版的「总是允许这条命令」）、回答提问、中断和恢复，token 用量也照常统计。已在 Mac、Linux 上用 Grok Build 2.0.15 实测；1.x 版照旧支持。",
+ "notesEn": "Supports Grok Build 2.0 (the new unified CLI): it stores sessions differently, so new sessions were never recognized and their conversations didn't show on your phone. You can now view, reply, confirm (using the numbers actually shown, since the new version has two kinds of confirmation prompts with different numbering; including the new \"Always allow this command\"), answer questions, interrupt and resume as before, and token usage is counted. Tested with Grok Build 2.0.15 on Mac and Linux; 1.x keeps working.",
  "gaps": [
   {
    "kind": "untested",
    "text": "没有用真实 Grok 账号实测（用 Grok Build 的自定义模型接口测的），登录账号后的界面若有不同，以电脑上为准",
    "textEn": "Not tested with a real Grok account (tested through Grok Build's custom model setting); if the signed-in interface differs, go by what your computer shows"
+  },
+  {
+   "kind": "untested",
+   "text": "Windows 上的 Grok Build 2.0 还在实测中（按进程的工作目录认会话）",
+   "textEn": "Grok Build 2.0 on Windows is still being tested (sessions are matched by the process's working folder)"
   }
  ]
 }

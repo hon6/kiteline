@@ -1,9 +1,9 @@
 {
  "id": "acp",
  "name": "ACP",
- "version": "1.0.2",
- "summary": "通过 ACP（Agent Client Protocol）协议从手机新建并操作 Gemini CLI、Goose、GitHub Copilot CLI、Augment、Factory Droid 等 agent 的任务：看回复、回复、审批、中断",
- "summaryEn": "Start and drive tasks in Gemini CLI, Goose, GitHub Copilot CLI, Augment, Factory Droid and other agents over ACP (Agent Client Protocol) from your phone: read replies, reply, approve and interrupt",
+ "version": "1.0.6",
+ "summary": "通过 ACP（Agent Client Protocol）协议从手机新建并操作 Gemini CLI、Goose、GitHub Copilot CLI、Factory Droid 等 agent 的任务：看回复、回复、审批、中断",
+ "summaryEn": "Start and drive tasks in Gemini CLI, Goose, GitHub Copilot CLI, Factory Droid and other agents over ACP (Agent Client Protocol) from your phone: read replies, reply, approve and interrupt",
  "needs": [
   "proc",
   "fs.read"
@@ -13,7 +13,6 @@
    "gemini",
    "goose",
    "copilot",
-   "auggie",
    "droid"
   ]
  },
@@ -44,8 +43,14 @@
   },
   "windows": {
    "cli": {
-    "abilities": [],
-    "note": "Windows 上还没实测，暂不在新任务面板里列出"
+    "abilities": [
+     "view",
+     "reply",
+     "approve",
+     "interrupt"
+    ],
+    "verified": true,
+    "note": "只接 Kiteline 新建的任务（12-08 Win11 用 Gemini CLI + 假模型实测新建与回复）"
    }
   }
  },
@@ -64,13 +69,8 @@
   },
   {
    "kind": "untested",
-   "text": "Gemini CLI、Goose、Copilot CLI、Augment、Droid 各家没有逐个真机实测（要各自的账号），协议本身已用 OpenCode 的 ACP 入口实测",
-   "textEn": "Gemini CLI, Goose, Copilot CLI, Augment and Droid haven't each been tested on real accounts yet; the protocol itself was tested with OpenCode's ACP mode"
-  },
-  {
-   "kind": "untested",
-   "text": "Windows 上还没实测，暂不开放",
-   "textEn": "Not tested on Windows yet, so it's off there"
+   "text": "Droid 没有实测；Gemini CLI、Copilot CLI、Goose 是接本地测试模型实测的（Gemini CLI 在 Linux、Windows，Copilot CLI 在 Linux，Goose 在 Mac），没有逐个用真实账号测。没登录时会如实提示需要登录",
+   "textEn": "Droid hasn't been tested; Gemini CLI, Copilot CLI and Goose were tested against a local test model (Gemini CLI on Linux and Windows, Copilot CLI on Linux, Goose on Mac), not each with a real account. Without sign-in Kiteline reports that sign-in is required"
   }
  ],
  "mark": [
@@ -81,6 +81,6 @@
  ],
  "speaker": "Agent",
  "caps": [],
- "notes": "已在 Mac 上实测（经 OpenCode 的 ACP 入口）：新建、回复、确认后命令执行、中断和关闭都已通过。 手机上的确认按钮在已发布的各版电脑端上都能用了（以前点「允许」等按钮可能提示「不支持的按键」）。",
- "notesEn": "Now tested on Mac through OpenCode's ACP entry: starting, replying, confirming commands, interrupting and closing all work. Confirmation buttons on your phone now work with every released version of Kiteline on your computer (tapping Allow and similar buttons could previously say \"unsupported key\")."
+ "notes": "在 Kiteline 里新建的 Gemini CLI、Goose、GitHub Copilot CLI 任务关闭后，也可以直接发消息接着继续（agent 支持加载旧会话时）。agent 没装好或没登录时，会说明原因和解决办法（例如安装不完整、请重新安装），不再只显示「已退出」。修复：接着继续后的新消息在手机上可能被当成重复而不显示。暂时移除 Augment。",
+ "notesEn": "Gemini CLI, Goose and GitHub Copilot CLI tasks started in Kiteline can now be continued by sending a message after they close (when the agent supports loading earlier sessions). If an agent isn't installed properly or isn't signed in, Kiteline explains why and what to do (for example, an incomplete install that needs reinstalling) instead of only saying it exited. Fix: new messages after continuing a task could be treated as duplicates and not shown on your phone. Augment is temporarily removed."
 }

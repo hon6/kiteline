@@ -85,11 +85,11 @@ struct DeskLegacyButton: KLView {
     /// 玻璃底：iOS 26 起系统液态玻璃，以前同 LegacyTabBar 的磨砂 + 细边 + 顶上高光
     @ViewBuilder
     private func glass(dark: Bool) -> some View {
-        if #available(iOS 26.0, *) {
+        if #available(iOS 26.0, *), Theme.liquidGlass {
             Circle().fill(.clear).glassEffect(.regular, in: Circle())
         } else {
             ZStack {
-                Circle().fill(.regularMaterial)
+                Circle().fill(Theme.floatFill)
                 Circle().fill(dark ? Color(red: 30 / 255, green: 30 / 255, blue: 32 / 255).opacity(0.6) : Color(red: 249 / 255, green: 249 / 255, blue: 251 / 255).opacity(0.6))
             }
             .overlay(Circle().strokeBorder(dark ? Color.white.opacity(0.10) : Color.black.opacity(0.08), lineWidth: 0.5))

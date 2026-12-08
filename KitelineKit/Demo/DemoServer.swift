@@ -200,7 +200,7 @@ final class DemoServer: @unchecked Sendable {
     }
 
     /// 一键安装 Agent 面板的演示数据：本机装了 Claude Code（已登录）和 Codex（未登录），别的设备只装了 Claude Code
-    private func demoAgentSetup(_ source: String, auth: Bool) -> [String: Any] {
+    private func demoAgentSetup(_ source: String, auth: Bool, mirror: String = "official", speed: Bool = false) -> [String: Any] {
         func row(_ id: String, _ name: String, _ summary: String, installed: Bool, loggedIn: Bool? = nil, recommended: Bool = false) -> [String: Any] {
             var r: [String: Any] = ["id": id, "name": name, "kind": "cli", "summary": D(summary), "installed": installed, "canInstall": true,
                                     "install": "curl -fsSL https://example.invalid/install.sh | bash", "login": id, "recommended": recommended]
@@ -215,8 +215,19 @@ final class DemoServer: @unchecked Sendable {
             row("qwen-code", "Qwen Code", "通义千问的命令行编程 Agent", installed: false),
             row("kimi-code", "Kimi Code", "月之暗面的编程 Agent", installed: false),
         ]
-        return ["ok": true, "agents": agents.sorted { ($0["installed"] as? Bool ?? false) && !($1["installed"] as? Bool ?? false) },
-                "os": local ? "mac" : "linux", "remote": !local]
+        // 下载源（官方 / 三家国内镜像）：测过速的带速度（字节每秒），演示数据照 12-08 kl-ubuntu 实测的量级
+        let measured: [String: Double] = ["official": 103_000, "npmmirror": 31_800_000, "tencent": 14_100_000, "huawei": 18_600_000]
+        let mirrors: [[String: Any]] = [("official", "官方源", "Official"), ("npmmirror", "阿里云", "Alibaba Cloud"),
+                                        ("tencent", "腾讯云", "Tencent Cloud"), ("huawei", "华为云", "Huawei Cloud")].map { id, name, en in
+            var m: [String: Any] = ["id": id, "name": name, "nameEn": en]
+            if speed { m["ok"] = true; m["speed"] = measured[id]; m["ms"] = 800 }
+            return m
+        }
+        var out: [String: Any] = ["ok": true, "agents": agents.map { var a = $0; a["mirrorable"] = true; return a }
+                                    .sorted { ($0["installed"] as? Bool ?? false) && !($1["installed"] as? Bool ?? false) },
+                                  "os": local ? "mac" : "linux", "remote": !local, "mirror": mirror, "mirrors": mirrors]
+        if speed { out["fastest"] = "npmmirror" }
+        return out
     }
 
     // MARK: Agent 详情、设备详情
@@ -547,7 +558,11 @@ final class DemoServer: @unchecked Sendable {
             case ("GET", "/api/agent-info"):
                 return json(demoAgentInfo(key))
             case ("GET", "/api/agent-setup"):
-                return json(demoAgentSetup(query["source"] ?? "local", auth: query["auth"] == "1"))
+                // 下载源：选了就记在演示状态里；speed 只回下载源和测速结果（同 watcher 的 setup_mirror_info）
+                if let mirror = query["mirror"], !mirror.isEmpty { state["setupMirror"] = mirror }
+                let setup = demoAgentSetup(query["source"] ?? "local", auth: query["auth"] == "1",
+                                           mirror: state["setupMirror"] as? String ?? "official", speed: query["speed"] != nil)
+                return json(query["speed"] != nil ? setup.filter { ["ok", "mirror", "mirrors", "fastest"].contains($0.key) } : setup)
             case ("POST", "/api/agent-face"):
                 return demoSaveFace(body)
             case ("GET", "/api/peers"):
@@ -641,6 +656,12 @@ final class DemoServer: @unchecked Sendable {
         let key = parts.string ?? path
         if let hit = recorded[key] { return hit }
         if path == "/api/dirs" { return json(Self.demoDirs(query["path"] ?? "")) }
+        // 新建会话能选哪几家：Codex 能新建；Antigravity 只装了桌面版、没有命令行，列出来并说明原因（12-08）
+        if path == "/api/launchable" {
+            let why = "这台电脑上没有找到 Antigravity 的命令行（agy）。Kiteline 是在电脑上运行它的命令行来新建会话的，它的桌面版没有提供这样的方式；安装命令行后即可在 Kiteline 里新建（「来源」→「添加设备 / Agent」可一键安装）。已有的会话照常可以查看"
+            return json(["ok": true, "claude": true, "agents": [["id": "codex", "name": "Codex", "command": "codex"]],
+                         "unavailable": [["id": "antigravity", "name": "Antigravity", "reason": why, "reasonEn": demoEnglish[why] ?? why]]])
+        }
         return json(["ok": false, "error": D("演示模式不提供此数据，连接你的电脑后即可查看。")], status: 404)
     }
 
@@ -753,6 +774,17 @@ final class DemoServer: @unchecked Sendable {
 
     private func send(_ key: String, _ text: String) -> Reply {
         guard session(key) != nil else { return json(["ok": false, "error": D("会话不存在或已结束")], status: 404) }
+        #if DEBUG
+        // 测试用：TARS_DEMO_SEND_DELAY=秒 模拟真电脑的延迟——过几秒才写进记录、开始干活，再过 12 秒回话（手表发送后状态跟不跟得上）
+        if let delay = Double(ProcessInfo.processInfo.environment["TARS_DEMO_SEND_DELAY"] ?? ""), delay > 0 {
+            later(delay) {
+                self.add(key, ["t": "user", "text": text])
+                self.working(key, D("思考中"))
+            }
+            later(delay + 12) { self.finish(key, Lang.shared.isEnglish ? "(Demo) Done: \"\(text.prefix(40))\"" : "（演示）已完成：「\(text.prefix(40))」") }
+            return json(["ok": true, "submitted": true])
+        }
+        #endif
         add(key, ["t": "user", "text": text])
         working(key, D("思考中"))
         later(1.2) {
@@ -1091,6 +1123,8 @@ private func D(_ zh: String) -> String {
 
 private let demoEnglish: [String: String] = [
     "演示电脑": "Demo Computer",
+    "这台电脑上没有找到 Antigravity 的命令行（agy）。Kiteline 是在电脑上运行它的命令行来新建会话的，它的桌面版没有提供这样的方式；安装命令行后即可在 Kiteline 里新建（「来源」→「添加设备 / Agent」可一键安装）。已有的会话照常可以查看":
+        "Antigravity's command-line tool (agy) wasn't found on this computer. Kiteline starts sessions by running the command-line tool, and its desktop app doesn't offer a way to do that. Install the command-line tool to start sessions from Kiteline (Sources → Add Device / Agent can install it in one step). Existing sessions can still be viewed.",
     "演示模式不支持此功能，连接你的电脑后即可使用。": "This isn't available in demo mode. Connect your computer to use it.",
     "，并补充完整的单元测试和集成测试，最后生成覆盖率报告发给我看看": ", and add complete unit and integration tests, then send me a coverage report",
     "本机": "This Computer",

@@ -186,8 +186,6 @@ public static class Palette
         // 侧栏（Mac 上是液态玻璃）
         ("Sidebar", 0xEAEAEC, 1, 0x2A2A2C, 1),
         // 侧栏玻璃：系统模糊之上的底色 / 模糊壁纸之上的底色（壁纸那层没有系统的材质，盖得厚一点）
-        ("SidebarTint", 0xEAEAEC, 0.45, 0x2A2A2C, 0.45),
-        ("SidebarWallpaperTint", 0xEAEAEC, 0.72, 0x2A2A2C, 0.74),
         ("WindowEdge", 0x000000, 0.14, 0xFFFFFF, 0.10),
         ("SidebarEdge", 0x000000, 0.08, 0xFFFFFF, 0.08),
         // Claude 的气泡、工具卡片：半透明灰

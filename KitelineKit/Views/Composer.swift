@@ -249,7 +249,14 @@ struct Composer: KLView {
         .klOnChange(of: chat.panelOpen) { _, open in if open { checkClipboard() } }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardUp = false }
-        .onAppear(perform: checkClipboard)
+        .onAppear {
+            checkClipboard()
+            // 停在「按住说话」时输入框整个被换掉，草稿（自己没发完的、「已处理好：…」预填的）就看不见，
+            // 列表里却一直标着「[草稿]」（12-08）：进来有草稿就切回键盘，同微信
+            if voiceMode, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { voiceMode = false }
+        }
+        // 已经停在这页时别处填进来的（待办「已处理好」、文件 @ 引用……）：同样切回键盘
+        .klOnChange(of: draft.isEmpty) { _, isEmpty in if !isEmpty, voiceMode { voiceMode = false } }
         .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in checkClipboard() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in checkClipboard() }
         .klOnChange(of: voice.transcript) { _, text in

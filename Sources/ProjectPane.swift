@@ -650,9 +650,11 @@ struct OpenProjectSheet: KLView {
 
     private var targets: [SourceConfig] { AppState.shared.liveSources.map(\.config) }
     private var source: SourceConfig? { targets.first { $0.id == sourceId } }
+    /// 这台电脑的 Agent 列表（watcher 给；还没问到时先列 Claude Code）
     private var agents: [NewTaskSheet.LaunchAgent] {
-        [NewTaskSheet.LaunchAgent(id: "claude-code", name: Agents.info("claude-code").name, viaUI: false)] + (launchable[sourceId] ?? [])
+        launchable[sourceId] ?? [NewTaskSheet.LaunchAgent(id: "claude-code", name: Agents.info("claude-code").name, viaUI: false)]
     }
+    private var blockedReason: String? { agents.first { $0.id == agent }?.reason }
 
     var klBody: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -690,8 +692,12 @@ struct OpenProjectSheet: KLView {
                             let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
                             Button { agent = choice.id } label: {
                                 HStack(spacing: 8) {
-                                    AgentGlyph(choice.id, size: 15)
+                                    AgentGlyph(choice.id, size: 15).opacity(choice.reason == nil ? 1 : 0.45)
                                     Text(verbatim: choice.name).lineLimit(1)
+                                        .foregroundStyle(choice.reason == nil ? Color.primary : Color.secondary)
+                                    if choice.reason != nil {
+                                        Text("无法新建").font(.app(size: 11)).foregroundStyle(.tertiary)
+                                    }
                                     Spacer(minLength: 6)
                                     if on { Image(systemName: "checkmark").font(.app(size: 11, weight: .bold)).foregroundStyle(Color.tarsBrand) }
                                 }
@@ -710,6 +716,9 @@ struct OpenProjectSheet: KLView {
             .font(.app(size: 13))
             if let message {
                 Text(message).font(.app(size: 12)).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            } else if let blockedReason {
+                Label(blockedReason, systemImage: "info.circle").font(.app(size: 12)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             HStack {
                 Spacer()
@@ -717,7 +726,7 @@ struct OpenProjectSheet: KLView {
                 Button(opening ? L("正在打开…") : L("打开")) { open() }
                     .keyboardShortcut(.defaultAction)
                     .tarsButton(prominent: true)
-                    .disabled(opening || path.isEmpty || source == nil)
+                    .disabled(opening || path.isEmpty || source == nil || blockedReason != nil)
             }
         }
         .padding(DialogMetric.pad)   // 弹窗边距规范
@@ -733,7 +742,7 @@ struct OpenProjectSheet: KLView {
         }
         .klOnChange(of: sourceId) { old, _ in
             if !old.isEmpty { path = "" }   // 换了电脑：原来选的文件夹不在这台上
-            if !agents.contains(where: { $0.id == agent }) { agent = "claude-code" }
+            if !agents.contains(where: { $0.id == agent }) { agent = agents.first(where: { $0.reason == nil })?.id ?? "claude-code" }
             askAgents()
         }
         .sheetPanel(item: $browsing) { target in
@@ -747,14 +756,15 @@ struct OpenProjectSheet: KLView {
     private func askAgents() {
         let id = sourceId
         guard !id.isEmpty, launchable[id] == nil else { return }
-        Hosted.launchable(sourceId: id) { rows in
-            let found = rows.compactMap { row -> NewTaskSheet.LaunchAgent? in
-                guard let agent = row["id"] as? String, !agent.isEmpty, agent != "claude-code" else { return nil }
-                // 经它自己的界面新建的桌面应用要有一句话才开得出会话，这里只列能直接在后台开起来的
-                guard row["via"] as? String != "ui" else { return nil }
-                return NewTaskSheet.LaunchAgent(id: agent, name: row["name"] as? String ?? agent, viaUI: false)
+        Hosted.launchInfo(sourceId: id) { info in
+            // 经它自己的界面新建的桌面应用要有一句话才开得出会话，这里只列能直接在后台开起来的
+            let found = NewTaskSheet.LaunchAgent.list(info, viaUI: false)
+            DispatchQueue.main.async {
+                launchable[id] = found
+                if id == sourceId, !found.contains(where: { $0.id == agent && $0.reason == nil }) {
+                    agent = found.first(where: { $0.reason == nil })?.id ?? agent
+                }
             }
-            DispatchQueue.main.async { launchable[id] = found }
         }
     }
 

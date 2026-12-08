@@ -12,6 +12,9 @@ enum AgentSkill {
     static var testEnabled = true { didSet { if testEnabled != oldValue { syncLive() } } }
     static var todoEnabled = true { didSet { if todoEnabled != oldValue { syncLive() } } }
     static var stageEnabled = true { didSet { if stageEnabled != oldValue { syncLive() } } }
+    /// Claude Code 的两个插件（后台送达、额度记录）：关了在技能列表里带 nobridge / nousage，watcher 按标记删（老电脑端不带标记 = 照旧装）
+    static var bridgeMod = true { didSet { if bridgeMod != oldValue { syncLive() } } }
+    static var usageMod = true { didSet { if usageMod != oldValue { syncLive() } } }
     /// 节省 token（设置 → 节省 token，都默认关）：图片先缩小再给 agent 看；上下文到多少 token 自动整理（0 = 不设）。
     /// 和技能同一条通道带给 watcher（images、compact:<N>，见 ccpulse-watch.py 的 sync_savers）
     static var shrinkImages = false { didSet { if shrinkImages != oldValue { syncLive() } } }
@@ -71,6 +74,8 @@ enum AgentSkill {
         if shrinkImages { ids.append("images") }
         if compactWindow > 0 { ids.append("compact:\(compactWindow)") }
         if gitAuto { ids.append("git") }
+        if !bridgeMod { ids.append("nobridge") }
+        if !usageMod { ids.append("nousage") }
         return ids
     }
 

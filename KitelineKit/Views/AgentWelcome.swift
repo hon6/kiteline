@@ -33,7 +33,7 @@ struct AgentWelcomeSheet: KLView {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     // 标题只在导航栏一处（同「设置 → 连接」打开的安装面板），这里一段说明，字号同面板里的说明
-                    Text("这台电脑还没有 Agent。选择一个，Kiteline 会在电脑上按官方推荐方式一键安装，并引导完成登录；也可以稍后在「设置 → 连接」中点开设备再添加。")
+                    Text("Kiteline 没有在这台电脑上找到 Agent。选择一个，Kiteline 会在电脑上按官方推荐方式一键安装，并引导完成登录；也可以稍后在「我 → 电脑 → Agent」中添加。")
                         .font(.ui(.footnote)).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     AgentSetupPanel(initialSource: source, close: { dismiss() })

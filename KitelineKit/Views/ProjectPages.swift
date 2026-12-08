@@ -1106,7 +1106,7 @@ struct NewTaskView: KLView {
                     Button { picked = p } label: { ProjectPickRow(project: p) }.buttonStyle(RowButtonStyle())
                 }
                 if projects != nil, shown.isEmpty {
-                    Text(projects?.isEmpty == true ? "暂无使用过 Claude Code 的项目" : "无匹配的项目").foregroundStyle(.secondary)
+                    Text(projects?.isEmpty == true ? "暂无项目。" : "无匹配的项目").foregroundStyle(.secondary)
                 }
                 if projects != nil, model.hostFeatures.contains("dirs") { otherFolderRow }
             } footer: {
@@ -1223,6 +1223,8 @@ struct ComposeTask: KLView {
     /// 除了 Claude Code 还能选的 agent（这台电脑上装着、可以在后台运行的，见 GET /api/launchable）；空 = 不显示选择
     @State private var agents: [LaunchableAgent] = []
     @State private var agent = "claude-code"
+    /// 那台电脑有没有 Claude Code（没有就不列它）
+    @State private var hasClaude = true
     @FocusState private var focused: Bool
 
     struct LaunchableAgent: Identifiable, Equatable {
@@ -1230,6 +1232,27 @@ struct ComposeTask: KLView {
         let name: String
         /// 桌面应用经界面新建（如 WorkBuddy）：会在电脑上切到它、填好并发送，不是在后台运行
         var viaUI = false
+        /// 装了、却不能从 Kiteline 新建：原因（列表里注明「无法新建」，选中时说明、不能开始）
+        var reason: String? = nil
+
+        var label: String { reason == nil ? name : L("%@（无法新建）", name) }
+
+        /// GET /api/launchable 的回复 → (那台电脑有没有 Claude Code, 除 Claude Code 外的各家：能新建的在前、新建不了的带原因在后)。
+        /// 老版本电脑端不给 claude，当有（12-08 反馈：没装 Claude Code 的电脑别把它当默认）
+        static func parse(_ reply: [String: Any]?) -> (claude: Bool, agents: [LaunchableAgent]) {
+            var out: [LaunchableAgent] = []
+            for row in reply?["agents"] as? [[String: Any]] ?? [] {
+                guard let id = row["id"] as? String, !id.isEmpty, id != "claude-code" else { continue }
+                out.append(LaunchableAgent(id: id, name: row["name"] as? String ?? id, viaUI: row["via"] as? String == "ui"))
+            }
+            for row in reply?["unavailable"] as? [[String: Any]] ?? [] {
+                guard let id = row["id"] as? String, !id.isEmpty, !out.contains(where: { $0.id == id }) else { continue }
+                let zh = row["reason"] as? String ?? ""
+                let text = Lang.shared.isEnglish ? (row["reasonEn"] as? String ?? zh) : zh
+                out.append(LaunchableAgent(id: id, name: row["name"] as? String ?? id, reason: text.isEmpty ? L("无法从 Kiteline 新建") : text))
+            }
+            return (reply?["claude"] as? Bool != false, out)
+        }
     }
 
     /// 输入框那一节的最后一行（键盘弹出后滚到这里）
@@ -1259,8 +1282,8 @@ struct ComposeTask: KLView {
                     }
                     if !scheduled, !agents.isEmpty {
                         Picker("Agent", selection: $agent) {
-                            Text(verbatim: "Claude Code").tag("claude-code")
-                            ForEach(agents) { Text(verbatim: $0.name).tag($0.id) }
+                            if hasClaude { Text(verbatim: "Claude Code").tag("claude-code") }
+                            ForEach(agents) { Text(verbatim: $0.label).tag($0.id) }
                         }
                         .pickerStyle(.menu)
                     }
@@ -1359,7 +1382,9 @@ struct ComposeTask: KLView {
                             }
                         }
                     } footer: { Group {
-                            if let otherAgent {
+                            if let reason = otherAgent?.reason {
+                                Text(reason)
+                            } else if let otherAgent {
                                 Text(otherAgent.viaUI ? L("将在电脑上的 %@ 中新建任务并发送（会短暂切到 %@）", otherAgent.name, otherAgent.name)
                                      : L("将在电脑后台运行 %@，可在手机上查看和操作", otherAgent.name))
                             } else {
@@ -1437,11 +1462,10 @@ struct ComposeTask: KLView {
         .task(id: project.sourceId) {
             // 这台电脑上还能选哪几家 agent（老版本电脑端、Windows 电脑为空，就不显示选择）
             let reply = try? await model.api.get("/api/launchable", ["sourceId": project.sourceId])
-            agents = ((reply?["agents"] as? [[String: Any]]) ?? []).compactMap { row in
-                guard let id = row["id"] as? String, !id.isEmpty, id != "claude-code" else { return nil }
-                return LaunchableAgent(id: id, name: row["name"] as? String ?? id, viaUI: row["via"] as? String == "ui")
+            (hasClaude, agents) = LaunchableAgent.parse(reply)
+            if !agents.contains(where: { $0.id == agent }) || (agent == "claude-code" && !hasClaude) {
+                agent = hasClaude ? "claude-code" : (agents.first { $0.reason == nil }?.id ?? "claude-code")
             }
-            if !agents.contains(where: { $0.id == agent }) { agent = "claude-code" }
         }
         .klOnChange(of: picks) { _, items in
             guard !items.isEmpty else { return }
@@ -1491,6 +1515,7 @@ struct ComposeTask: KLView {
     private func go(override: Bool) async {
         let prompt = (model.drafts[draftKey] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty || (!scheduled && !attachments.isEmpty) else { model.flash(L("请先填写任务内容")); focused = true; return }
+        if let reason = otherAgent?.reason { model.flash(reason); return }
         busy = true
         defer { busy = false }
         // 使用 Git 控制版本：还不是仓库时，开着先建本地仓库并提交初始快照；关了记下这个文件夹不自动建

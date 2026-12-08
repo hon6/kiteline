@@ -1,7 +1,7 @@
 {
  "id": "hermes",
  "name": "Hermes",
- "version": "1.1.5",
+ "version": "1.1.9",
  "summary": "Nous Research 的开源 agent：查看会话、状态和完整对话；在 tmux 中运行、或由 Kiteline 在后台运行时可回复、确认、回答提问和中断",
  "summaryEn": "Nous Research's open-source agent: view sessions, status and full conversations; reply, confirm, answer questions and interrupt when it runs in tmux or in the background through Kiteline",
  "needs": [
@@ -69,7 +69,7 @@
  ],
  "speaker": "Hermes",
  "caps": [],
- "notes": "Windows 上可以从手机操作了：在命令行窗口中运行的 Hermes 能回复、确认、回答提问、中断和关闭，已在 Windows 11 上实测；Mac 上也已实测，一次问多个问题时可以逐题作答。 手机上的确认按钮在已发布的各版电脑端上都能用了（以前点「允许」等按钮可能提示「不支持的按键」）。",
- "notesEn": "Now controllable from your phone on Windows: Hermes running in a command-line window can be replied to, confirmed, answered, interrupted and closed (tested on Windows 11). Also tested on Mac, where you can answer each of several questions asked at once. Confirmation buttons on your phone now work with every released version of Kiteline on your computer (tapping Allow and similar buttons could previously say \"unsupported key\").",
+ "notes": "适配 Hermes 新版启动方式：新建后能正常认出会话；新装后第一次启动问是否共享使用统计时，只在默认选项为「不共享」时自动确认。修复：电脑上运行命令行里带有 Hermes 字样的其他程序（例如下载 Hermes 源码的 git）时，可能误报「插件出错」。已在 Mac、Linux 上实测新建、回复、关闭和恢复。",
+ "notesEn": "Works with the newer Hermes launcher, so new sessions are recognized again. On first launch after installing, its question about sharing usage statistics is answered automatically only when the default is not to share. Fix: other programs whose command line mentions Hermes (such as git downloading its source) could trigger a false \"plugin error\" alert. Tested on Mac and Linux: starting, replying, closing and resuming.",
  "gaps": []
 }

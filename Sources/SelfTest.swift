@@ -227,6 +227,10 @@ enum SelfTest {
             if let raw = env["TARS_RENDER_LINK"], let url = URL(string: raw), let link = PromptLink.parse(url) { KitelineModel.shared.newTaskLink = link }
             // TARS_RENDER_TIMING：打开时选中的时机（daily / weekdays / hourly / once），截定时任务那一行用
             if let timing = env["TARS_RENDER_TIMING"] { NewTaskSheet.initialTiming = timing }
+            // TARS_RENDER_LAUNCH：那台电脑的 Agent 列表（watcher launchable 的 JSON）；TARS_RENDER_AGENT：预选哪家（看「无法新建」的说明）
+            if let raw = env["TARS_RENDER_LAUNCH"]?.data(using: .utf8),
+               let reply = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any] { Hosted.selfTestReply = reply }
+            if let agent = env["TARS_RENDER_AGENT"] { NewTaskSheet.initialAgent = agent }
             root = AnyView(NewTaskSheet(attach: images.compactMap { TarsTaskImage.make($0) }).background(Color(nsColor: .windowBackgroundColor)))
         case "limitspanel":
             // 状态栏的悬浮额度面板（内容）：TARS_RENDER_FABLE=1 带一条 Fable 单算的周额度；TARS_RENDER_EMPTY=1 还没有读数
@@ -344,8 +348,7 @@ enum SelfTest {
             }
             // 同主窗口：上面盖一层纸鸢传信、风筝线（会话之间的消息）
             root = AnyView(SidebarView(model: KitelineModel.shared).frame(width: 300, height: 620)
-                .background(Color(nsColor: .windowBackgroundColor))
-                .overlay { KitelineKit.PeerStageView(order: KitelineModel.shared.filtered.map(\.id)) })
+                .background(Color(nsColor: .windowBackgroundColor)))
         case "chat":
             // 原生对话页：连一个正在跑的 Kiteline（测试实例）取数据。TARS_RENDER_SERVER / TARS_RENDER_TOKEN / TARS_RENDER_KEY
             let env = ProcessInfo.processInfo.environment
@@ -690,7 +693,7 @@ extension SelfTest {
             // 来源页的「添加设备 / Agent」引导直接翻到某一步：sourceguide:choose|ssh|peer|agents（之后 settings:7:<png> 截来源页）
             SourcesGuide.shared.step = ["ssh": .ssh, "peer": .peer, "agents": .agents][arg] ?? .choose
         case "onboarding":
-            // 新手引导：onboarding:<第几步，0～3>:<截图路径>[:none[:<提交的 Agent 名>]]
+            // 新手引导：onboarding:<第几步，0～4（0 了解、1 技能、2 权限、3 手机、4 虚拟屏幕）>:<截图路径>[:none[:<提交的 Agent 名>]]
             // （none = 假装一个 Agent 都没检测到；带名字就填进「你使用的 Agent 不在列表中？」并提交，截提交后的样子）
             let bits = arg.split(separator: ":").map(String.init)
             if let raw = Int(bits[0]), let step = OnboardingModel.Step(rawValue: raw), bits.count > 1,
@@ -1399,7 +1402,6 @@ extension SelfTest {
         case "glassshot":
             // 同 kiteshot，再补上液态玻璃（macOS 26 的侧栏）里的内容：整窗截图时系统不画玻璃里面，列表的字又是窗口服务器合成的，
             // 离屏怎么画都是空的——另开一个看不见的普通窗口，用同一份数据把侧栏单独画出来贴回去。要先 invisible（放进屏幕里列表才排行）
-            KiteOverlay.shared.settleForCapture()
             let sidebar = glassSidebar(for: window)
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { MainActor.assumeIsolated {
                 captureWithChildren(window, to: arg, sidebar: sidebar)
@@ -1407,8 +1409,7 @@ extension SelfTest {
             } }
             delay = 3
         case "kiteshot":
-            // 主窗口 + 顶上飞的纸鸢（子窗口）拼成一张：离屏时两个窗口分别画，再按真实位置叠起来，底下垫一层当桌面
-            KiteOverlay.shared.settleForCapture()
+            // 主窗口 + 子窗口拼成一张：离屏时各窗口分别画，再按真实位置叠起来，底下垫一层当桌面（12-08 起顶上的纸鸢已去掉）
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { MainActor.assumeIsolated { captureWithChildren(window, to: arg) } }
             delay = 1
         case "fakelimits":
@@ -1476,16 +1477,19 @@ extension SelfTest {
             try? process.run()
             process.waitUntilExit()
         case "views":
-            // 排查用：列出窗口里和滚动有关的视图
+            // 排查用：列出窗口里和滚动有关的视图；views:effects 从窗口最外层（含标题栏）列材质、玻璃、分栏相关的视图
+            let effects = arg == "effects"
             func walk(_ view: NSView, _ depth: Int) {
                 let name = String(describing: type(of: view))
-                if arg == "all" || name.contains("Scroll") || name.contains("Clip") {
+                let wanted = effects ? ["Effect", "Glass", "Backdrop", "Sidebar", "Split", "Titlebar", "Material"].contains { name.contains($0) }
+                    : (name.contains("Scroll") || name.contains("Clip"))
+                if arg == "all" || wanted {
                     let state = (view.isHidden ? " 隐藏" : "") + (view.alphaValue < 1 ? " 透明度 \(view.alphaValue)" : "")
                     Log.write("[capture] \(String(repeating: " ", count: depth))\(name) \(view.convert(view.bounds, to: nil).integral)\(state)")
                 }
                 view.subviews.forEach { walk($0, depth + 1) }
             }
-            if let root = window.contentView { walk(root, 0) }
+            if let root = effects ? (window.contentView?.superview ?? window.contentView) : window.contentView { walk(root, 0) }
         case "layershot":
             // 按图层里现成的内容出图（不重画，和屏幕上合成出来的一样）：查息屏后气泡文字上下颠倒这类「层里画坏了」的问题
             if let root = (window.contentView?.superview ?? window.contentView)?.layer {

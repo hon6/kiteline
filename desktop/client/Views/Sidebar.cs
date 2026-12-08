@@ -23,7 +23,6 @@ public sealed class SidebarView : Panel
     readonly ScrollViewer scroll;
     readonly TextBox search;
     readonly Dictionary<string, SessionRowView> rows = new();
-    readonly PeerOverlay peers = new();
     /// 「设备 · 项目」那一行展开着（选完自动收起，不存）
     bool scopeOpen;
     bool pending;
@@ -53,13 +52,6 @@ public sealed class SidebarView : Panel
         column.Children.Add(searchBox);
         column.Children.Add(scroll);
         Children.Add(column);
-        // 会话之间的消息：头像两侧滚动的虚线、纸鸢传信（盖在列表上，在底栏下面）
-        peers.Viewport = scroll;
-        peers.Rows = () => rows.Where(kv => kv.Value.IsVisible && kv.Value.Parent is not null && kv.Value.Avatar is not null).Select(kv => (kv.Key, kv.Value.Avatar!));
-        var chip = new PeerChipHost(peers) { Margin = new Thickness(0, 0, 0, embedded ? 8 : 72) };   // 在底栏上面
-        scroll.ScrollChanged += (_, _) => { peers.InvalidateVisual(); chip.Update(); };
-        Children.Add(peers);
-        Children.Add(chip);
         if (!embedded) Children.Add(new SidebarFooter(model) { VerticalAlignment = VerticalAlignment.Bottom });
 
         model.PropertyChanged += Changed;
@@ -211,7 +203,6 @@ public sealed class SidebarView : Panel
         }
         foreach (var gone in rows.Keys.Where(k => !used.Contains(k)).ToList()) rows.Remove(gone);
         if (shown.Count == 0) content.Children.Add(EmptyFilter());
-        Dispatcher.UIThread.Post(peers.Refresh, DispatcherPriority.Render);
     }
 
     /// 「会话 N | 群 N」页签（同 Mac 版 SidebarTabs）：选中的字加粗、下面一条主题色短线。
@@ -617,7 +608,7 @@ public sealed class SessionRowView : Tap
         return new Panel { Children = { time, buttons } };
     }
 
-    /// 头像（会话之间的消息：纸鸢从这飞、风筝线接在这，见 PeerOverlay）
+    /// 头像
     public Control? Avatar { get; private set; }
 
     bool lastPinned, lastMarked, lastMuted, lastOpened;

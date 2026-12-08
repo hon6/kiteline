@@ -334,6 +334,13 @@ final class MacAPI: @unchecked Sendable {
         return try APIError.check(data, http)
     }
 
+    /// 要等十几秒才回的查询（下载源测速等）：走 70 秒那组连接，别被 12 秒的普通超时打断
+    @discardableResult
+    func getSlow(_ path: String, _ query: [String: String] = [:]) async throws -> [String: Any] {
+        let (data, http) = try await exchange("GET", path, query, body: nil, lane: .action)
+        return try APIError.check(data, http)
+    }
+
     @discardableResult
     func post(_ path: String, _ query: [String: String] = [:], body: [String: Any] = [:]) async throws -> [String: Any] {
         // 带 cid 的（发消息）Mac 会去重，重发安全；按键这类不能重发：超时了可能已经按上了，再发一次就按到下一个确认上

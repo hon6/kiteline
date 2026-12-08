@@ -1,4 +1,4 @@
-// XtermSharp（github.com/migueldeicaza/XtermSharp，MIT，提交 1bed529）的终端引擎，原样拷进来；只在开头加了这几行
+// XtermSharp（github.com/migueldeicaza/XtermSharp，MIT，提交 1bed529）的终端引擎，原样拷进来；只在开头加了这几行，另补了 MatchColor（真彩色，12-08）
 #nullable disable
 using System;
 using System.Collections.Generic;
@@ -682,9 +682,36 @@ namespace XtermSharp {
 
 		}
 
+		// 24 位真彩色（ESC[38;2;r;g;bm / 48;2）落到 256 色调色板里最近的一个：引擎每格只存 9 位颜色号。
+		// 原来这里直接抛「未实现」，整段输出被丢掉——Qwen Code 等用真彩色画界面的程序在客户端终端里一片空白（12-08 kl-ubuntu 实测登录界面）
+		static readonly Dictionary<int, int> matchedColors = new Dictionary<int, int> ();
+
 		public int MatchColor (int r1, int g1, int b1)
 		{
-			throw new NotImplementedException ();
+			var key = (r1 << 16) | (g1 << 8) | b1;
+			lock (matchedColors) {
+				if (matchedColors.TryGetValue (key, out var hit))
+					return hit;
+			}
+			var palette = Color.DefaultAnsiColors;
+			int best = -1, bestDistance = int.MaxValue;
+			// 前 16 个是主题色（各终端不一样），只在 16～255 这些固定色里挑，颜色才稳定
+			for (var i = 16; i < palette.Count && i < 256; i++) {
+				var c = palette [i];
+				int dr = r1 - c.Red, dg = g1 - c.Green, db = b1 - c.Blue;
+				// 按人眼敏感度加权（绿 > 红 > 蓝）
+				var distance = 3 * dr * dr + 4 * dg * dg + 2 * db * db;
+				if (distance < bestDistance) {
+					bestDistance = distance;
+					best = i;
+				}
+			}
+			lock (matchedColors) {
+				if (matchedColors.Count > 4096)
+					matchedColors.Clear ();
+				matchedColors [key] = best;
+			}
+			return best;
 		}
 
 		internal void EmitData (string txt)

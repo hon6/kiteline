@@ -454,6 +454,18 @@ enum DebugRemote {
                     if let text = target as? UITextField { text.text = ""; text.insertText(words); note("type 打进了 UITextField：\(text.text ?? "")") }
                     if let text = target as? UITextView { text.text = ""; text.insertText(words); note("type 打进了 UITextView：\(text.text ?? "")") }
                 }
+            } else if parts.first == "popgesture" {
+                // popgesture = 各导航控制器的左边缘返回手势：开没开、代理是谁、现在会不会开始（藏了导航栏的对话页要能右滑返回）
+                func navs(_ vc: UIViewController?) -> [UINavigationController] {
+                    guard let vc else { return [] }
+                    return (vc is UINavigationController ? [vc as! UINavigationController] : []) + vc.children.flatMap(navs) + navs(vc.presentedViewController)
+                }
+                let rows = navs(window.rootViewController).filter { $0.viewControllers.count > 1 }.map { nav -> String in
+                    guard let pop = nav.interactivePopGestureRecognizer else { return "\(nav.viewControllers.count) 页：没有返回手势" }
+                    let begin = pop.delegate?.gestureRecognizerShouldBegin?(pop) ?? true
+                    return "\(nav.viewControllers.count) 页 导航栏\(nav.isNavigationBarHidden ? "藏着" : "显示") 手势 enabled=\(pop.isEnabled) delegate=\(pop.delegate.map { String(describing: type(of: $0)) } ?? "nil") shouldBegin=\(begin)"
+                }
+                note("popgesture " + (rows.isEmpty ? "没有推进去的页面" : rows.joined(separator: " ; ")))
             } else if parts.first == "labels" {
                 withAccessibility {
                     note("labels " + accessibilityNodes().compactMap(\.accessibilityLabel).map { $0.replacingOccurrences(of: "\n", with: " ") }.joined(separator: " | "))

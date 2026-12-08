@@ -409,8 +409,16 @@ def emit(obj):
     line = json.dumps(obj, ensure_ascii=False) + "\n"
     # 改文件、Git 的请求在后台线程里回：一行要整行写完，别和主循环的事件搅在一起
     with _EMIT_LOCK:
-        sys.stdout.write(line)
-        sys.stdout.flush()
+        # 事件流一律按 UTF-8 写：Windows 上没设 PYTHONIOENCODING / PYTHONUTF8 时，管道默认按 GBK 编码，中文一出现对面就解析失败
+        # （12-08 Win11 实测：直接起 watcher 时 launchable、hosted_start 的回复全被丢掉）。电脑端起它时设了，别的调用方未必
+        out = getattr(sys.stdout, "buffer", None)
+        if out is not None:
+            sys.stdout.flush()
+            out.write(line.encode("utf-8"))
+            out.flush()
+        else:
+            sys.stdout.write(line)
+            sys.stdout.flush()
 
 
 def read_text(path, limit=None):
@@ -779,6 +787,7 @@ def tool_brief(name, tool_input):
     return name or "tool"
 
 
+# @part remote/watch/010-api-errors.py
 # ---------------------------------------------------------------------------
 # 接口错误：Claude Code 停下来时写一条 isApiErrorMessage 的假回复（用量到上限、上下文太长、接口过载……）
 # ---------------------------------------------------------------------------
@@ -1191,6 +1200,7 @@ def scan_transcript(path):
     return result
 
 
+# @part remote/watch/020-usage.py
 # ---------------------------------------------------------------------------
 # 用量：和 VS Code 面板同样的算法
 #   上下文占用 = 最近一次请求的 输入 + 缓存读 + 缓存写 + 输出
@@ -1278,6 +1288,7 @@ class UsageMeter:
 _USAGE = {}
 
 
+# @part remote/watch/030-goal.py
 # ---------------------------------------------------------------------------
 # 目标（/goal；Claude Code 2.1.139 起、Codex 0.128 起）：agent 围着一个目标跨多轮一直做，每轮结束检查一次，确认达成才停。
 # Claude Code 把设定、每次检查、清除记成对话记录里的 goal_status 附件：
@@ -1689,6 +1700,7 @@ def signature(snap):
     ))
 
 
+# @part remote/watch/040-transcript.py
 # ---------------------------------------------------------------------------
 # transcript → 对话项
 #
@@ -2565,6 +2577,7 @@ class Tailer:
         return lines, False
 
 
+# @part remote/watch/050-outbox.py
 # ---------------------------------------------------------------------------
 # 智能体发图（outbox）
 # 每个会话一个 JSON Lines 文件：~/.ccpulse/outbox/<sessionId>.jsonl
@@ -2904,6 +2917,7 @@ def command_prompt_link(argv):
     return 0
 
 
+# @part remote/watch/060-shot.py
 # ---------------------------------------------------------------------------
 # 截图（shot）：让智能体在没有图形界面的远端也能给用户发截图
 #   网页 → 本机任意一个无头浏览器（Chrome / Chromium / Edge / Playwright 自带的 / Firefox）
@@ -3193,6 +3207,7 @@ def command_shot(argv):
         shutil.rmtree(out_dir, ignore_errors=True)
 
 
+# @part remote/watch/070-report.py
 # ---------------------------------------------------------------------------
 # 网页测试报告（report）：读 Playwright 的 JSON 报告（或自己写的步骤清单），排成「总览 + 每个用例的步骤图文」
 #   几张图，连同文字摘要发到手机；电脑上留一份完整的 HTML。
@@ -4068,6 +4083,7 @@ def command_e2e_setup(argv):
     return 0
 
 
+# @part remote/watch/080-skills.py
 # ---------------------------------------------------------------------------
 # 给编程 agent 装技能（截图、网页测试报告、待办与关键信息）
 #   技能是一份 JSON 数据（SKILLS_BUILTIN）：每个技能的正文模板，以及各家 agent 从哪个目录读技能（targets）。
@@ -4641,6 +4657,7 @@ def sync_skills(enabled=None, data=None):
     return result
 
 
+# @part remote/watch/090-limits.py
 # ---------------------------------------------------------------------------
 # 订阅额度（5 小时 / 每周）：Claude Code 靠一个小 mod（2.1.3xx 起的插件接口，放进技能目录自动加载）在每次回复后
 # 把引擎拿到的额度（接口响应头里的，不碰凭证）写到 <Claude 配置目录>/kiteline/limits.json；Codex 自己记在 rollout 里。
@@ -4718,10 +4735,29 @@ def claude_config_dir():
     return os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude")
 
 
+def mod_opted_out(flag):
+    """用户在电脑端关掉了某个一直装的 mod（12-08 起后台送达、额度记录也由用户勾选）：技能列表里带 no<flag>（nobridge、nousage）。
+    反着写是为了兼容：老版本电脑端不带这些标记，mod 照旧装上"""
+    skills = skills_enabled()
+    return skills is not None and ("no" + flag) in skills
+
+
+def _remove_mod(root, name, marker, label):
+    """按标记删掉我们装的 mod（别人放的同名文件夹不碰）"""
+    folder = os.path.join(root, "skills", name)
+    if marker.split(" v")[0] in (read_text(os.path.join(folder, "hooks", "register.ts")) or ""):
+        shutil.rmtree(folder, ignore_errors=True)
+        log("已移除%s：%s" % (label, folder))
+
+
 def sync_limits_mod(root=None):
     """装上 / 更新额度 mod（内容一样就不动）。没装 Claude Code 的电脑不装；别人放的同名文件夹（没我们的标记）不碰。
-    不传 root 时只在电脑端带了技能配置（CCPULSE_SKILLS，正式运行）时装：测试、旧版电脑端起的 watcher 不往真实的 ~/.claude 里写"""
+    不传 root 时只在电脑端带了技能配置（CCPULSE_SKILLS，正式运行）时装：测试、旧版电脑端起的 watcher 不往真实的 ~/.claude 里写。
+    用户关掉了（nousage）就按标记删掉"""
     if root is None and skills_enabled() is None:
+        return False
+    if root is None and mod_opted_out("usage"):
+        _remove_mod(claude_config_dir(), LIMITS_MOD_NAME, LIMITS_MOD_MARKER, "额度插件")
         return False
     return _sync_mod(root or claude_config_dir(), LIMITS_MOD_NAME, LIMITS_MOD_MARKER, LIMITS_MOD_FILES, "额度插件")
 
@@ -4736,13 +4772,11 @@ def sync_stage_mod(root=None, enabled=None):
     root = root or claude_config_dir()
     if enabled:
         return _sync_mod(root, STAGE_MOD_NAME, STAGE_MOD_MARKER, STAGE_MOD_FILES, "任务阶段插件")
-    folder = os.path.join(root, "skills", STAGE_MOD_NAME)
-    if STAGE_MOD_MARKER.split(" v")[0] in (read_text(os.path.join(folder, "hooks", "register.ts")) or ""):
-        shutil.rmtree(folder, ignore_errors=True)
-        log("已移除任务阶段插件：%s" % folder)
+    _remove_mod(root, STAGE_MOD_NAME, STAGE_MOD_MARKER, "任务阶段插件")
     return False
 
 
+# @part remote/watch/100-token-saving.py
 # ---------------------------------------------------------------------------
 # 省 token（设置 → 省 token，两项都默认关）。依据是拿真实会话记录算的：花费的大头是每次请求重读整段上下文，
 # 图片按像素算 token、进了上下文之后每次请求都跟着重读；压缩命令输出实测省不到，没做（见 docs/features/token-saving.md）。
@@ -5100,6 +5134,7 @@ def _sync_mod(root, name, marker, files, label):
     return True
 
 
+# @part remote/watch/110-bridge.py
 # ---------------------------------------------------------------------------
 # 后台送达（不打扰用户用电脑）：手机上发消息、中断、确认、回答提问，原来要切到 VS Code 粘贴、按键，占着前台和键盘。
 # Claude Code 的 mod 接口能在会话进程里以用户身份提交消息（$.prompt.submit asUser）、中断（$.turn.abort）、
@@ -5583,6 +5618,10 @@ def sync_bridge_mod(root=None):
     规矩同 sync_limits_mod：不传 root 时只在电脑端带了技能配置（CCPULSE_SKILLS，正式运行）时装。返回 True = 装好了"""
     try:
         if root is None and skills_enabled() is None:
+            return False
+        if root is None and mod_opted_out("bridge"):
+            # 用户没勾「后台送达」：删掉，之后新开的会话不加载它，电脑端照旧从前台送（已经开着、加载过的会话这一轮还能用）
+            _remove_mod(claude_config_dir(), BRIDGE_MOD_NAME, BRIDGE_MOD_MARKER, "后台送达插件")
             return False
         ok = _sync_mod(root or claude_config_dir(), BRIDGE_MOD_NAME, BRIDGE_MOD_MARKER, BRIDGE_MOD_FILES, "后台送达插件")
         if time.time() - _BRIDGE_TIDIED[0] > BRIDGE_TIDY_SECONDS:
@@ -6219,6 +6258,7 @@ def read_limits(sessions=None, plugins=None):
     return {"agents": agents, "now": now}
 
 
+# @part remote/watch/120-live-table.py
 # ---------------------------------------------------------------------------
 # 正在跑的会话表：守护进程每次快照有变就写一份（各家 agent 都在里面），agent 在 Bash 里调 send-image / todo 这些子命令时，
 # 靠它认出自己是哪个会话（Claude Code 有会话注册表，别家没有）
@@ -6795,6 +6835,7 @@ def command_keyinfo(argv):
     return 0
 
 
+# @part remote/watch/130-groups.py
 # ---------------------------------------------------------------------------
 # 会话群：用户在 Kiteline 里把几个会话（可以在不同电脑、不同项目）拉进一个群，它们经 Kiteline 互相发消息。
 #   agent 用 group say 发言：写进这个会话的发图通道（kind=group），电脑端收到后投递给群里其他会话；
@@ -7336,6 +7377,7 @@ def command_group(argv):
     return 0
 
 
+# @part remote/watch/140-stages.py
 # ---------------------------------------------------------------------------
 # 任务阶段：会话列表里「正在工作」前的「2/4 开发中」、对话页上的任务进展
 #   agent 用 stage 子命令自己报（任务阶段技能），记在 ~/.ccpulse/stage/<会话>.json；没报的按这一轮的工具调用推断：
@@ -8856,6 +8898,7 @@ def command_stage(argv):
     return 0
 
 
+# @part remote/watch/150-changes.py
 # ---------------------------------------------------------------------------
 # 改动报告（git，只读）与测试报告（从 transcript 里认出测试命令和结果）
 # ---------------------------------------------------------------------------
@@ -9129,6 +9172,7 @@ def find_test_runs(path, limit=40):
     return runs[:limit]
 
 
+# @part remote/watch/160-today.py
 # ---------------------------------------------------------------------------
 # 今日动态：某个时间点之后，每个会话做了什么（包括已经关掉的会话）
 # ---------------------------------------------------------------------------
@@ -9251,6 +9295,7 @@ def digest_all(since_ms, live, until_ms=None, limit=300):
     return sessions
 
 
+# @part remote/watch/170-recent-projects.py
 # ---------------------------------------------------------------------------
 # 最近的项目：手机上「新任务」选项目用
 # ---------------------------------------------------------------------------
@@ -9368,6 +9413,7 @@ def list_projects(limit=60, since=None):
     return out[:limit]
 
 
+# @part remote/watch/180-history.py
 # ---------------------------------------------------------------------------
 # 历史会话：列表、搜索、按 id 找对话记录（会话关了也能看）
 # ---------------------------------------------------------------------------
@@ -9608,6 +9654,7 @@ def search_sessions(query, limit=60, per_session=3, budget=12.0, paths=None):
     return results, truncated
 
 
+# @part remote/watch/190-session-find.py
 # ---------------------------------------------------------------------------
 # 会话内按类别查找（对话页「查找聊天记录」的页签：图片、文件、视频、音频、链接、网页、回复）
 # 文件路径的认法同各端的 FileLink.candidate / mentions（KitelineKit/Views/FileShare.swift），类别同 FileKind
@@ -9758,6 +9805,7 @@ def session_finds(items, cwd=None):
             "counts": {kind: len(entries) for kind, entries in found.items()}}
 
 
+# @part remote/watch/200-usage-report.py
 # ---------------------------------------------------------------------------
 # 用量报表（类似 ccusage）：按天 / 模型 / 项目汇总 token 和花费
 #   token：每条 assistant 消息的 usage（按 message.id 去重，含子代理记录）
@@ -10011,6 +10059,7 @@ def usage_report(since_ms, until_ms=None, tz_minutes=0, plugins=None, skip=None)
     }
 
 
+# @part remote/watch/210-brag.py
 # ---------------------------------------------------------------------------
 # 战绩（分享卡片用）：每天改了多少行、在线多久、同时开了几个会话。只有数字，不带任何对话内容、文件名、项目名
 # ---------------------------------------------------------------------------
@@ -10465,6 +10514,7 @@ def brag_session(path):
                 firstAt=events[0] if events else None, lastAt=events[-1] if events else None)
 
 
+# @part remote/watch/220-worktree.py
 # ---------------------------------------------------------------------------
 # 独立 worktree：新任务可以在一个新分支的 worktree 里做，不碰主目录正在改的东西（只新增，不删不改）
 # ---------------------------------------------------------------------------
@@ -10723,6 +10773,7 @@ def worktree_add(cwd, stamp=None):
     return {"path": target, "worktree": path, "branch": branch, "base": info.get("branch")}
 
 
+# @part remote/watch/230-files.py
 # ---------------------------------------------------------------------------
 # 项目文件浏览（只读）：只能看会话工作目录以内的东西，符号链接解析后也不能跑出去
 # ---------------------------------------------------------------------------
@@ -11198,6 +11249,7 @@ def find_files(root, query, limit=200):
     return {"results": results}
 
 
+# @part remote/watch/240-ide-files.py
 # ---------------------------------------------------------------------------
 # 代码 IDE：改项目文件（保存 / 新建 / 改名 / 移动 / 复制 / 删除到废纸篓 / 上传）。
 # 和上面的浏览一样只能动会话工作目录以内的东西；删除一律进系统废纸篓（还能找回），移不进去就报错，不偷偷永久删除
@@ -11459,6 +11511,7 @@ def fs_op(root, request):
     raise RuntimeError("未知操作：%s" % op)
 
 
+# @part remote/watch/250-ide-git.py
 # ---------------------------------------------------------------------------
 # 代码 IDE：完整的 Git（概览、提交图、提交详情、暂存 / 区块暂存、提交、推送拉取、分支、合并变基、贮藏、标签、工作树）。
 # 会话和分支的对应：这台机器上正在跑的会话各在哪个工作树、哪个分支（只读 .git 里的文件，不起 git 进程）
@@ -12651,6 +12704,7 @@ def repo_request(cwd, request, sessions):
     return repo_op(cwd, request)
 
 
+# @part remote/watch/260-tmux.py
 # ---------------------------------------------------------------------------
 # tmux：终端里跑的 CLI 会话，远端也能精确投递
 # ---------------------------------------------------------------------------
@@ -12676,6 +12730,7 @@ def find_tmux_pane(pid):
     return None
 
 
+# @part remote/watch/270-subagents.py
 # ---------------------------------------------------------------------------
 # 子 agent 和后台任务（手机上的 Agent map，同 VS Code 里那张图）
 #   子 agent：<会话记录同名目录>/subagents/agent-<id>.jsonl，旁边 .meta.json 记着类型、描述、模型、派出它的那次调用、做完没有
@@ -12883,6 +12938,7 @@ def task_output_tail(path, limit=24 * 1024):
     return {"text": data.decode("utf-8", "replace"), "size": size, "truncated": size > limit, "mtime": int(mtime * 1000)}
 
 
+# @part remote/watch/280-trace.py
 # ---------------------------------------------------------------------------
 # 执行过程（trace）：对话页右上角的「执行过程」面板
 # 一个会话 = 主 agent + 它派出的子 agent（subagents/ 下每个文件一个）；每个 agent 分成若干轮
@@ -13219,6 +13275,7 @@ def _trace_file(path, normalize):
     return tracer
 
 
+# @part remote/watch/290-context.py
 # ---------------------------------------------------------------------------
 # 上下文构成（11-26，对话页上下文百分比那颗胶囊点开）：现在的上下文被什么占着、这段上下文里谁最费钱。
 # 只看最近一次压缩之后（压缩前的已经不在上下文里）。总量是 Claude 报的真实用量（最后一次请求的输入 + 输出）；
@@ -13468,6 +13525,7 @@ def session_context(path):
     return reply
 
 
+# @part remote/watch/300-rewind.py
 # ---------------------------------------------------------------------------
 # 撤回某一轮起的文件改动（11-26）：用 Claude Code 自己记的文件快照（同 /rewind 的「只恢复代码」），不另打 Git 快照。
 # 记录里每句用户消息有一份 file-history-snapshot（那一刻已跟踪的文件各是哪一版备份）；这一轮里第一次改的文件
@@ -13873,6 +13931,7 @@ def tmux_send(pid, text, keys, submit):
     return pane
 
 
+# @part remote/watch/310-term-layer.py
 # ---------------------------------------------------------------------------
 # 通用终端层（插件用，规范 4.4 的 term.*）：tmux 窗格、托管会话、Windows 控制台用同一套调用
 #   term_pane(pid)            → 窗格标识：tmux 的 "%3"、"hosted:<id>"、Windows 的 "console:<pid>"；不可操作时 None
@@ -14002,8 +14061,12 @@ def console_io_main(pid):
     out = sys.stdout
 
     def reply(obj):
-        out.write(json.dumps(obj, ensure_ascii=False) + "\n")
-        out.flush()
+        try:
+            out.write(json.dumps(obj, ensure_ascii=False) + "\n")
+            out.flush()
+        except (OSError, ValueError):
+            # 管道那头的 watcher 已经退出（比如从托盘退出软件）：没人听了，安静结束，不要让打包版弹出「Unhandled exception」窗口
+            os._exit(0)
 
     kernel32.FreeConsole()
     if not kernel32.AttachConsole(wintypes.DWORD(pid)):
@@ -14114,6 +14177,17 @@ class ConsoleBridge:
         return answer
 
 
+    def drop(self, pid):
+        """不再操作这个控制台：结束挂在它上面的助手进程"""
+        with self.lock:
+            proc = self.procs.pop(pid, None)
+        if proc and proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+
+
 CONSOLE = ConsoleBridge()
 _SCREEN_CACHE = {}
 
@@ -14193,16 +14267,39 @@ def console_send(pid, text, keys, submit):
             raise RuntimeError("不支持的按键：%s" % key)
         term_keys(pane, name)
     if submit:
-        time.sleep(0.4)
+        # 等字都画到屏幕上、画面停住一会儿再按回车：Codex（Windows 版）把紧跟在一串快速输入后的回车当成粘贴里的换行，
+        # 只等 0.4 秒时第一句留在输入框里没发出去（12-08 Win11 实测，等画面停住后回车就发出了）
+        console_settle(pane, 0.6 if text else 0.0, 3.0)
         term_keys(pane, "Enter")
     _SCREEN_CACHE.clear()
     return pane
+
+
+def console_settle(pane, quiet, limit):
+    """等控制台画面停住 quiet 秒（最多等 limit 秒）；quiet 为 0 时只停 0.4 秒"""
+    if quiet <= 0:
+        time.sleep(0.4)
+        return
+    start = changed = time.time()
+    last = None
+    while time.time() - start < limit:
+        time.sleep(0.15)
+        _SCREEN_CACHE.clear()
+        try:
+            now = term_screen(pane)
+        except RuntimeError:
+            return
+        if now != last:
+            last, changed = now, time.time()
+        elif time.time() - changed >= quiet:
+            return
 
 
 # ---------------------------------------------------------------------------
 # stdin 请求
 # ---------------------------------------------------------------------------
 
+# @part remote/watch/320-codex.py
 # ---------------------------------------------------------------------------
 # 其他编程 agent：Codex、OpenCode、DeepSeek Harness、Proma
 #
@@ -15492,6 +15589,7 @@ def codex_answers(request, answers):
     return {"answers": result}
 
 
+# @part remote/watch/330-codex-ipc.py
 # --- Codex 桌面版、VS Code 扩展：IPC 总线 ---
 #
 # 这两个不用共享后台服务：各自起私有的 codex 进程，再经一条本机 IPC 总线互相「跟随」对方的会话
@@ -15696,13 +15794,21 @@ def _codex_processes():
     for proc in process_list():
         cmd = proc["cmd"]
         low = cmd.lower().replace("\\", "/")
-        if ("chatgpt.app/contents/macos/" in low or "openai.codex_" in low or "/codex.app/contents/macos/" in low) and "--type=" not in low:
+        # 商店版包里 app/resources/codex.exe 是自带的命令行（Kiteline 拿它新建会话，见 BUNDLED_CLIS），不是桌面版本身
+        if ("chatgpt.app/contents/macos/" in low or ("openai.codex_" in low and "/app/resources/" not in low)
+                or "/codex.app/contents/macos/" in low) and "--type=" not in low:
             found["desktop"] = True
         elif "openai.chatgpt" in low and "app-server" in low:   # VS Code 扩展起的私有 codex
             found["vscode"] = True
         else:
-            exe = os.path.basename(cmd.split()[0].strip('"')) if cmd.split() else ""
-            args = cmd.split()[1:]
+            # 程序路径带空格时 Windows 命令行把它放在引号里（"C:\Program Files\WindowsApps\…\codex.exe"），先认引号再按空格拆
+            stripped = cmd.strip()
+            if stripped.startswith('"') and '"' in stripped[1:]:
+                end = stripped.index('"', 1)
+                exe, args = os.path.basename(stripped[1:end]), stripped[end + 1:].split()
+            else:
+                exe = os.path.basename(stripped.split()[0]) if stripped.split() else ""
+                args = stripped.split()[1:]
             if exe.lower() in ("codex", "codex.exe") and not any(a in ("app-server", "exec", "mcp", "mcp-server", "proxy") for a in args[:3]):
                 found["cli"].append((proc["pid"], proc.get("start")))
             elif exe.lower() in ("node", "node.exe") and any(a.replace("\\", "/").endswith("/bin/codex.js") for a in args[:1]) \
@@ -15843,6 +15949,58 @@ def codex_approval_answered_since(at):
     return any(CODEX_APPROVAL_RESPONSE.search(row[0] or "") for row in rows)
 
 
+# Windows 控制台里 Codex 0.174 的确认框（12-08 Win11 实测）：「› 1. Yes, proceed (y) / 2. Yes, and don't ask again for commands that start with … (p) /
+# 3. No, and tell Codex what to do differently (esc)」。手机按钮的键名只用 enter / esc / 1~4（各端按键表），CodexPlugin.key 再换成它的快捷键
+CODEX_CONSOLE_OPTIONS = ({"key": "1", "label": "允许", "labelEn": "Allow", "style": "primary"},
+                         {"key": "2", "label": "允许，这类命令不再询问", "labelEn": "Allow, don't ask again for this command", "style": "normal"},
+                         {"key": "esc", "label": "拒绝", "labelEn": "Deny", "style": "destructive"})
+CODEX_CONSOLE_KEYS = {"1": "y", "2": "p", "3": "Escape", "esc": "Escape", "escape": "Escape", "enter": "Enter"}
+_CODEX_CWDS = {}   # pid → (启动时间, 工作目录)：进程活着时工作目录不变，别每轮读 PEB
+
+
+def strip_long_prefix(path):
+    """去掉 Windows 长路径前缀（Codex 0.174 在 Windows 上往状态库里记成 \\\\?\\C:\\x 这样，12-08 Win11）；别的原样"""
+    path = path or ""
+    if path.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + path[8:]
+    return path[4:] if path.startswith("\\\\?\\") else path
+
+
+def codex_console_approval(screen):
+    """控制台里 Codex 的确认框（「Would you like to run the following command?」…「Press enter to confirm or esc to cancel」）→ 要跑的命令；没有回 None"""
+    low = (screen or "").lower()
+    if "press enter to confirm or esc to cancel" not in low or "yes, proceed" not in low:
+        return None
+    lines = [line.strip() for line in (screen or "").splitlines()]
+    command = next((line[2:].strip() for line in reversed(lines) if line.startswith("$ ")), "")
+    if not command and "make the following edits" in low:
+        command = "修改文件"
+    return command or "运行命令"
+
+
+def codex_console_pid(procs, row, taken):
+    """Windows：这个终端会话对应的 codex 进程（同一个工作目录、在会话最后一次更新之前启动、开在控制台里），后启动的优先；对不上回 None"""
+    want = os.path.normcase(os.path.normpath(strip_long_prefix(row.get("cwd")))) if row.get("cwd") else None
+    if not want:
+        return None
+    # 恢复的会话（codex resume）进程在会话建立之后才起：只要求在最后一次更新之前启动
+    created = row.get("updated_at") or row.get("created_at") or 0
+    best = None
+    for pid, start in procs:
+        if pid in taken or (start and created and start - 5 > created):
+            continue
+        hit = _CODEX_CWDS.get(pid)
+        if not hit or hit[0] != start:
+            hit = _CODEX_CWDS[pid] = (start, process_cwd(pid))
+        if not hit[1] or os.path.normcase(os.path.normpath(hit[1])) != want:
+            continue
+        if not str(term_pane(pid) or "").startswith("console:"):
+            continue
+        if best is None or (start or 0) > (best[1] or 0):
+            best = (pid, start)
+    return best[0] if best else None
+
+
 def codex_fallback_snapshots(listed):
     """状态库里该列却没被列出的 Codex 会话（见上面的说明）→ 只读快照"""
     path = codex_state_db()
@@ -15868,7 +16026,7 @@ def codex_fallback_snapshots(listed):
     except Exception as exc:
         log("Codex 只读兜底读状态库失败：%r" % exc)
         return []
-    out = []
+    out, taken = [], set()
     for row in rows:
         row = dict(row)
         tid = row.get("id")
@@ -15890,7 +16048,7 @@ def codex_fallback_snapshots(listed):
         pending = codex_rollout_pending_approval(rollout) if activity == "busy" else None
         if pending and codex_approval_answered_since(pending["at"]) is not False:
             pending = None
-        thread = {"id": tid, "cwd": row.get("cwd") or "", "path": rollout, "name": (row.get("title") or "").strip() or None,
+        thread = {"id": tid, "cwd": strip_long_prefix(row.get("cwd")), "path": rollout, "name": (row.get("title") or "").strip() or None,
                   "preview": row.get("first_user_message"), "status": {"type": "active" if activity == "busy" else "idle"},
                   "model": row.get("model"), "reasoningEffort": row.get("reasoning_effort"), "source": row.get("source"),
                   "createdAt": row.get("created_at"), "updatedAt": row.get("updated_at"), "cliVersion": row.get("cli_version")}
@@ -15905,6 +16063,26 @@ def codex_fallback_snapshots(listed):
         snap = CodexLink._snapshot(thread, requests, None, None, 0)
         if not snap:
             continue
+        console = codex_console_pid(procs["cli"], row, taken) if kind == "cli" and IS_WINDOWS else None
+        if console:
+            # Windows 控制台窗口里的终端 Codex（Kiteline 新建的、用户自己在命令行窗口开的）：读屏、按键走控制台，确认、中断、关闭都能从手机做
+            taken.add(console)
+            snap["pid"], snap["tmuxPane"], snap["consoleCtl"] = console, "console:%d" % console, True
+            if not pending and activity == "busy":
+                # 0.174 停在确认框上时 rollout 里没有待批准的记录（12-08 Win11）：看屏幕
+                asking = codex_console_approval(term_screen(snap["tmuxPane"]))
+                if asking:
+                    pending = True
+                    text = "等待批准：%s" % asking[:80]
+                    snap.update({"activity": "waiting", "reason": text, "waitingFor": text, "activityText": None,
+                                 "pendingTool": "Bash", "pendingId": snap.get("pendingId") or "console"})
+            if pending:
+                snap["pendingOptions"] = list(CODEX_CONSOLE_OPTIONS)
+                snap["entrypoint"] = "codex"
+                if kind in CODEX_QUEUE_KINDS and queueable:
+                    snap["queueSend"] = True
+                out.append(snap)
+                continue
         if pending:
             # 只有一个按钮写明去电脑上批准（各端把空列表当「没给」，会画默认的允许 / 拒绝）；点了照常回「请在 Codex 中操作」
             snap["pendingOptions"] = [{"key": "1", "label": "请在电脑上批准", "style": "normal"}]
@@ -16404,6 +16582,7 @@ class CodexIpcLink:
         return "已回答"
 
 
+# @part remote/watch/340-opencode.py
 # --- OpenCode ---
 
 # OpenCode 的工具名 → (Claude 的工具名, 字段改名)
@@ -17069,6 +17248,7 @@ def install_opencode_plugin():
     return target
 
 
+# @part remote/watch/350-dsh.py
 # --- DeepSeek Harness（dsh） ---
 #
 # 桌面版（Electron）在本机 127.0.0.1 的随机端口起一个网页服务（和 `dsh --profile web` 是同一套），桌面窗口也是连它。
@@ -17083,6 +17263,9 @@ def install_opencode_plugin():
 DSH_HOME = os.environ.get("DSH_HOME") or os.path.join(HOME, ".dsh")
 # 桌面版的后台进程（…/@deepseek-ai/dsh-desktop-host/lib/index.js）、桌面版带的命令行（…/cli.js）、npm 装的 dsh
 # （直接跑是 …/dsh/lib/bin.js，经 PATH 里的命令跑是「node …/bin/dsh」）；只是候选，最后靠探测认
+# lsof 在 Mac 的 /usr/sbin 里：从精简环境起的 watcher（PATH 只有 /usr/bin:/bin）直接写 "lsof" 会找不到，
+# 认不出 DeepSeek Harness 服务、找不到进程的工作目录（12-08 Mac 实测）
+LSOF = shutil.which("lsof") or ("/usr/sbin/lsof" if os.path.exists("/usr/sbin/lsof") else "lsof")
 DSH_PROCESS = re.compile(r"@deepseek-ai[\\/](?:dsh-desktop-host|dsh)[\\/]lib[\\/]|(?:^|\s)(?:\S*[\\/])?dsh(?:\.js)?(?=\s|$)")
 DSH_FOLLOW_WINDOW = {"maxMessages": 40, "turnWindow": {"minMessages": 8, "minTurns": 1}}
 # DeepSeek 账号余额（account/getBalance 要经 DSH 问 DeepSeek 平台）：读到了 10 分钟内不再问，没读到 3 分钟后再试
@@ -17229,7 +17412,7 @@ def dsh_listeners():
             if DSH_PROCESS.search(line)]
     if not pids:
         return []
-    out = subprocess.run(["lsof", "-nP", "-a", "-p", ",".join(pids), "-iTCP", "-sTCP:LISTEN", "-Fpn"],
+    out = subprocess.run([LSOF, "-nP", "-a", "-p", ",".join(pids), "-iTCP", "-sTCP:LISTEN", "-Fpn"],
                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10)
     found, pid = [], None
     for line in out.stdout.decode("utf-8", "replace").splitlines():
@@ -18099,6 +18282,7 @@ class DshLink:
         return out
 
 
+# @part remote/watch/360-proma.py
 # --- Proma ---
 #
 # Proma（github.com/proma-ai/Proma，Electron 桌面 Agent）把会话存在 ~/.proma：索引 agent-sessions.json，
@@ -18377,6 +18561,7 @@ class PromaLink:
         return out
 
 
+# @part remote/watch/370-plugins.py
 # ---------------------------------------------------------------------------
 # Agent 插件（规范见 guide/plugin-development.md）
 #
@@ -18451,6 +18636,15 @@ def support_form(abilities=FULL, verified=False, note=None):
     return cell
 
 
+def plugin_windows_cli(plugin):
+    """这个插件的命令行版在 Windows 上实测过能回复（兼容表 windows.cli 有 reply）：只有这样的才在 Windows 上开放新建"""
+    try:
+        cell = ((plugin.support or {}).get("windows") or {}).get("cli") or {}
+    except AttributeError:
+        return False
+    return "reply" in (cell.get("abilities") or []) and bool(cell.get("verified"))
+
+
 def detect_by_spec(spec):
     """索引里给还没装的插件写的简单检测：这台机器上有这些目录、命令之一就算装了那家 agent"""
     if not isinstance(spec, dict):
@@ -18460,32 +18654,56 @@ def detect_by_spec(spec):
     return any(isinstance(c, str) and _find_cli(c) for c in spec.get("commands") or [])
 
 
+def is_cli_shim(path):
+    """VS Code 自带的 copilot 引导壳（Linux 安装包建 /usr/bin/copilot → /usr/share/code/bin/copilot-shim/copilot，运行只会问「要不要安装
+    Copilot CLI」）：不是真装了。12-08 kl-ubuntu 实测：装了 VS Code 的电脑一键安装面板都说「GitHub Copilot CLI 已安装」"""
+    try:
+        real = os.path.realpath(path)
+    except Exception:
+        return False
+    return (os.sep + "copilot-shim" + os.sep) in real
+
+
+def user_bin_dirs():
+    """各家安装脚本常放命令的目录（找命令、补 PATH 共用这一份）。Kimi 装进 ~/.kimi-code/bin、OpenCode 装进 ~/.opencode/bin（12-08 Mac 沙盒实测，
+    原来 Kimi 装好了也显示没装）"""
+    folders = [os.path.join(HOME, ".local", "bin"), os.path.join(HOME, ".npm-global", "bin"), os.path.join(HOME, ".bun", "bin"),
+               os.path.join(HOME, ".cargo", "bin"), os.path.join(HOME, ".kimi-code", "bin"), os.path.join(HOME, ".opencode", "bin"),
+               "/opt/homebrew/bin", "/usr/local/bin"]
+    # nvm 装了几个版本时新的在前（按数字比，v9 不排在 v22 前面）
+    folders += sorted(globlib.glob(os.path.join(HOME, ".nvm", "versions", "node", "*", "bin")), reverse=True,
+                      key=lambda p: [int(n) for n in re.findall(r"\d+", os.path.basename(os.path.dirname(p)))])
+    if IS_WINDOWS:
+        folders.append(os.path.join(os.environ.get("APPDATA") or "", "npm"))
+    return folders
+
+
 def _find_cli(name):
     """命令的完整路径：PATH 里找，再看各家安装脚本常放的目录（watcher 的 PATH 往往不含 ~/.local/bin 这些）"""
     found = shutil.which(name)
-    if found:
+    if found and not is_cli_shim(found):
         return found
-    folders = [os.path.join(HOME, ".local", "bin"), os.path.join(HOME, ".npm-global", "bin"), os.path.join(HOME, ".bun", "bin"),
-               "/usr/local/bin", "/opt/homebrew/bin"] + globlib.glob(os.path.join(HOME, ".nvm", "versions", "node", "*", "bin"))
-    if IS_WINDOWS:
-        folders.append(os.path.join(os.environ.get("APPDATA") or "", "npm"))
-    for folder in folders:
+    for folder in user_bin_dirs():
         for suffix in ((".exe", ".cmd") if IS_WINDOWS else ("",)):
-            if os.path.isfile(os.path.join(folder, name + suffix)):
+            if os.path.isfile(os.path.join(folder, name + suffix)) and not is_cli_shim(os.path.join(folder, name + suffix)):
                 return os.path.join(folder, name + suffix)
     return None
 
 
+# @part remote/watch/380-setup.py
 # 一键安装 Agent（来源页「添加设备 / Agent」、会话列表空着时的引导）：各家官方推荐的安装方式和登录命令（12-05 逐个核对过官方文档和脚本）。
 # install：mac / linux 是 sh 命令，windows 是 PowerShell；"npm:包名" = 用 npm 全局装（没有 Node.js 先装上）；"uv:规格" = uv tool install（没有 uv 先装官方 uv）。
 # login：装好后在终端里跑它，让用户自己完成登录（Kiteline 不经手账号和凭证）；没有登录这一步的写 None、只给说明。
 # authCheck：判断是否已登录（面板显示「已登录」、不再给「登录」按钮）。只用各家自己的状态命令（cmd：json 取某个布尔字段，或输出里有 yes / no 的字样），
-# 或看登录后才有的文件在不在（files，只看存在、不读内容）/ 环境变量（env）；判断不了的就不写，面板照旧给「登录」。
+# 或看登录后才有的文件在不在（files，只看存在、不读内容）/ 设置文件里记的登录方式（settings：[文件, 键]，只取这一个键）/ 环境变量（env）/
+# 配置里的选项行（lines：[文件, 正则]；sections：[YAML 文件, 顶层节, 正则]，只看这一节）/ SQLite 表里有没有行（sqlite：[库, 表, 条件]，不读内容）；
+# 路径可以带 ~ 和环境变量；上面都没对上、但 unsureIf 里的文件在（可能借了别家的登录）时算判断不了；判断不了的就不写，面板不放「登录」按钮（右键 / 长按菜单里有）。
 # 桌面应用只给官方下载页（appUrl）。插件以后可以在 plugin.json 里写 "setup" 覆盖这里的同名一项
 AGENT_SETUP = [
     {"id": "claude-code", "name": "Claude Code", "recommended": True,
      "summary": "Anthropic 的编程 Agent", "summaryEn": "Anthropic's coding agent",
      "install": {"posix": "curl -fsSL https://claude.ai/install.sh | bash", "windows": "irm https://claude.ai/install.ps1 | iex"},
+     "fallback": {"posix": "npm:@anthropic-ai/claude-code"},
      "login": "claude",
      "authCheck": {"cmd": ["claude", "auth", "status", "--json"], "json": "loggedIn"},
      "loginNote": "首次运行会引导登录：选择登录方式，在浏览器中授权后回到终端；登录完成后输入 /exit 退出。",
@@ -18493,6 +18711,7 @@ AGENT_SETUP = [
     {"id": "codex", "name": "Codex", "recommended": True,
      "summary": "OpenAI 的命令行编程 Agent", "summaryEn": "OpenAI's command-line coding agent",
      "install": {"posix": "curl -fsSL https://chatgpt.com/codex/install.sh | sh", "windows": "irm https://chatgpt.com/codex/install.ps1 | iex"},
+     "fallback": {"posix": "npm:@openai/codex"},
      "login": "codex login", "loginRemote": "codex login --device-auth",
      "authCheck": {"cmd": ["codex", "login", "status"], "yes": "Logged in", "no": "Not logged in"},
      "loginNote": "在浏览器中登录账号；远程服务器上会显示一个链接和验证码，在任意设备上打开链接输入验证码即可。",
@@ -18500,6 +18719,7 @@ AGENT_SETUP = [
     {"id": "opencode", "name": "OpenCode",
      "summary": "开源的终端编程 Agent，可接多家模型", "summaryEn": "Open-source terminal coding agent for many model providers",
      "install": {"posix": "curl -fsSL https://opencode.ai/install | bash", "windows": "npm:opencode-ai"},
+     "fallback": {"posix": "npm:opencode-ai"},
      "login": "opencode",
      "authCheck": {"files": ["~/.local/share/opencode/auth.json"]},
      "loginNote": "打开后在界面中输入 /connect，选择模型服务并粘贴 API Key；完成后按 Ctrl+C 退出。",
@@ -18509,21 +18729,35 @@ AGENT_SETUP = [
      "install": {"posix": "curl -fsSL https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.sh | bash",
                  "windows": "irm https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.ps1 | iex"},
      "login": "qwen",
-     "authCheck": {"files": ["~/.qwen/oauth_creds.json"]},
-     "loginNote": "首次运行会让你选择认证方式（阿里云账号或 API Key），按提示完成；之后输入 /quit 退出。",
-     "loginNoteEn": "The first run asks how to authenticate (Alibaba Cloud account or API key). Type /quit when done."},
+     # 免费 OAuth 停了以后，会员账号、API Key 登录都只在 settings.json 记 security.auth.selectedType（12-08 实测 Qwen Code 新版）
+     "authCheck": {"files": ["~/.qwen/oauth_creds.json"], "settings": [["~/.qwen/settings.json", "security.auth.selectedType"]]},
+     "loginNote": "首次运行会让你选择接入方式（Qwen 会员账号，或千问 AI 平台、阿里云百炼等服务的 API Key），按提示完成；之后输入 /quit 退出。",
+     "loginNoteEn": "The first run asks how to connect (a Qwen membership account, or an API key from Qwen AI Platform, Alibaba Cloud Model Studio or another provider). Type /quit when done."},
     {"id": "kimi-code", "name": "Kimi Code",
      "summary": "月之暗面的编程 Agent", "summaryEn": "Moonshot AI's coding agent",
      "install": {"posix": "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash", "windows": "irm https://code.kimi.com/kimi-code/install.ps1 | iex"},
-     "login": "kimi",
-     "loginNote": "打开后输入 /login，按提示打开链接、输入验证码完成授权（也可以填开放平台的 API Key）；完成后输入 /exit 退出。",
-     "loginNoteEn": "Type /login, open the link and enter the code (or use an API key). Type /exit when done."},
+     # kimi login = 设备码登录，打开链接输验证码，授权完自动退出；远端同样可用（12-08 kimi 实测）。
+     # 登录状态记在 ~/.kimi-code/config.toml 的 providers 里：provider list 列出了 provider = 能用（账号或 API Key）。
+     # 不要用 --json：它会把 API Key 原文打出来；文字版每行只有「名字  type=…  models=…」（12-08 实测）
+     "login": "kimi login",
+     "loginNote": "按提示打开链接、输入验证码完成授权，完成后自动退出。也可以在 Kimi 中输入 /login 改用开放平台的 API Key。",
+     "loginNoteEn": "Open the link and enter the code to authorize; it exits when done. To use an API key instead, type /login in Kimi.",
+     "authCheck": {"cmd": ["kimi", "provider", "list"], "yes": " type=", "no": "No providers configured"}},
     {"id": "grok", "name": "Grok Build CLI",
      "summary": "xAI 的终端编程 Agent", "summaryEn": "xAI's terminal coding agent",
      "install": {"posix": "curl -fsSL https://x.ai/cli/unified/install.sh | bash", "windows": "irm https://x.ai/cli/unified/install.ps1 | iex"},
      "login": "grok", "loginRemote": "grok login --device-auth",
      "loginNote": "在浏览器中登录账号；远程服务器上会显示链接和验证码，在任意设备上打开链接输入验证码即可。",
-     "loginNoteEn": "Sign in in the browser. On a remote server, open the link shown on any device and enter the code."},
+     "loginNoteEn": "Sign in in the browser. On a remote server, open the link shown on any device and enter the code.",
+     # 照 Grok 自带文档的认证顺序：登录后的令牌存 ~/.grok/auth.json（GROK_AUTH_PATH / GROK_HOME 可改），没有时用 XAI_API_KEY（旧名 GROK_CODE_XAI_API_KEY）；
+     # config.toml 里自己配了 [model.x] 的 base_url 也能用。没有状态命令（12-08 Grok 1.0.96 / 2.0.15 核对）。
+     # 2.0 有 grok whoami --format json（isAuthenticated，12-08 Mac 2.0.15 实测），以它为准；2.0 用 Cursor 账号登录，令牌在钥匙串、不写 auth.json。
+     # 1.x 没有 whoami（命令报错 = 判断不了）；上面的文件、环境变量先看，对上了就不跑命令
+     "authCheck": {"env": ["XAI_API_KEY", "GROK_CODE_XAI_API_KEY"],
+                   "cmd": ["grok", "whoami", "--format", "json"], "json": "isAuthenticated",
+                   "unsureIf": ["~/.cursor/cli-config.json", "~/.config/cursor/auth.json"],
+                   "files": ["$GROK_AUTH_PATH", "$GROK_HOME/auth.json", "~/.grok/auth.json"],
+                   "lines": [[d + "/config.toml", r"\s*base_url\s*=\s*[\"'][^\"']"] for d in ("$GROK_HOME", "~/.grok")]}},
     {"id": "cursor", "name": "Cursor CLI",
      "summary": "Grok Build（原 Cursor）的命令行 Agent；桌面版请在官网下载", "summaryEn": "Grok Build (formerly Cursor) command-line agent; get the desktop app from the website",
      "install": {"posix": "curl https://cursor.com/install -fsS | bash", "windows": "irm 'https://cursor.com/install?win32=true' | iex"},
@@ -18551,7 +18785,17 @@ AGENT_SETUP = [
                  "windows": "iex (irm https://hermes-agent.nousresearch.com/install.ps1)"},
      "login": "hermes setup",
      "loginNote": "按向导选择模型服务：登录 Nous Portal，或填 OpenRouter 等服务的 API Key。",
-     "loginNoteEn": "Follow the wizard: sign in to Nous Portal or enter an API key (e.g. OpenRouter)."},
+     "loginNoteEn": "Follow the wizard: sign in to Nous Portal or enter an API key (e.g. OpenRouter)."
+     # 照 Hermes 自己判断「有没有可用的模型服务」的顺序（hermes_cli/main.py _has_any_provider_configured，0.23 核对）：常用 API Key 环境变量 / .env、
+     # auth.json 的 active_provider（Nous Portal 等账号登录、欢迎试用）、config.yaml 的 model 节写了 provider / base_url（hermes setup 选好后写的）。
+     # 默认配置里别的节到处是 provider: auto，所以只看 model 节。hermes status 没网时会卡两分钟以上，不用（12-08 实测）。
+     # 目录：HERMES_HOME，否则 ~/.hermes（Windows %LOCALAPPDATA%\hermes）
+     ,
+     "authCheck": {"env": ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_BASE_URL"],
+                   "settings": [[d + "/auth.json", "active_provider"] for d in ("$HERMES_HOME", "~/.hermes", "%LOCALAPPDATA%/hermes")],
+                   "sections": [[d + "/config.yaml", "model", r"(provider|base_url):\s*['\"]?[^'\"\s#]"] for d in ("$HERMES_HOME", "~/.hermes", "%LOCALAPPDATA%/hermes")],
+                   "lines": [[d + "/.env", r"\s*(export\s+)?(OPENROUTER_API_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|ANTHROPIC_TOKEN|OPENAI_BASE_URL)\s*=\s*['\"]?[^'\"\s#]"]
+                             for d in ("$HERMES_HOME", "~/.hermes", "%LOCALAPPDATA%/hermes")]}},
     {"id": "muse-code", "name": "Muse Code",
      "summary": "Meta 的终端编程 Agent", "summaryEn": "Meta's terminal coding agent",
      "install": {"posix": "curl -fsSL https://dev.meta.ai/install.sh | bash"},
@@ -18569,49 +18813,68 @@ AGENT_SETUP = [
     {"id": "oh-my-pi", "name": "oh-my-pi",
      "summary": "pi 的开源分支（命令 omp）", "summaryEn": "Open-source fork of pi (omp)",
      "install": {"posix": "curl -fsSL https://omp.sh/install | sh", "windows": "irm https://omp.sh/install.ps1 | iex"},
+     "verify": "omp --version",   # 从镜像装完跑一下（见 agent_setup_command：原生模块没同步到时改从官方源装）
      "login": "omp",
      "loginNote": "打开后输入 /login 选择模型服务登录；完成后按 Ctrl+C 退出。",
-     "loginNoteEn": "Type /login and pick a provider. Press Ctrl+C when done."},
+     "loginNoteEn": "Type /login and pick a provider. Press Ctrl+C when done.",
+     # /login 的账号和 API Key 存在 ~/.omp/agent/agent.db 的 auth_credentials 表（只数有没有没停用的行，不读内容）；
+     # 自己配的模型服务写在 models.yml / models.json 的 providers 里（12-08 oh-my-pi 19.4 核对）
+     "authCheck": {"env": ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY"],
+                   "sqlite": [["~/.omp/agent/agent.db", "auth_credentials", "disabled_cause IS NULL"]],
+                   "lines": [["~/.omp/agent/models.yml", r"\s+(baseUrl|apiKey):\s*\S"],
+                             ["~/.omp/agent/models.json", r'.*"(baseUrl|apiKey)"\s*:\s*"[^"]']]}},
     {"id": "gemini", "name": "Gemini CLI",
      "summary": "Google 的命令行 Agent（经 ACP 接入）", "summaryEn": "Google's command-line agent (via ACP)",
      "install": {"posix": "npm:@google/gemini-cli", "windows": "npm:@google/gemini-cli"},
      "login": "gemini",
-     "authCheck": {"files": ["~/.gemini/oauth_creds.json"], "env": ["GEMINI_API_KEY"]},
+     "authCheck": {"files": ["~/.gemini/oauth_creds.json"], "env": ["GEMINI_API_KEY"],
+                   "settings": [["~/.gemini/settings.json", "security.auth.selectedType"]]},
      "loginNote": "首次运行选择「Sign in with Google」在浏览器中登录，或使用 API Key；完成后输入 /quit 退出。",
      "loginNoteEn": "Choose \"Sign in with Google\" on first run, or use an API key. Type /quit when done.",
      "detect": {"commands": ["gemini"]}},
     {"id": "copilot", "name": "GitHub Copilot CLI",
      "summary": "GitHub 的命令行 Agent（经 ACP 接入）", "summaryEn": "GitHub's command-line agent (via ACP)",
      "install": {"posix": "curl -fsSL https://gh.io/copilot-install | bash", "windows": "winget install GitHub.Copilot"},
-     "login": "copilot",
-     "loginNote": "打开后输入 /login 用 GitHub 账号登录；完成后输入 /exit 退出。",
-     "loginNoteEn": "Type /login to sign in with GitHub. Type /exit when done.",
+     "fallback": {"posix": "npm:@github/copilot"},
+     # copilot login：本机开浏览器授权，远端（SSH 等）自动改用设备码，完成后退出（12-08 copilot help 核对）。
+     # 令牌存在系统钥匙串，没有状态命令；只认它文档写明的令牌环境变量，其余判断不了
+     "login": "copilot login",
+     "loginNote": "在浏览器中用 GitHub 账号授权；远程服务器上会显示链接和验证码，在任意设备上打开链接输入验证码即可。完成后自动退出。",
+     "loginNoteEn": "Authorize with your GitHub account in the browser. On a remote server, open the link shown on any device and enter the code. It exits when done.",
+     "authCheck": {"env": ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"]},
      "detect": {"commands": ["copilot"]}},
     {"id": "goose", "name": "Goose",
      "summary": "开源的本地 Agent（经 ACP 接入）", "summaryEn": "Open-source local agent (via ACP)",
-     "install": {"posix": "curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | bash"},
+     # CONFIGURE=false：官方脚本装完默认接着跑 goose configure（要终端；没有终端时整个安装报失败，12-08 Mac 实测），配置留给下面的登录这一步
+     "install": {"posix": "curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | CONFIGURE=false bash"},
      "login": "goose configure",
      "loginNote": "按向导选择模型服务并填写 API Key。", "loginNoteEn": "Follow the wizard to pick a provider and enter the API key.",
+     # goose configure 选好服务后在 config.yaml 写 GOOSE_PROVIDER（密钥另存钥匙串 / secrets.yaml，不看）
+     "authCheck": {"lines": [["~/.config/goose/config.yaml", r"GOOSE_PROVIDER:\s*\S"]]},
      "detect": {"commands": ["goose"]}},
-    {"id": "auggie", "name": "Augment CLI",
-     "summary": "Augment 的命令行 Agent（经 ACP 接入）", "summaryEn": "Augment's command-line agent (via ACP)",
-     "install": {"posix": "npm:@augmentcode/auggie", "windows": "npm:@augmentcode/auggie"},
-     "login": "auggie login",
-     "loginNote": "按提示在浏览器中登录。", "loginNoteEn": "Follow the prompts to sign in in the browser.",
-     "detect": {"commands": ["auggie"]}},
+    # Augment CLI（auggie，经 ACP）12-08 起暂时移出：真账号登录不上、没能实测。要加回来照 git 历史里这一条
     {"id": "trae-agent", "name": "trae-agent",
      "summary": "字节跳动开源的命令行 Agent", "summaryEn": "ByteDance's open-source command-line agent",
-     "install": {"posix": "uv:git+https://github.com/bytedance/trae-agent", "windows": "uv:git+https://github.com/bytedance/trae-agent"},
+     # 源码里无条件 import docker、pexpect，两个却只在可选的 evaluation 依赖里：不带上装完一启动就退出（12-08 Mac 实测 No module named 'docker'）。
+     # 它钉死的 mcp 1.12.2 用了 pydantic 的内部函数 eval_type_backport，新版 pydantic（2.14）删了，也是一启动就退出：钉在 2.11（宿主机能用的那套）
+     "install": {"posix": "uv:--with docker --with pexpect --with pydantic<2.12 git+https://github.com/bytedance/trae-agent",
+                 "windows": "uv:--with docker --with pexpect --with pydantic<2.12 git+https://github.com/bytedance/trae-agent"},
      "login": None,
      "loginNote": "trae-agent 不需要登录：在项目目录放一份 trae_config.yaml（照官方示例填模型和 API Key），或设置 OPENAI_API_KEY 等环境变量。",
-     "loginNoteEn": "No sign-in: put a trae_config.yaml (see the official example) in your project, or set OPENAI_API_KEY etc."},
+     "loginNoteEn": "No sign-in: put a trae_config.yaml (see the official example) in your project, or set OPENAI_API_KEY etc.",
+     # 装出来的命令叫 trae-cli（不是 trae-agent）：原来装好了也显示没装（12-08 Mac 沙盒实测）
+     "detect": {"commands": ["trae-cli"]}},
     {"id": "dsh", "name": "DeepSeek Harness",
      "summary": "DeepSeek 的 Agent 编程工具（开发预览）", "summaryEn": "DeepSeek's agentic coding tool (developer preview)",
      "install": {"posix": "npm:@deepseek-ai/dsh@latest", "windows": "npm:@deepseek-ai/dsh@latest"},
+     # npm 包要 Node.js 24.9 以上（engines）：0.2.2 起入口用 import.meta.main，旧 Node 上 dsh 什么都不做、直接退出码 0
+     # （12-08 kl-ubuntu Node 22.11 实测 dsh --profile web 一闪就退、不报错）。安装前不够就先装新版 Node.js
+     "nodeMin": "24.9",
      "login": "dsh web",
      "loginNote": "打开网页界面，在设置中填写 DeepSeek 的 API Key；完成后按 Ctrl+C 退出。",
      "loginNoteEn": "Opens the web UI; enter your DeepSeek API key in its settings. Press Ctrl+C when done.",
-     "detect": {"commands": ["dsh"]}},
+     # 同内置的 DSH 判断（有 $DSH_HOME 就算装了）：只装了桌面版、没有 dsh 命令的，引导第一步说已安装，这里也别再给「一键安装」（12-08 Mac 实测）
+     "detect": {"paths": ["~/.dsh", "/Applications/DeepSeek Harness.app"], "commands": ["dsh"]}},
     {"id": "zcode", "name": "ZCode", "kind": "app",
      "summary": "智谱的 Agent 编程桌面应用", "summaryEn": "Zhipu's agentic coding desktop app",
      "appUrl": "https://zcode.z.ai"},
@@ -18620,16 +18883,49 @@ AGENT_SETUP = [
 # Node.js（npm 装的那几家要）：有就用；Mac 上有 Homebrew 用它装，否则 nvm 装在用户目录（不要管理员密码）。
 # npm 全局目录没有写权限（系统自带的 Node）时改装到 ~/.npm-global 并把它加进 PATH
 _SETUP_POSIX_HELPERS = r'''
+# curl … | bash 下载失败时 bash 读到空输入照样退出 0，会显示「安装完成」其实什么都没装、npm 兜底也不触发（12-08 Mac 实测 Copilot）
+set -o pipefail 2>/dev/null
+# 新装的 Mac 用户目录里往往一个配置文件都没有，默认的 zsh 又不读 ~/.profile：只写 .profile 的话自己开终端找不到刚装的
+# node / kimi（12-08 Mac 隔离目录实测）。Mac 上、或登录 shell 是 zsh 的，~/.zprofile 没有也建一个
 kl_path() { for f in "$HOME/.profile" "$HOME/.zprofile" "$HOME/.bash_profile" "$HOME/.bashrc" "$HOME/.zshrc"; do
-  if [ -f "$f" ] || [ "$f" = "$HOME/.profile" ]; then grep -qF "$1" "$f" 2>/dev/null || printf '\n%s\n' "$1" >> "$f"; fi; done; }
+  if [ -f "$f" ] || [ "$f" = "$HOME/.profile" ] || { [ "$f" = "$HOME/.zprofile" ] && { [ "$(uname -s)" = Darwin ] || case "$SHELL" in *zsh) true;; *) false;; esac; }; }; then
+    grep -qF "$1" "$f" 2>/dev/null || printf '\n%s\n' "$1" >> "$f"; fi; done; }
+kl_node_new() {
+  # KL_NODE_MIN（如 24.9）：要装的 Agent 要求的最低 Node.js；没设就不管版本
+  [ -z "$KL_NODE_MIN" ] && return 0
+  node -e 'const m=process.env.KL_NODE_MIN.split(".").map(Number),v=process.versions.node.split(".").map(Number);process.exit(v[0]>m[0]||(v[0]===m[0]&&v[1]>=(m[1]||0))?0:1)' 2>/dev/null
+}
 kl_node() {
   export NVM_DIR="$HOME/.nvm"; [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
-  command -v npm >/dev/null 2>&1 && return 0
-  if [ "$(uname -s)" = Darwin ] && command -v brew >/dev/null 2>&1; then
-    echo "==> 未找到 Node.js，用 Homebrew 安装"; brew install node && return 0; fi
-  echo "==> 未找到 Node.js，先用 nvm 安装 Node.js 长期支持版（装在你的用户目录，不需要管理员密码）"
-  curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh | PROFILE=/dev/null bash || return 1
-  . "$NVM_DIR/nvm.sh" && nvm install --lts && nvm alias default 'lts/*' || return 1
+  if command -v npm >/dev/null 2>&1; then
+    kl_node_new && return 0
+    echo "==> 这台电脑的 Node.js $(node -v 2>/dev/null) 太旧，要装的 Agent 需要 Node.js ${KL_NODE_MIN} 以上；用 nvm 装新版（装在你的用户目录，原来的 Node.js 不动）"
+    # 用户 ~/.npmrc 里的 prefix（~/.npm-global）nvm 不认、会拒绝切换：去掉，装过的命令仍在 ~/.npm-global/bin、照样能用
+    [ -n "$(npm config get prefix --location=user 2>/dev/null | grep -v '^undefined$')" ] && npm config delete prefix --location=user 2>/dev/null
+  else
+    if [ "$(uname -s)" = Darwin ] && command -v brew >/dev/null 2>&1; then
+      echo "==> 未找到 Node.js，用 Homebrew 安装"; brew install node && kl_node_new && return 0; fi
+    echo "==> 未找到 Node.js，先用 nvm 安装 Node.js 长期支持版（装在你的用户目录，不需要管理员密码）"
+  fi
+  unset NPM_CONFIG_PREFIX npm_config_prefix   # 设了它 nvm 拒绝运行；之后 kl_npm 会自己挑可写的全局目录
+  # 先走官方（GitHub + nodejs.org）；连不上或太慢就换国内镜像：gitee 的 nvm 镜像 + npmmirror 的 Node.js
+  # （12-08 Mac 实测 raw.githubusercontent.com 超时、npm 兜底因此装不上；镜像每秒几 MB）
+  t=$(mktemp)
+  # 用户在「下载源」里选了国内镜像（KL_MIRROR）：不先去试 GitHub，直接走 gitee
+  if [ -z "$KL_MIRROR" ] && KL_MIN_SPEED=30000 curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh -o "$t" \
+     && KL_MIN_SPEED=30000 GIT_HTTP_LOW_SPEED_LIMIT=30000 PROFILE=/dev/null bash "$t" && [ -s "$NVM_DIR/nvm.sh" ]; then :; else
+    [ -n "$KL_MIRROR" ] && echo "==> 用国内镜像安装 nvm" || echo "==> 连不上 GitHub，改用国内镜像安装 nvm"
+    [ -s "$NVM_DIR/nvm.sh" ] || rm -rf "$NVM_DIR"   # 上一步克隆到一半的残留，留着会照旧从 GitHub 更新
+    curl -fsSL https://gitee.com/mirrors/nvm/raw/v0.40.3/install.sh -o "$t" || { rm -f "$t"; return 1; }
+    NVM_SOURCE=https://gitee.com/mirrors/nvm.git PROFILE=/dev/null bash "$t" || { rm -f "$t"; return 1; }
+  fi
+  rm -f "$t"
+  . "$NVM_DIR/nvm.sh" || return 1
+  # 要求了最低版本就装那个大版本的最新版（24.9 → 24），否则长期支持版
+  want="${KL_NODE_MIN%%.*}"; want="${want:---lts}"
+  KL_MIN_SPEED=30000 nvm install -b $want || { echo "==> 改用国内镜像下载 Node.js"; NVM_NODEJS_ORG_MIRROR=https://npmmirror.com/mirrors/node nvm install -b $want; } || return 1
+  if [ "$want" = --lts ]; then nvm alias default 'lts/*' || return 1; else nvm alias default "$want" || return 1; fi
+  kl_node_new || { echo "==> 装好的 Node.js $(node -v) 仍低于 ${KL_NODE_MIN}"; return 1; }
   kl_path 'export NVM_DIR="$HOME/.nvm"; [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"'
 }
 kl_npm() {
@@ -18640,23 +18936,168 @@ kl_npm() {
     npm config set prefix "$HOME/.npm-global"; export PATH="$HOME/.npm-global/bin:$PATH"
     kl_path 'export PATH="$HOME/.npm-global/bin:$PATH"'
   fi
-  echo "\$ npm install -g $*"; npm install -g "$@"
+  echo "\$ npm install -g $*"; npm install -g "$@" && return 0
+  # 默认源连不上（国内网络）时换国内镜像再试一次
+  echo "==> 用国内镜像 registry.npmmirror.com 重试"; npm install -g --registry=https://registry.npmmirror.com "$@"
 }
 kl_uv() {
   export PATH="$HOME/.local/bin:$PATH"
   if ! command -v uv >/dev/null 2>&1; then echo "==> 未找到 uv，先安装 uv（Python 工具管理器）"
-    curl -LsSf https://astral.sh/uv/install.sh | sh || return 1; fi
-  echo "\$ uv tool install $*"; uv tool install --force "$@" && kl_path 'export PATH="$HOME/.local/bin:$PATH"'
+    # 选了国内镜像：uv 在 PyPI 上就有，用系统的 pip 从镜像装（官方脚本从 GitHub 下，12-08 Mac 经慢代理 15 分钟没下完）。
+    # Mac 没装命令行工具时一调 python3 就弹安装窗口，先看 xcode-select；pip 装不成（Linux 系统 Python 不让装等）再走官方脚本
+    if [ -n "$KL_MIRROR" ] && { [ "$(uname -s)" != Darwin ] || xcode-select -p >/dev/null 2>&1; } && python3 -m pip --version >/dev/null 2>&1; then
+      echo "\$ python3 -m pip install --user uv"
+      python3 -m pip install --user -q uv && u="$(python3 -m site --user-base 2>/dev/null)/bin" && [ -x "$u/uv" ] \
+        && export PATH="$u:$PATH" && kl_path "export PATH=\"$u:\$PATH\""
+    fi
+    command -v uv >/dev/null 2>&1 || curl -LsSf https://astral.sh/uv/install.sh | sh || return 1; fi
+  # 固定 Python 3.12：不指定时 uv 挑最新的（3.15），trae-agent 依赖的 tree-sitter-languages 没有对应的包、装不上（12-08 Mac 实测）
+  echo "\$ uv tool install --python 3.12 $*"; uv tool install --force --python 3.12 "$@" && kl_path 'export PATH="$HOME/.local/bin:$PATH"'
 }
+# 连不上安装源（GitHub 等被墙、断网）时 curl 默认要干等 5 分钟、终端里一个字没有：连接 20 秒不通就报错。
+# export -f 让官方脚本里（| bash 起的子 shell）的 curl 也带上（12-08 kl-ubuntu 实测 OpenCode 卡在 raw.githubusercontent.com）
+# 连上了却连续 2 分钟基本没数据（每秒不到 KL_MIN_SPEED 字节，默认 1 KB = 卡住）也放弃（12-08 Mac 实测 Antigravity 从
+# storage.googleapis.com 卡了 15 分钟）。有退路的（npm 兜底、nvm 的国内镜像）把 KL_MIN_SPEED 提到 30 KB，慢就尽早换路
+# （Copilot 从 GitHub 每秒 18 KB，15 分钟没下完）；没有退路的不能这么严，慢慢下总能装完（Grok 经代理每秒十几 KB）
+curl() { command curl --connect-timeout 20 --speed-limit "${KL_MIN_SPEED:-1000}" --speed-time 120 "$@"; }
+# git 克隆（nvm 安装脚本、Hermes 等）同样只防卡住
+export GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=120
+export -f curl 2>/dev/null
 '''
 
 _SETUP_WIN_HELPERS = (
     "function kl_refresh { $env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User') }; "
+    "function kl_node_old { if (-not $env:KL_NODE_MIN) { return $false }; try { $v = [version]((node -v) -replace '^v', '') } catch { return $true }; "
+    "return $v -lt [version]$env:KL_NODE_MIN }; "
     "function kl_npm($pkg) { if (-not (Get-Command npm -ErrorAction SilentlyContinue)) { Write-Host '==> 未找到 Node.js，用 winget 安装'; "
     "winget install -e --id OpenJS.NodeJS.LTS --accept-source-agreements --accept-package-agreements; kl_refresh }; "
-    "Write-Host ('$ npm install -g ' + $pkg); npm install -g $pkg }; "
-    "function kl_uv($spec) { if (-not (Get-Command uv -ErrorAction SilentlyContinue)) { Write-Host '==> 未找到 uv，先安装 uv'; "
-    "irm https://astral.sh/uv/install.ps1 | iex; kl_refresh }; uv tool install --force $spec }; ")
+    # 要装的 Agent 要求更新的 Node.js（DeepSeek Harness 要 24.9 以上，12-08）：旧了先升级，升不上去就停下说明
+    "if (kl_node_old) { Write-Host ('==> 这台电脑的 Node.js ' + (node -v) + ' 太旧，要装的 Agent 需要 Node.js ' + $env:KL_NODE_MIN + ' 以上，用 winget 升级'); "
+    "winget upgrade -e --id OpenJS.NodeJS.LTS --accept-source-agreements --accept-package-agreements; kl_refresh; "
+    "if (kl_node_old) { winget install -e --id OpenJS.NodeJS.LTS --force --accept-source-agreements --accept-package-agreements; kl_refresh }; "
+    "if (kl_node_old) { Write-Host ('==> Node.js 仍是 ' + (node -v) + '，请从 https://nodejs.org 安装 ' + $env:KL_NODE_MIN + ' 以上的版本后再试'); $global:LASTEXITCODE = 1; return } }; "
+    "Write-Host ('$ npm install -g ' + $pkg); npm install -g $pkg; if ($LASTEXITCODE) { Write-Host '==> 用国内镜像 registry.npmmirror.com 重试'; "
+    "npm install -g --registry=https://registry.npmmirror.com $pkg } }; "
+    # 参数可以有好几个（trae-agent 要 --with 补上游漏的依赖，12-08），逐个传给 uv
+    "function kl_uv { $spec = $args; if (-not (Get-Command uv -ErrorAction SilentlyContinue)) { Write-Host '==> 未找到 uv，先安装 uv'; "
+    "irm https://astral.sh/uv/install.ps1 | iex; kl_refresh }; Write-Host ('$ uv tool install --force --python 3.12 ' + ($spec -join ' ')); "
+    "uv tool install --force --python 3.12 @spec }; ")
+
+
+# 各家 agent 的版本要求（12-08 反馈：写明支持什么版本，版本不够要提醒升级到多少以上）。
+# id（一键安装表的 id）→ (最低版本, 实测到的版本, 查版本的命令)。最低版本 = 用现在的插件实测通过的最早版本，有已知断档的取更严的：
+# Kimi 2.8 起记录格式变了（当前插件只在 2.8.1 起测过）；Hermes 0.19 起（插件 1.1.1 回归过 0.19）；Grok 1.x 与 2.0 unified 都认（插件 1.2 起）。
+# 插件的 plugin.json 里 setup.minVersion 可覆盖。
+# 改了这里同步改 docs/features/agents-plugins.md「支持的版本」表
+AGENT_VERSIONS = {
+    "claude-code": ("2.1.308", "2.1.337", "claude"),
+    "codex": ("0.162", "0.174", "codex"),
+    "opencode": ("1.19", "1.19.6", "opencode"),
+    "qwen-code": ("0.27", "0.29.6", "qwen"),
+    "kimi-code": ("2.8", "2.9.1", "kimi"),
+    "grok": ("1.0.70", "2.0.15", "grok"),
+    "cursor": ("2026.12.1", "2026.12.4", "cursor-agent"),
+    "antigravity": ("1.5.0", "1.5.26", "agy"),
+    "codebuddy": ("2.188.0", "2.190.0", "codebuddy"),
+    "hermes": ("0.19.0", "0.23.6", "hermes"),
+    "muse-code": ("1.4.25", "1.4.25", "muse"),
+    "pi": ("0.73.0", "0.73.1", "pi"),
+    "oh-my-pi": ("19.1.0", "19.4.9", "omp"),
+    "dsh": ("0.2.1", None, "dsh"),
+    # 经 ACP 接的（12-08 在 .166 / Mac 用临时目录装老版本发 initialize 实测握手）：Gemini 0.10 起能握手（0.40 起才能恢复旧会话，
+    # 更早的插件会说明不能恢复）；Copilot 0.0.401 加 copilot login（一键登录用它；0.0.396 / 0.0.401 实测能握手，0.0.340 不认 --acp）；
+    # Goose 1.8 加 acp 子命令、实测能握手（要先配好模型服务），1.5 没有 acp
+    "gemini": ("0.10.0", "0.72.1", "gemini"),
+    "copilot": ("0.0.401", "1.0.122", "copilot"),
+    "goose": ("1.8.0", "1.62.0", "goose"),
+    "trae-agent": ("0.1.0", "0.1.0", "trae-cli"),
+}
+# 插件 id 和一键安装表的 id 不一样的
+AGENT_VERSION_ALIAS = {"deepseek-harness": "dsh"}
+_AGENT_VERSION_CACHE = {}
+
+
+def version_tuple(text):
+    """「2.1.337 (Claude Code)」「codex-cli 0.174.0」「2026.12.04-3564be9」→ (2, 1, 337)；认不出回 None"""
+    m = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", str(text or ""))
+    return tuple(int(x or 0) for x in m.groups()) if m else None
+
+
+def agent_cli_version(path):
+    """这个命令行 --version 报的版本号（字符串）；按文件和修改时间缓存一小时。跑不出、认不出回 None（不拦）"""
+    try:
+        key = (path, os.path.getmtime(path))
+    except OSError:
+        key = (path, 0)
+    hit = _AGENT_VERSION_CACHE.get(key)
+    if hit and time.time() - hit[1] < 3600:
+        return hit[0]
+    version = None
+    try:
+        env = interactive_shell_environ() or os.environ
+        out = subprocess.run([path, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
+                             env=env, stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if IS_WINDOWS else 0)
+        m = re.search(r"\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.]+)?", (out.stdout or "") + "\n" + (out.stderr or ""))
+        version = m.group(0) if m else None
+    except Exception as exc:  # noqa
+        log("查 %s 的版本出错：%r" % (path, exc))
+    _AGENT_VERSION_CACHE[key] = (version, time.time())
+    return version
+
+
+def agent_version_spec(agent_id, plugins=None):
+    """(最低, 实测到, 命令, 一键安装表那一项)；没定版本要求的回 None"""
+    sid = AGENT_VERSION_ALIAS.get(agent_id, agent_id)
+    entry = next((e for e in _setup_entries(plugins if plugins is not None else (PLUGINS_REF[0] if PLUGINS_REF else None)) if e["id"] == sid), None)
+    base = AGENT_VERSIONS.get(sid)
+    low = (entry or {}).get("minVersion") or (base[0] if base else None)
+    # 测试用：CCPULSE_AGENT_MIN="pi=9.0,codex=1.0" 临时抬高最低版本，各端看「要升级」的样子
+    for item in (os.environ.get("CCPULSE_AGENT_MIN") or "").split(","):
+        if item.partition("=")[0].strip() == sid and item.partition("=")[2].strip():
+            low = item.partition("=")[2].strip()
+    if not low:
+        return None
+    return low, (entry or {}).get("testedVersion") or (base[1] if base else None), (base[2] if base else None) or sid, entry
+
+
+def warm_agent_versions(plugins=None, delay=60, every=55 * 60):
+    """后台预先查好各家装了的版本（缓存一小时）：Windows 上挨个跑 --version 要十来秒，一键安装面板第一次打开只查 6 秒，
+    没预热时后面几家要第二次打开才标出太旧（12-08 Win11 实测）。启动一分钟后查一次，之后赶在缓存过期前再查"""
+    time.sleep(delay)
+    while True:
+        for agent_id in list(AGENT_VERSIONS):
+            try:
+                agent_version_issue(agent_id, plugins=plugins)
+            except Exception as exc:  # noqa
+                log("预查 %s 的版本出错：%r" % (agent_id, exc))
+        time.sleep(every)
+
+
+def agent_version_issue(agent_id, path=None, plugins=None):
+    """装的版本低于最低要求 → {"version", "minVersion", "tested", "reason", "reasonEn"}；够了、查不到、没定要求回 None"""
+    spec = agent_version_spec(agent_id, plugins)
+    if not spec:
+        return None
+    low, tested, command, entry = spec
+    if path is None:
+        env = interactive_shell_environ() or os.environ
+        path = shutil.which(command, path=env.get("PATH"))
+    if not path:
+        return None
+    have = agent_cli_version(path)
+    if not have or not version_tuple(have) or version_tuple(have) >= version_tuple(low):
+        return None
+    name = (entry or {}).get("name") or agent_id
+    how = _setup_install_line(entry) if entry else None
+    tail = ("（实测到 %s）" % tested) if tested else ""
+    tail_en = (" (tested up to %s)" % tested) if tested else ""
+    reason = ("%s 版本 %s 太旧，Kiteline 需要 %s 以上%s才能正常使用。请升级：在「一键安装 Agent」里重新安装 %s，或在终端运行 %s"
+              % (name, have, low, tail, name, how)) if how else (
+              "%s 版本 %s 太旧，Kiteline 需要 %s 以上%s才能正常使用，请升级到最新版" % (name, have, low, tail))
+    reason_en = ("%s %s is too old: Kiteline needs %s or later%s. Upgrade by reinstalling %s from One-Click Agent Install, or run %s in a terminal."
+                 % (name, have, low, tail_en, name, how)) if how else (
+                 "%s %s is too old: Kiteline needs %s or later%s. Please upgrade to the latest version." % (name, have, low, tail_en))
+    return {"version": have, "minVersion": low, "tested": tested, "reason": reason, "reasonEn": reason_en}
 
 
 def _setup_os():
@@ -18710,18 +19151,90 @@ def _setup_installed(entry, plugins):
     return detect_by_spec(spec)
 
 
-def _setup_logged_in(entry):
+def _setup_path(path):
+    """authCheck 里的路径：~ 和环境变量（$HERMES_HOME、Windows 的 %LOCALAPPDATA%）；变量没设时原样留着，自然找不到文件"""
+    return os.path.expanduser(os.path.expandvars(path))
+
+
+def _setup_line(path, pattern):
+    """YAML 这类不好解析的配置：有一行匹配 pattern（只认像 GOOSE_PROVIDER: xxx 这样的选项行，不碰密钥）"""
+    try:
+        with open(_setup_path(path), encoding="utf-8", errors="replace") as handle:
+            return any(re.match(pattern, line) for line in handle)
+    except OSError:
+        return False
+
+
+def _setup_setting(path, key):
+    """某家的设置文件（JSON）里这个键有没有值，如 Qwen / Gemini 的 security.auth.selectedType = 选好了登录方式。
+    只取这一个键（登录方式的名字），不看也不返回别的字段（设置文件里可能有 API Key）"""
+    try:
+        with open(_setup_path(path), encoding="utf-8") as handle:
+            node = json.load(handle)
+        for part in key.split("."):
+            node = node.get(part) if isinstance(node, dict) else None
+        return bool(node)
+    except (OSError, ValueError):
+        return False
+
+
+def _setup_section(path, section, pattern):
+    """YAML 某个顶层节（如 Hermes config.yaml 的 model:）里有一行匹配 pattern；别的节里同名的键不算。只认行，不解析整份 YAML"""
+    try:
+        inside = False
+        with open(_setup_path(path), encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                if not line.strip() or line.lstrip().startswith("#"):
+                    continue
+                if not line[0].isspace():
+                    inside = line.split(":", 1)[0].strip() == section
+                elif inside and re.match(r"\s+" + pattern, line):
+                    return True
+    except OSError:
+        pass
+    return False
+
+
+def _setup_rows(path, table, where):
+    """SQLite 库里这张表有没有符合条件的行（如 oh-my-pi agent.db 的 auth_credentials）：只问有没有，不读内容；只读打开，锁着时按快照读"""
+    path = _setup_path(path)
+    if not os.path.isfile(path):
+        return False
+    for mode in ("mode=ro", "immutable=1"):
+        try:
+            con = sqlite3.connect("file:%s?%s" % (pathname2url(path), mode), uri=True, timeout=2)
+            try:
+                return con.execute('SELECT 1 FROM "%s" WHERE %s LIMIT 1' % (table.replace('"', ""), where or "1")).fetchone() is not None
+            finally:
+                con.close()
+        except sqlite3.Error:
+            continue
+    return False
+
+
+def _setup_logged_in(entry, timeout=12):
     """True = 已登录，False = 没登录，None = 判断不了（看 authCheck；命令超时、报错、输出看不懂都算判断不了）"""
     check = entry.get("authCheck")
     if not isinstance(check, dict):
         return None
     if any(os.environ.get(name) for name in check.get("env") or []):
         return True
-    files = [os.path.expanduser(p) for p in check.get("files") or []]
-    if files:
+    # 可以写通配（Kimi 的凭证文件按账号名命名）
+    files = [f for p in check.get("files") or [] for f in (globlib.glob(_setup_path(p)) if "*" in p else [_setup_path(p)])]
+    if any(_setup_setting(path, key) for path, key in check.get("settings") or []):
+        return True
+    if any(_setup_line(path, pattern) for path, pattern in check.get("lines") or []):
+        return True
+    if any(_setup_section(path, section, pattern) for path, section, pattern in check.get("sections") or []):
+        return True
+    if any(_setup_rows(path, table, where) for path, table, where in check.get("sqlite") or []):
+        return True
+    if files or check.get("settings") or check.get("lines") or check.get("sections") or check.get("sqlite"):
         if any(os.path.isfile(p) and os.path.getsize(p) > 2 for p in files):
             return True
         if not check.get("cmd"):
+            if any(os.path.exists(_setup_path(p)) for p in check.get("unsureIf") or []):
+                return None   # 可能借了别处的登录：判断不了，不放「登录」按钮
             return False
     cmd = list(check.get("cmd") or [])
     path = _find_cli(cmd[0]) if cmd else None
@@ -18730,7 +19243,7 @@ def _setup_logged_in(entry):
     env = dict(os.environ, NO_COLOR="1", CI="1")
     env["PATH"] = os.pathsep.join([os.path.dirname(path), env.get("PATH", "")])
     try:
-        done = subprocess.run([path] + cmd[1:], capture_output=True, text=True, timeout=12, stdin=subprocess.DEVNULL,
+        done = subprocess.run([path] + cmd[1:], capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
                               env=env, cwd=HOME, errors="replace", **({"creationflags": 0x08000000} if IS_WINDOWS else {}))
     except Exception:
         return None
@@ -18748,10 +19261,134 @@ def _setup_logged_in(entry):
     return None
 
 
+# 一键安装的下载源（12-08 反馈：下载要可以选镜像，最好能测速，方便用户自己选）。official = 照各家官方推荐方式；
+# 其余是国内的 npm / Node.js / PyPI 镜像：有官方 npm 包的 Agent 选了镜像就从镜像装它的 npm 包（不走从 GitHub 等境外站点下载的官方脚本），
+# 要先装 Node.js 时 nvm 也从镜像下，uv 装的（trae-agent）依赖从 PyPI 镜像下（它的源码仍在 GitHub）。没有 npm 包的照官方方式装。
+# 测速文件：同一个 npm 包（typescript 5.6.3，约 4 MB）；官方源另测 GitHub（多数官方脚本从它下载），取慢的那个
+SETUP_MIRRORS = (
+    {"id": "official", "name": "官方源", "nameEn": "Official"},
+    {"id": "npmmirror", "name": "阿里云", "nameEn": "Alibaba Cloud",
+     "npm": "https://registry.npmmirror.com", "node": "https://npmmirror.com/mirrors/node/", "pypi": "https://mirrors.aliyun.com/pypi/simple/",
+     # uv 装 Python（trae-agent 要 3.12）默认从 GitHub 下 python-build-standalone，npmmirror 有同步（12-08 核对到 20261201）
+     "python": "https://registry.npmmirror.com/-/binary/python-build-standalone"},
+    {"id": "tencent", "name": "腾讯云", "nameEn": "Tencent Cloud",
+     "npm": "https://mirrors.cloud.tencent.com/npm/", "node": "https://mirrors.cloud.tencent.com/nodejs-release/",
+     "pypi": "https://mirrors.cloud.tencent.com/pypi/simple"},
+    {"id": "huawei", "name": "华为云", "nameEn": "Huawei Cloud",
+     "npm": "https://repo.huaweicloud.com/repository/npm/", "node": "https://repo.huaweicloud.com/nodejs/",
+     "pypi": "https://repo.huaweicloud.com/repository/pypi/simple"},
+)
+# 各家在 npm 上的官方包（选了镜像时用它装）；安装方式本来就是 npm: 的不用写
+SETUP_NPM = {"claude-code": "@anthropic-ai/claude-code", "codex": "@openai/codex", "opencode": "opencode-ai",
+             "qwen-code": "@qwen-code/qwen-code", "kimi-code": "@moonshot-ai/kimi-code", "codebuddy": "@tencent-ai/codebuddy-code",
+             "pi": "@mariozechner/pi-coding-agent", "copilot": "@github/copilot"}
+# oh-my-pi 不在里面：npm 上的包要靠 bun 运行（12-08 kl-ubuntu 实测装完 omp 报 bun 找不到），官方脚本下的是独立二进制。
+# Mac / Linux 选了镜像时把 bun（npm 上也有，omp 要 1.4.4 以上）一起从镜像装（SETUP_NPM_POSIX）；Windows 的 kl_npm 一次只装一个包，不走这条
+SETUP_NPM_POSIX = {"oh-my-pi": "bun @oh-my-pi/pi-coding-agent"}
+_SPEED_FILE = "typescript/-/typescript-5.6.3.tgz"
+_SPEED_GITHUB = "https://github.com/nvm-sh/nvm/archive/refs/tags/v0.40.3.tar.gz"
+_SPEED_CACHE = {}   # 下载源 id → (测的时间, 结果)
+
+
+def _setup_mirror_path():
+    return os.path.join(DATA_DIR, "setup-mirror.json")
+
+
+def setup_mirror():
+    """这台电脑一键安装用哪个下载源（默认官方）"""
+    try:
+        with open(_setup_mirror_path(), encoding="utf-8") as handle:
+            chosen = json.load(handle).get("mirror")
+    except (OSError, ValueError, AttributeError):
+        chosen = None
+    return chosen if any(m["id"] == chosen for m in SETUP_MIRRORS) else "official"
+
+
+def set_setup_mirror(mirror_id):
+    if not any(m["id"] == mirror_id for m in SETUP_MIRRORS):
+        raise RuntimeError("不认识的下载源：%s" % mirror_id)
+    os.makedirs(DATA_DIR, exist_ok=True)
+    with open(_setup_mirror_path(), "w", encoding="utf-8") as handle:
+        json.dump({"mirror": mirror_id}, handle)
+
+
+def _setup_npm_package(entry):
+    """选了镜像时从 npm 装的包（空格隔开可以是几个，只在 Mac / Linux 上）"""
+    raw = (entry.get("install") or {}).get("windows" if IS_WINDOWS else "posix") or ""
+    if raw.startswith("npm:"):
+        return raw[4:]
+    return SETUP_NPM.get(entry.get("id")) or (None if IS_WINDOWS else SETUP_NPM_POSIX.get(entry.get("id")))
+
+
+def _speed_probe(url, seconds=4.0):
+    """下载 url 最多 seconds 秒 → {"ok", "speed"（字节/秒）, "ms"（首字节）}；走这台电脑终端里的代理设置（安装就在终端里跑）"""
+    import urllib.request
+    env = interactive_shell_environ() or os.environ
+    proxies = {k: env.get(k.upper() + "_PROXY") or env.get(k + "_proxy") for k in ("http", "https")}
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({k: v for k, v in proxies.items() if v}))
+    start = time.time()
+    try:
+        with opener.open(urllib.request.Request(url, headers={"User-Agent": "Kiteline"}), timeout=6) as reply:
+            first = time.time()
+            got = 0
+            while time.time() - first < seconds:
+                chunk = reply.read(65536)
+                if not chunk:
+                    break
+                got += len(chunk)
+            spent = max(time.time() - first, 0.05)
+        return {"ok": True, "speed": int(got / spent), "ms": int((first - start) * 1000)}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": str(exc)[:120]}
+
+
+def setup_mirror_speeds(force=False):
+    """各下载源在这台电脑上的速度（并行测，约 6 秒；10 分钟内的结果直接用）"""
+    out = {}
+
+    def run(mirror):
+        cached = _SPEED_CACHE.get(mirror["id"])
+        if cached and not force and time.time() - cached[0] < 600:
+            out[mirror["id"]] = cached[1]
+            return
+        if mirror["id"] == "official":
+            npm, github = _speed_probe("https://registry.npmjs.org/" + _SPEED_FILE), _speed_probe(_SPEED_GITHUB)
+            result = npm if not github["ok"] or (npm["ok"] and npm["speed"] <= github["speed"]) else github
+            result = dict(result, npm=npm.get("speed"), github=github.get("speed"))
+        else:
+            result = _speed_probe(mirror["npm"].rstrip("/") + "/" + _SPEED_FILE)
+        _SPEED_CACHE[mirror["id"]] = (time.time(), result)
+        out[mirror["id"]] = result
+    threads = [threading.Thread(target=run, args=(m,), daemon=True) for m in SETUP_MIRRORS]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(12)
+    return out
+
+
+def setup_mirror_info(speed=False, force=False):
+    """给面板的下载源一节：{mirror, mirrors:[{id, name, nameEn, speed?, ms?, ok?}]}；fastest = 测出来最快的"""
+    speeds = setup_mirror_speeds(force) if speed else {}
+    rows = []
+    for mirror in SETUP_MIRRORS:
+        row = {"id": mirror["id"], "name": mirror["name"], "nameEn": mirror["nameEn"]}
+        if mirror["id"] in speeds:
+            row.update({k: v for k, v in speeds[mirror["id"]].items() if k in ("ok", "speed", "ms")})
+        rows.append(row)
+    reply = {"mirror": setup_mirror(), "mirrors": rows}
+    ok = [r for r in rows if r.get("ok")]
+    if ok:
+        reply["fastest"] = max(ok, key=lambda r: r.get("speed") or 0)["id"]
+    return reply
+
+
 def agent_setup_list(plugins, auth=False):
     """各家 agent 在这台电脑上装没装、能不能一键装、装 / 登录跑什么命令（客户端「一键安装 Agent」面板用）。
     auth：顺带查装了的是否已登录（loggedIn：true / false，判断不了不给）。要跑各家的状态命令，只有面板打开时才问；
     会话列表空着时 30 秒一次的「有没有 Agent」不带它"""
+    extend_user_path()   # 刚一键装好的（新出现的 nvm / ~/.kimi-code/bin）马上补进 PATH，插件的 detect 也认得出
+    started = time.time()
     out = []
     for entry in _setup_entries(plugins):
         install = _setup_install_line(entry)
@@ -18766,20 +19403,61 @@ def agent_setup_list(plugins, auth=False):
         raw = (entry.get("install") or {}).get("windows" if IS_WINDOWS else "posix") or ""
         if raw.startswith("npm:"):
             row["needs"] = "Node.js"
+        if install and _setup_npm_package(entry):
+            row["mirrorable"] = True   # 选了国内镜像时从镜像装它的 npm 包
         if not install and not entry.get("appUrl"):
             continue   # 这个系统上装不了、也没有下载页的不列
         out.append(row)
+    # 装了的查版本（每个命令跑一次 --version，按文件缓存一小时）：低于最低要求的标 outdated，提醒换进 summary
+    # （老客户端不认 outdated，也能在说明里看到要升级到多少）。Windows 上几个 .cmd 同时跑会互相拖住，挨个跑
+    checks = [r for r in out if r["installed"] and agent_version_spec(r["id"], plugins)]
+    unchecked = []
+
+    def check_version(row):
+        issue = agent_version_issue(row["id"], plugins=plugins)
+        if issue:
+            row.update({"outdated": True, "version": issue["version"], "minVersion": issue["minVersion"],
+                        "summary": issue["reason"], "summaryEn": issue["reasonEn"]})
+        elif row["id"] == "dsh":
+            # dsh 版本够、但终端里的 Node.js 太旧时它直接退出：一样标要升级（重新安装会装新版 Node.js）
+            node = dsh_node_too_old()
+            if node:
+                row.update({"outdated": True, "version": "Node.js " + node[1].lstrip("v"), "minVersion": "Node.js " + node[0],
+                            "summary": "DeepSeek Harness 需要 Node.js %s 以上，这台电脑是 %s，运行不起来。点「升级」重新安装，会自动装新版 Node.js" % node,
+                            "summaryEn": "DeepSeek Harness needs Node.js %s or later, but this computer has %s, so it can't run. "
+                                         "Click Upgrade to reinstall; a newer Node.js is installed automatically." % node})
+    if IS_WINDOWS:
+        # 电脑端主机等整个回复 30 秒，后面还有登录检查：版本最多查 6 秒（缓存过的不花时间），
+        # 没查完的等登录检查跑完再在后台接着查进缓存（同时跑会互相拖住），下次打开面板就带上
+        unchecked = list(checks)
+        while unchecked and time.time() - started < 6:
+            check_version(unchecked.pop(0))
+    elif len(checks) < 2:
+        for row in checks:
+            check_version(row)
+    else:
+        threads = [threading.Thread(target=check_version, args=(row,), daemon=True) for row in checks]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(40)
     if auth:
         entries = {e["id"]: e for e in _setup_entries(plugins)}
         rows = [r for r in out if r["installed"] and r["id"] in entries and entries[r["id"]].get("authCheck")]
         results = {}
 
-        def probe(row):
-            results[row["id"]] = _setup_logged_in(entries[row["id"]])
+        def probe(row, timeout=12):
+            results[row["id"]] = _setup_logged_in(entries[row["id"]], timeout)
         if IS_WINDOWS:
-            # Windows 上几个 .cmd 同时起会互相拖住（12-06 Win11 实测：并行时 claude auth status 12 秒超时，挨个跑 0.5 秒）
+            # Windows 上几个 .cmd 同时起会互相拖住（12-06 Win11 实测：并行时 claude auth status 12 秒超时，挨个跑 0.5 秒）。
+            # 开机后第一次跑 node 很慢（杀毒软件扫描，12-08 实测 claude auth status 冷启动超过 12 秒）：单个最多等 20 秒，
+            # 总共不超过 24 秒（电脑端主机等这个回复 30 秒），超了的算判断不了
+            deadline = min(time.time() + 24, started + 27)
             for row in rows:
-                probe(row)
+                left = deadline - time.time()
+                if left < 1:
+                    break
+                probe(row, min(20, left))
         else:
             threads = [threading.Thread(target=probe, args=(r,), daemon=True) for r in rows]
             for t in threads:
@@ -18789,9 +19467,11 @@ def agent_setup_list(plugins, auth=False):
         for row in rows:
             if isinstance(results.get(row["id"]), bool):
                 row["loggedIn"] = results[row["id"]]
+    if unchecked:
+        threading.Thread(target=lambda: [agent_version_issue(r["id"], plugins=plugins) for r in unchecked], daemon=True).start()
     # 装好的在前；同组里推荐的在前，其余照表的顺序
     out.sort(key=lambda r: (not r["installed"], not r["recommended"]))
-    return {"agents": out, "os": _setup_os(), "remote": bool(os.environ.get("SSH_CONNECTION"))}
+    return dict(setup_mirror_info(), agents=out, os=_setup_os(), remote=bool(os.environ.get("SSH_CONNECTION")))
 
 
 def agent_setup_command(agent_id, phase):
@@ -18813,31 +19493,70 @@ def agent_setup_command(agent_id, phase):
     install = (entry.get("install") or {}).get("windows" if IS_WINDOWS else "posix")
     if not install:
         raise RuntimeError("%s 不支持在这台电脑上一键安装" % name)
+    mirror = next((m for m in SETUP_MIRRORS if m["id"] == setup_mirror()), SETUP_MIRRORS[0])
+    package = _setup_npm_package(entry)
+    via = "官方推荐方式"
+    if mirror.get("npm"):
+        if package:
+            install, via = "npm:" + package, "经 %s 镜像" % mirror["name"]   # 有 npm 包：从镜像装，不走境外下载的官方脚本
+        elif not install.startswith("uv:"):
+            via = "官方推荐方式；这个 Agent 没有镜像可用"
     if IS_WINDOWS:
+        name_via = "%s（%s）" % (name, via)
         if install.startswith("npm:"):
             cmd = "kl_npm '%s'" % install[4:]
+            if entry.get("nodeMin"):
+                cmd = "$env:KL_NODE_MIN = '%s'; %s" % (entry["nodeMin"], cmd)
         elif install.startswith("uv:"):
-            cmd = "kl_uv '%s'" % install[3:]
+            cmd = "kl_uv " + " ".join("'%s'" % part.replace("'", "''") for part in install[3:].split())
         else:
             cmd = "Write-Host '$ %s'; %s" % (install.replace("'", "''"), install)
             if entry.get("prep") == "node":
                 cmd = ("if (-not (Get-Command npm -ErrorAction SilentlyContinue)) { Write-Host '==> 未找到 Node.js，用 winget 安装'; "
                        "winget install -e --id OpenJS.NodeJS.LTS --accept-source-agreements --accept-package-agreements; kl_refresh }; ") + cmd
-        run = (_SETUP_WIN_HELPERS + "Write-Host '==> 安装 %s（官方推荐方式）'; $global:LASTEXITCODE = 0; %s; "
+        if mirror.get("npm"):
+            cmd = ("$env:npm_config_registry = '%s'; $env:NODEJS_ORG_MIRROR = '%s'; $env:npm_config_disturl = '%s'; "
+                   "$env:UV_DEFAULT_INDEX = '%s'; $env:UV_INDEX_URL = '%s'; $env:PIP_INDEX_URL = '%s'; "
+                   % (mirror["npm"], mirror["node"], mirror["node"], mirror["pypi"], mirror["pypi"], mirror["pypi"])
+                   # uv 装 Python 3.12 也走镜像（同 POSIX，见 SETUP_MIRRORS 的 python）
+                   + ("$env:UV_PYTHON_INSTALL_MIRROR = '%s'; " % mirror["python"] if mirror.get("python") else "")) + cmd
+        run = (_SETUP_WIN_HELPERS + "Write-Host '==> 安装 %s'; $global:LASTEXITCODE = 0; %s; "
                "$c = if ($?) { 0 } else { 1 }; if ($LASTEXITCODE) { $c = $LASTEXITCODE }; Write-Host ''; "
                "if ($c -eq 0) { Write-Host '安装完成' } else { Write-Host ('安装未完成（退出码 ' + $c + '）。请查看上面的输出，按回车键关闭。'); "
-               "Read-Host | Out-Null }; exit $c") % (name, cmd)
+               "Write-Host '如果提示连接超时或无法连接，多半是这台电脑连不上安装源（GitHub 等境外站点）：检查网络或代理后再点一次安装。'; "
+               "Read-Host | Out-Null }; exit $c") % (name_via.replace("'", "''"), cmd)
         return run, "安装 " + name
     if install.startswith("npm:"):
-        cmd = "kl_npm %s" % shlex.quote(install[4:])
+        cmd = "kl_npm %s" % " ".join(shlex.quote(x) for x in install[4:].split())
+        if entry.get("nodeMin"):
+            cmd = "export KL_NODE_MIN=%s; %s" % (shlex.quote(entry["nodeMin"]), cmd)
+        check = entry.get("verify")
+        if check and mirror.get("npm"):
+            # 镜像同步有空档：主包已同步、平台原生包还没有时 npm 悄悄跳过可选依赖，装完一运行就报错
+            # （12-08 oh-my-pi 19.4.9：npmmirror 上 pi-natives-darwin-arm64 还停在 19.4.8）。跑不起来就从 npm 官方源再装一次
+            cmd = ("%s && { %s >/dev/null 2>&1 || { echo; echo \"==> 镜像上的安装包还没同步完整，改从 npm 官方源安装\"; "
+                   "npm install -g --registry=https://registry.npmjs.org %s; }; }"
+                   % (cmd, check, " ".join(shlex.quote(x) for x in install[4:].split())))
     elif install.startswith("uv:"):
-        cmd = "kl_uv %s" % shlex.quote(install[3:])
+        cmd = "kl_uv %s" % " ".join(shlex.quote(x) for x in install[3:].split())
     else:
         cmd = "echo %s; %s" % (shlex.quote("$ " + install), install)
         if entry.get("prep") == "node":
             cmd = "kl_node && { %s; }" % cmd
-    script = _SETUP_POSIX_HELPERS + ('echo "==> 安装 %s（官方推荐方式）"\n%s\nc=$?\necho\n'
-              'if [ $c -eq 0 ]; then echo "安装完成"; else echo "安装未完成（退出码 $c）。请查看上面的输出，按回车键关闭。"; read _; fi\nexit $c\n') % (name, cmd)
+        # 官方脚本从 GitHub 下载装不成（国内常见：12-08 Mac 实测 Copilot 15 分钟只下了 12 MB）时，换同一家在 npm 上的官方包再装一次
+        fallback = (entry.get("fallback") or {}).get("posix") or ""
+        if fallback.startswith("npm:") and not mirror.get("npm"):
+            cmd = "( export KL_MIN_SPEED=30000; %s ) || { echo; echo \"==> 官方安装脚本没有装成，改用 npm 安装\"; kl_npm %s; }" % (cmd, shlex.quote(fallback[4:]))
+    if mirror.get("npm"):
+        # node-gyp 编原生模块（Gemini CLI 的 node-pty 等）要从 nodejs.org 下 Node 头文件，国内会卡死十几分钟：一并指到镜像
+        # （12-08 kl-ubuntu 实测：选了阿里云，Gemini CLI 仍卡在 node-gyp rebuild 连 nodejs.org）
+        cmd = ("export KL_MIRROR=1 npm_config_registry=%s NVM_NODEJS_ORG_MIRROR=%s NODEJS_ORG_MIRROR=%s npm_config_disturl=%s UV_DEFAULT_INDEX=%s UV_INDEX_URL=%s PIP_INDEX_URL=%s\n"
+               % (shlex.quote(mirror["npm"]), shlex.quote(mirror["node"]), shlex.quote(mirror["node"]), shlex.quote(mirror["node"]),
+                  shlex.quote(mirror["pypi"]), shlex.quote(mirror["pypi"]), shlex.quote(mirror["pypi"]))) + (
+               "export UV_PYTHON_INSTALL_MIRROR=%s\n" % shlex.quote(mirror["python"]) if mirror.get("python") else "") + cmd
+    script = _SETUP_POSIX_HELPERS + ('echo "==> 安装 %s"\n%s\nc=$?\necho\n'
+              'if [ $c -eq 0 ]; then echo "安装完成"; else echo "安装未完成（退出码 ${c}）。请查看上面的输出，按回车键关闭。"; '
+              'echo "如果提示连接超时或无法连接，多半是这台电脑连不上安装源（GitHub 等境外站点）：检查网络或代理后再点一次安装。"; read _; fi\nexit $c\n') % ("%s（%s）" % (name, via), cmd)
     return _setup_wrap(script), "安装 " + name
 
 
@@ -18929,6 +19648,11 @@ class AgentPlugin:
         # 电脑端解析快照时 name、cwd、cwdShort、activity 是必填的：插件漏了一项整条会话会被丢掉，这里补上
         snap.setdefault("name", snap.get("title") or self.name)
         snap.setdefault("cwd", "")
+        # Windows 上有的 agent 记的是 C:/x/y（Kimi 的 state.json，12-08 Win11 实测）：统一成 C:\\x\\y，不然同一个项目在列表里分成两个
+        if IS_WINDOWS and isinstance(snap["cwd"], str) and "/" in snap["cwd"] and re.match(r"^[A-Za-z]:[\\/]", snap["cwd"]):
+            snap["cwd"] = os.path.normpath(snap["cwd"])
+            if snap.get("cwdShort") and "/" in snap["cwdShort"]:
+                snap["cwdShort"] = display_cwd(snap["cwd"])
         snap.setdefault("cwdShort", display_cwd(snap["cwd"]) if snap["cwd"] else "")
         snap.setdefault("activity", "idle")
         caps = snap.setdefault("caps", list(self.caps))
@@ -19129,6 +19853,7 @@ class CodexPlugin(AgentPlugin):
             fallback = codex_fallback_snapshots(daemon_ids | {snap.get("sessionId") for snap in out})
             self.view_only = {snap["sessionId"]: snap["readOnlyReason"] for snap in fallback if snap.get("readOnly")}
             self.queued = {snap["sessionId"]: snap for snap in fallback if snap.get("queueSend")}
+            self.consoles = {snap["sessionId"]: snap["tmuxPane"] for snap in fallback if snap.get("consoleCtl")}
             out.extend(fallback)
         except Exception as exc:
             log("Codex 只读兜底出错：%r" % exc)
@@ -19157,11 +19882,16 @@ class CodexPlugin(AgentPlugin):
         reason = getattr(self, "view_only", {}).get(sid)
         if reason:
             raise RuntimeError(reason)
-        if action and sid in getattr(self, "queued", {}):
+        if action and sid in getattr(self, "queued", {}) and sid not in getattr(self, "consoles", {}):
             raise RuntimeError("这个 Codex 会话可以从手机发消息，确认、回答、中断请在 Codex 中操作")
 
     def send(self, sid, text, images):
         self._writable(sid)
+        pane = getattr(self, "consoles", {}).get(sid)
+        if pane and not images and not goal_command(text):
+            # Windows 控制台里的终端 Codex：直接打进它的输入框回车（忙时 Codex 自己排队），比排队消息可靠（12-08 Win11）
+            console_send(int(pane.split(":", 1)[1]), text, [], True)
+            return "已发送"
         queued = getattr(self, "queued", {}).get(sid)
         if queued:
             # 新版桌面版、--no-daemon 终端的会话：经 Codex 的排队消息发过去（codex_queue_send）。/goal 是命令不是话，排队消息里不认
@@ -19180,14 +19910,29 @@ class CodexPlugin(AgentPlugin):
 
     def key(self, sid, key):
         self._writable(sid, True)
+        pane = getattr(self, "consoles", {}).get(sid)
+        if pane:
+            # Windows 控制台里的终端 Codex：确认框按它的快捷键（y / p / esc），中断按 esc
+            name = CODEX_CONSOLE_KEYS.get(str(key).lower())
+            if not name:
+                raise RuntimeError("不支持的按键：%s" % key)
+            term_keys(pane, name)
+            return "已按键"
         return (self.ipc if self.via_ipc(sid) else self.daemon).key(sid, key)
 
     def answer(self, sid, answers):
         self._writable(sid, True)
+        if sid in getattr(self, "consoles", {}):
+            raise RuntimeError("这个 Codex 会话的提问请在电脑上的 Codex 中回答")
         return (self.ipc if self.via_ipc(sid) else self.daemon).answer(sid, answers)
 
     def close(self, sid):
         self._writable(sid, True)
+        pane = getattr(self, "consoles", {}).get(sid)
+        if pane:
+            # 结束控制台窗口里的 codex（连同它起的子进程）：窗口跟着关掉
+            subprocess.run(["taskkill", "/T", "/F", "/PID", pane.split(":", 1)[1]], capture_output=True, timeout=15)
+            return "已关闭会话"
         if self.via_ipc(sid):
             raise RuntimeError("Codex 桌面版、VS Code 扩展中的会话请在 Codex 中归档")
         return self.daemon.close(sid)
@@ -19195,6 +19940,8 @@ class CodexPlugin(AgentPlugin):
     def closable(self, snap):
         # 桌面版、VS Code 扩展的会话在它们自己的私有进程里，IPC 总线没有归档的请求，从外面改它的会话文件不安全：不给
         sid = snap.get("sessionId") or ""
+        if sid in getattr(self, "consoles", {}):
+            return True
         return sid not in getattr(self, "view_only", {}) and sid not in getattr(self, "queued", {}) and not self.via_ipc(sid)
 
     def media(self, sid, ref, path):
@@ -19285,6 +20032,16 @@ class OpenCodePlugin(AgentPlugin):
 
     def detect(self):
         return {"installed": opencode_installed(), "forms": {"cli": ""} if shutil.which("opencode") else {}}
+
+    def launch(self, cwd, resume=None):
+        """新任务选了 OpenCode：在后台伪终端（Windows 是最小化的终端窗口）里起它的终端界面，会话照常经桥接插件认出来。
+        原来没有配方，装了 OpenCode 命令行也只显示「没有提供让其他应用新建会话的方式」（12-08 Win11 实测）。
+        字样照 OpenCode 1.19.6（12-08 kl-ubuntu + 假模型）：输入框下面「ctrl+p commands」、空输入框里「Ask anything」"""
+        if resume and not re.match(r"^[A-Za-z0-9_.:-]{4,128}$", str(resume)):
+            return None
+        return {"argv": ["opencode"] + (["--session", str(resume)] if resume else []),
+                "ready": ["ctrl+p commands", "ask anything"],
+                "settle": 1.0}
 
     def disable(self):
         remove_opencode_plugin()
@@ -19386,6 +20143,36 @@ def dsh_usage(since_ms, home=None, ledger_path=None):
     return [r for r in records if r.get("ts", 0) + 3600000 > since_ms]
 
 
+def dsh_node_too_old():
+    """装的是 npm 版 dsh（不是桌面版自带的）、它要求的 Node.js 比终端里的新：回 (要求, 现有)，否则 None。
+    0.2.2 起 Node 太旧时 dsh 什么都不做就退出、也不报错，用户只看到「没有在运行」（12-08 kl-ubuntu 实测）"""
+    env = interactive_shell_environ() or os.environ
+    found = shutil.which("dsh", path=env.get("PATH"))
+    if not found:
+        return None
+    try:
+        real = os.path.realpath(found)
+        root = real
+        while root and os.path.basename(root) != "dsh" and os.path.dirname(root) != root:
+            root = os.path.dirname(root)
+        pkg = read_json_file(os.path.join(root, "package.json")) if os.path.basename(root) == "dsh" else None
+        if pkg is None:
+            # Windows 上 npm 装的是外壳（%APPDATA%\npm\dsh.cmd），包在它旁边的 node_modules 里（12-08 Win11 实测）
+            pkg = read_json_file(os.path.join(os.path.dirname(found), "node_modules", "@deepseek-ai", "dsh", "package.json"))
+        need = re.match(r"\s*>=\s*(\d+(?:\.\d+)?)", str(((pkg or {}).get("engines") or {}).get("node") or ""))
+        node = shutil.which("node", path=env.get("PATH"))
+        if not need or not node:
+            return None
+        have = subprocess.run([node, "--version"], capture_output=True, text=True, timeout=10, env=env).stdout.strip()
+        got = re.match(r"v?(\d+)\.(\d+)", have)
+        want = [int(x) for x in need.group(1).split(".")] + [0]
+        if got and (int(got.group(1)), int(got.group(2))) < (want[0], want[1]):
+            return need.group(1), have
+    except Exception as exc:  # noqa
+        log("看 dsh 要求的 Node.js 版本出错：%r" % exc)
+    return None
+
+
 class DshPlugin(AgentPlugin):
     """DeepSeek Harness 的本机网页服务（DshLink），对话靠订阅推"""
 
@@ -19411,6 +20198,58 @@ class DshPlugin(AgentPlugin):
 
     def detect(self):
         return {"installed": os.path.isdir(DSH_HOME) or bool(shutil.which("dsh")), "forms": {}}
+
+    def _live_host(self, wait=4.0):
+        """连上了的 DSH 服务。刚发现的那个连接还在后台握手（connected 还是假），最多等 wait 秒，
+        不然 watcher 刚起来时新任务面板会误说「没有在运行」（12-08 Mac 实测）"""
+        deadline = time.time() + wait
+        while True:
+            self.link.scan()
+            hosts = [host for host in list(self.link.hosts.values()) if host.alive and not host.rejected]
+            live = [host for host in hosts if host.connected]
+            if live:
+                return live[0]
+            if not hosts or time.time() >= deadline:
+                return None
+            time.sleep(0.2)
+
+    def create_ready(self):
+        """新任务面板：能不能经 DSH 自己的 session/create 新建。能 → None；不能 → (中文原因, 英文原因)。
+        桌面版和 dsh --profile web 都是这套网页服务，开着、Kiteline 连上了就能新建（12-08 反馈：能打通的都要打通）"""
+        if self._live_host():
+            return None
+        old = dsh_node_too_old()
+        if old:
+            need, have = old
+            return ("DeepSeek Harness 需要 Node.js %s 以上，这台电脑是 %s，dsh 运行不起来：请升级 Node.js（或在 Kiteline 的「一键安装 Agent」里重新安装 DeepSeek Harness，"
+                    "会自动装新版 Node.js），再运行 dsh --profile web 或打开桌面版" % (need, have),
+                    "DeepSeek Harness needs Node.js %s or later, but this computer has %s, so dsh can't run. Upgrade Node.js (or reinstall "
+                    "DeepSeek Harness from Kiteline's one-click agent install, which installs a newer Node.js), then run dsh --profile web or open the desktop app." % (need, have))
+        return ("DeepSeek Harness 没有在运行：在电脑上打开 DeepSeek Harness 桌面版（或在终端运行 dsh --profile web）后，"
+                "即可从 Kiteline 新建会话。已有的会话照常可以查看",
+                "DeepSeek Harness isn't running. Open the DeepSeek Harness desktop app on the computer (or run dsh --profile web in a "
+                "terminal) to start sessions from Kiteline. Existing sessions can still be viewed.")
+
+    def create_session(self, cwd, prompt, submit):
+        """新任务选了 DeepSeek Harness：session/create 在这个目录建一个新会话（同它窗口里点「新对话」），再用 session/prompt 发第一句。
+        不开终端、不起进程，会话跑在它自己的服务里，桌面窗口里也看得到"""
+        host = self._live_host()
+        if host is None:
+            raise RuntimeError("HOSTED_UNSUPPORTED：" + self.create_ready()[0])
+        if not is_abs_path(cwd) or not os.path.isdir(cwd):
+            raise RuntimeError("目录不存在：%s" % cwd)
+        value = host.call("session/create", {"request": {"cwd": cwd}}, timeout=30) or {}
+        sid = value.get("sessionId")
+        if not sid:
+            raise RuntimeError("DeepSeek Harness 没有返回新会话")
+        submitted = False
+        if submit and prompt:
+            host.send(sid, prompt, [])
+            submitted = True
+        with host.lock:
+            host.touched[sid] = _now_ms()
+        log("DeepSeek Harness：在 %s 新建会话 %s%s" % (cwd, sid, "，已发出第一句" if submitted else ""))
+        return {"hosted": None, "sessionId": sid, "submitted": submitted, "agent": self.id, "api": True}
 
     def sessions(self):
         return self.link.snapshots()
@@ -19554,6 +20393,7 @@ def builtin_plugins():
     return [CodexPlugin(), OpenCodePlugin(), DshPlugin(), PromaPlugin()]
 
 
+# @part remote/watch/390-external-plugins.py
 # --- 外部插件：Kiteline 电脑端下载、校验好放在这里，每家一个目录（plugin.json + plugin.py + assets/）---
 # plugin.py 里的 create(kl) 返回一个 AgentPlugin，kl 就是本文件（中台能力、内置插件的类都能直接用）。
 # 同 id 的外部插件版本比内置的新才顶替它；出错太多次就停用、换回内置的（电脑端收到 plugin_retired 再把文件退回上一版）。
@@ -19807,12 +20647,40 @@ class AgentPlugins:
             out.append(row)
         return out + list(self.broken)
 
-    def launchable(self):
-        """能在后台伪终端里新开的 agent（新任务面板里选）：插件的 launch() 给了配方、配方里的命令这台电脑上找得到。
-        Windows 没有后台伪终端这一套，不列"""
+    def launch_info(self):
+        """新任务面板的 Agent 列表（cmd launchable）：
+        agents 能新建的别家 agent；claude 这台电脑上有没有 Claude Code（终端版或 VS Code 扩展，客户端据此决定列不列它，
+        12-08 反馈：没装过 Claude Code 的电脑别总把它列在第一个）；unavailable 装了却新建不了的，各带原因（列表里灰着、点了说明为什么）"""
+        unavailable = []
+        agents = self.launchable(unavailable)
+        try:
+            claude = bool(claude_forms())
+        except Exception:
+            claude = True
+        return {"agents": agents, "claude": claude, "unavailable": unavailable}
+
+    def _cannot_launch(self, plugin, reason, reason_en, form=None):
+        row = {"id": plugin.id, "name": plugin.name, "reason": reason, "reasonEn": reason_en}
+        if form:
+            row["form"] = form
+        if plugin.mark:
+            row["mark"] = plugin.mark
+        return row
+
+    def _installed_forms(self, plugin):
+        """装没装、装的是哪几种形态（cli / vscode / desktop）。detect 出错、不知道的当没装（不列进「新建不了」）"""
+        try:
+            found = plugin.detect() or {}
+        except Exception:
+            return False, {}
+        return bool(found.get("installed")), dict(found.get("forms") or {})
+
+    def launchable(self, unavailable=None):
+        """能新建的 agent（新任务面板里选）：插件的 launch() 给了配方、配方里的命令这台电脑上找得到。
+        Mac / Linux 在后台伪终端里跑；Windows 在新开的（最小化的）控制台窗口里跑（win_console_start），只列在 Windows 上实测过的插件。
+        unavailable：传列表进来就把「装了，但从 Kiteline 新建不了」的连同原因放进去"""
         out = []
-        if IS_WINDOWS:
-            return out
+        skipped = []   # (插件, 中文原因, 英文原因, 形态)
         for plugin in list(self.all):
             try:
                 recipe = plugin.launch(HOME, None)
@@ -19820,11 +20688,43 @@ class AgentPlugins:
                 log("插件 %s 给启动配方出错：%r" % (plugin.id, exc))
                 continue
             if not isinstance(recipe, dict) or not recipe.get("argv"):
+                if hasattr(plugin, "create_session"):
+                    # 经它自己的接口新建（DeepSeek Harness 的 session/create）：不用命令行，三个系统一样
+                    try:
+                        blocked = plugin.create_ready()
+                    except Exception as exc:
+                        log("插件 %s 判断能否新建出错：%r" % (plugin.id, exc))
+                        blocked = ("%s 暂时无法新建会话：%s" % (plugin.name, exc), "%s can't start a session right now: %s" % (plugin.name, exc))
+                    if blocked:
+                        if unavailable is not None:
+                            unavailable.append(self._cannot_launch(plugin, blocked[0], blocked[1]))
+                        continue
+                    row = {"id": plugin.id, "name": plugin.name, "command": "", "api": True, "resume": False}
+                    if plugin.mark:
+                        row["mark"] = plugin.mark
+                    out.append(row)
+                    continue
+                if not hasattr(plugin, "new_task_targets"):
+                    skipped.append((plugin, None, None, None))
                 continue
-            found = agent_command(str(recipe["argv"][0]))
+            command = str(recipe["argv"][0])
+            found = agent_command(command)
             if not found:
+                skipped.append((plugin, "no-cli", command, None))
+                continue
+            if IS_WINDOWS and not plugin_windows_cli(plugin):
+                skipped.append((plugin, "windows", command, "cli"))
+                continue
+            # 装的版本低于插件实测过的最低版本：不列成能新建，说明要升级到多少（12-08）
+            issue = agent_version_issue(plugin.id, found)
+            if issue:
+                if unavailable is not None:
+                    unavailable.append(dict(self._cannot_launch(plugin, issue["reason"], issue["reasonEn"], "cli"),
+                                            version=issue["version"], minVersion=issue["minVersion"]))
                 continue
             row = {"id": plugin.id, "name": plugin.name, "command": os.path.basename(found)}
+            if IS_WINDOWS:
+                row["console"] = True   # 新建时在电脑上开一个最小化的终端窗口运行它（Windows 没有后台伪终端）
             try:
                 row["resume"] = isinstance(plugin.launch(HOME, "0" * 8), dict)
             except Exception:
@@ -19841,10 +20741,73 @@ class AgentPlugins:
                 continue
             for target in targets or []:
                 if isinstance(target, dict) and target.get("variant") and target.get("name"):
+                    # ACP 接的 Gemini CLI / Copilot / Augment / Goose：variant 就是版本表里的 id，太旧的同样说明要升级到多少
+                    issue = agent_version_issue(target["variant"]) if target["variant"] in AGENT_VERSIONS else None
+                    if issue:
+                        if unavailable is not None:
+                            row = {"id": "%s:%s" % (plugin.id, target["variant"]), "name": target["name"], "reason": issue["reason"],
+                                   "reasonEn": issue["reasonEn"], "form": "cli", "version": issue["version"], "minVersion": issue["minVersion"]}
+                            if plugin.mark:
+                                row["mark"] = plugin.mark
+                            unavailable.append(row)
+                        continue
                     row = {"id": "%s:%s" % (plugin.id, target["variant"]), "name": target["name"], "via": "ui", "resume": False}
                     if plugin.mark:
                         row["mark"] = plugin.mark
                     out.append(row)
+            if not targets and unavailable is not None and hasattr(plugin, "desktop_hint"):
+                # 桌面版装了、现在新建不了（WorkBuddy 没打开）：命令行那一行能新建也要把桌面版这行带着原因列出来（12-08 Mac 装了
+                # codebuddy 命令行时 WorkBuddy 关着，列表里既没有它也不说为什么）。desktop_hint() → [{variant, name, reason, reasonEn}]
+                try:
+                    hints = plugin.desktop_hint() or []
+                except Exception as exc:
+                    log("插件 %s 给桌面版说明出错：%r" % (plugin.id, exc))
+                    hints = []
+                for hint in hints:
+                    if isinstance(hint, dict) and hint.get("variant") and hint.get("name") and hint.get("reason"):
+                        row = {"id": "%s:%s" % (plugin.id, hint["variant"]), "name": hint["name"], "reason": str(hint["reason"]),
+                               "reasonEn": str(hint.get("reasonEn") or hint["reason"]), "form": "desktop"}
+                        if plugin.mark:
+                            row["mark"] = plugin.mark
+                        unavailable.append(row)
+        if unavailable is not None:
+            for plugin, why, command, form in skipped:
+                # 别的入口已经能新建它（比如 OpenCode 走 ACP、WorkBuddy 走深链接）就不再列成「新建不了」
+                if any(r["id"].startswith(plugin.id + ":") or plugin.name.lower() in r["name"].lower() for r in out):
+                    continue
+                installed, forms = self._installed_forms(plugin)
+                if not installed:
+                    continue
+                name = plugin.name
+                # 插件自己最清楚为什么新建不了（比如 WorkBuddy 没打开）：new_task_hint() → {"reason", "reasonEn"} 或 None
+                try:
+                    hint = plugin.new_task_hint() if hasattr(plugin, "new_task_hint") else None
+                except Exception as exc:
+                    log("插件 %s 给新建说明出错：%r" % (plugin.id, exc))
+                    hint = None
+                if isinstance(hint, dict) and hint.get("reason"):
+                    unavailable.append(self._cannot_launch(plugin, str(hint["reason"]), str(hint.get("reasonEn") or hint["reason"]), form))
+                elif why == "windows":
+                    unavailable.append(self._cannot_launch(
+                        plugin, "%s 在 Windows 上还没有实测过从 Kiteline 新建会话。请在电脑的终端里运行 %s 新建，之后可以在 Kiteline 里查看和回复" % (name, command),
+                        "Starting %s from Kiteline hasn't been tested on Windows yet. Run %s in a terminal on the computer; you can then follow "
+                        "and reply to it in Kiteline." % (name, command), form))
+                elif why == "no-cli":
+                    has = "、".join({"desktop": "桌面版", "vscode": "编辑器扩展", "ide": "IDE"}.get(f, f) for f in forms if f != "cli")
+                    has_en = ", ".join({"desktop": "desktop app", "vscode": "editor extension", "ide": "IDE"}.get(f, f) for f in forms if f != "cli")
+                    unavailable.append(self._cannot_launch(
+                        plugin, "这台电脑上没有找到 %s 的命令行（%s）。Kiteline 是在电脑上运行它的命令行来新建会话的，%s没有提供这样的方式；"
+                        "安装命令行后即可在 Kiteline 里新建（「来源」→「添加设备 / Agent」可一键安装）。已有的会话照常可以查看" % (
+                            name, command, ("它的" + has) if has else "它的桌面版和编辑器扩展"),
+                        "%s's command-line tool (%s) wasn't found on this computer. Kiteline starts sessions by running the command-line tool; its %s doesn't offer a way to do that. Install the "
+                        "command-line tool to start sessions from Kiteline (Sources → Add Device / Agent can install it). Existing sessions can "
+                        "still be viewed." % (name, command, has_en or "desktop app and editor extension"), "desktop" if has else None))
+                else:
+                    note = getattr(plugin, "new_task_note", None)
+                    unavailable.append(self._cannot_launch(
+                        plugin, note or "%s 没有提供让其他应用新建会话的方式，请在电脑上的 %s 里新建；建好后会出现在 Kiteline 里" % (name, name),
+                        getattr(plugin, "new_task_note_en", None) or "%s doesn't offer a way for other apps to start sessions. Start one in %s on "
+                        "the computer; it will then show up in Kiteline." % (name, name)))
         return out
 
     def new_task(self, request):
@@ -19894,6 +20857,7 @@ _SVG_LOCK = threading.Lock()   # 旧 SVG 图现转 PNG（Watcher.media_svg）一
 _IDE_JOBS = {}        # 任务号 -> 进度 / 结果（慢的 Git 操作，见 Watcher.defer）
 
 
+# @part remote/watch/400-session-terminal.py
 # ---------------------------------------------------------------------------
 # 终端：会话里开的终端，开在会话所在的机器上（Remote-SSH 的会话就是那台服务器），目录是会话的工作目录。
 # 伪终端（Unix pty / Windows ConPTY）里跑用户的 shell；输出攒一小段就推 term 事件（data 是 base64，seq 是这段在整条输出里的字节位置），
@@ -20640,6 +21604,7 @@ def run_file_done(rid, code):
 TERMS = Terminals()
 
 
+# @part remote/watch/410-browser.py
 # ---------------------------------------------------------------------------------------------------------------------
 # 会话浏览器（11-16 用户要的）：agent 操作网页用的浏览器，每个会话一个（电脑上已有的 Chrome / Edge / Chromium，无界面），
 # 开着 CDP 调试端口。agent-browser（--cdp 端口）、playwright-cli（attach --cdp=地址）、Playwright MCP（--cdp-endpoint）都连它；
@@ -22114,7 +23079,7 @@ def _socket_owner_linux(peer_port):
 
 def _socket_owner_mac(peer_port):
     try:
-        out = subprocess.run(["lsof", "-nP", "-iTCP@127.0.0.1:%d" % peer_port, "-sTCP:ESTABLISHED", "-Fp"],
+        out = subprocess.run([LSOF, "-nP", "-iTCP@127.0.0.1:%d" % peer_port, "-sTCP:ESTABLISHED", "-Fp"],
                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5).stdout.decode()
     except Exception:
         return None
@@ -22418,6 +23383,7 @@ def sync_browser_env(enabled):
 BROWSERS = BrowserPool()
 
 
+# @part remote/watch/420-devices.py
 # ---------------------------------------------------------------------------
 # 模拟器调度（11-26）：agent 要用 iOS 模拟器 / 安卓模拟器时经 Kiteline 申请（device acquire），画面在会话的浏览器小窗里看、能接管。
 # 用户定的规矩：模拟器很吃内存（iOS 约 1.5 GB、安卓约 3 GB），一定要调度好——
@@ -23677,6 +24643,7 @@ def command_browser(argv):
     return 2
 
 
+# @part remote/watch/430-hosted.py
 # ---------------------------------------------------------------------------
 # 托管会话：不开 VS Code，在这台电脑上后台跑交互式 claude（Remote-SSH 的项目新任务、恢复会话默认走这条）。
 # watcher 起一个脱离自己的守护进程（本脚本的 hold 子命令），它在伪终端里跑 claude 并一直拿着：watcher 退出、SSH 断开、
@@ -23692,6 +24659,10 @@ HOSTED_DIR = os.path.join(DATA_DIR, "hosted")
 HOSTED_BUFFER = 256 * 1024
 # claude 起来（出现在会话登记里）最多等这么久：慢机器、刚装好要初始化时十几秒（CCPULSE_HOSTED_READY 给测试缩短）
 HOSTED_READY_SECONDS = float(os.environ.get("CCPULSE_HOSTED_READY") or 45)
+# 别家 agent 第一次启动在下载自带工具时最多等到这么久（从起进程算）：Mac / 电脑端发 hosted_start 最多等 70 秒，这边加上 10 秒余量也得在那之前回
+HOSTED_PREPARE_MAX = max(HOSTED_READY_SECONDS, float(os.environ.get("CCPULSE_HOSTED_PREPARE") or 57))   # 测试用环境变量缩短
+# 到了上面的上限还在下载：先回「已建好、第一句排队」，守护进程在后台接着等，下完自动发第一句；后台最多再等到这么久（从起进程算）
+HOSTED_PREPARE_BACKGROUND = max(HOSTED_PREPARE_MAX, float(os.environ.get("CCPULSE_HOSTED_PREPARE_BG") or 900))
 # 第一句碰上启动公告框时等它自己关掉的时间（公告框倒计时 20 秒）；再久就先报给客户端，框关掉后由守护进程补发
 HOSTED_PROMPT_WAIT = float(os.environ.get("CCPULSE_HOSTED_PROMPT_WAIT") or 25)
 # 第一句发出后等它出现在对话记录里的时间；没出现就重发一次（见 HostedHolder._verify_first）。0 = 不核对
@@ -23720,6 +24691,9 @@ HOSTED_ENV_DROP = {"CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT", "CLAUDE_AGENT_SD
 # Kiteline 的内部变量不往后台的 claude 里带，但这几个要带：会话里跑的 Kiteline 命令（todo、group……）要和 watcher 用同一个
 # 数据目录、同一份会话登记，命令写法也要一样。正式使用时不设，测试实例、隔离环境里设了，不带就会去读写正式的 ~/.ccpulse
 HOSTED_ENV_KEEP = {"CCPULSE_DATA_DIR", "CCPULSE_SESSIONS_DIR", "CCPULSE_SELF_COMMAND"}
+FEATURES.append("launch_info")   # launchable 回 {agents, claude, unavailable}：Claude Code 装没装、装了却新建不了的各家和原因（12-08）
+if IS_WINDOWS:
+    FEATURES.append("hosted_agents")   # Windows：别家命令行 agent 在新开的最小化控制台窗口里运行（win_console_start）；Claude Code 装了 VS Code 的走 VS Code，没装的见 win_claude_start
 if not IS_WINDOWS:
     FEATURES.append("hosted")
     FEATURES.append("hosted_agents")   # hosted_start 认 agent：别家命令行 agent 也能在后台伪终端里起（配方见 AgentPlugin.launch）
@@ -24302,7 +25276,7 @@ def process_cwd(pid):
     except OSError:
         pass
     try:
-        out = subprocess.run(["lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"], capture_output=True, text=True, timeout=5).stdout
+        out = subprocess.run([LSOF, "-a", "-p", str(pid), "-d", "cwd", "-Fn"], capture_output=True, text=True, timeout=5).stdout
         return next((line[1:] for line in out.splitlines() if line.startswith("n")), None)
     except (OSError, subprocess.SubprocessError):
         return None
@@ -24489,18 +25463,53 @@ def agent_command(command, shell_path=None):
     if os.path.isabs(command):
         return command if os.access(command, os.X_OK) else None
     found = shutil.which(command)
-    if found:
+    if found and not is_cli_shim(found):   # VS Code 的 copilot 引导壳不算（见 is_cli_shim）
         return found
+    if IS_WINDOWS:
+        # Windows 没有登录 shell 一说：按注册表里最新的 PATH 找，再看各家安装脚本常放的目录
+        return shutil.which(command, path=shell_path or win_fresh_path()) or _find_cli(command) or bundled_cli(command)
     if shell_path is None:
         shell_path = shell_path_cached()
-    return shutil.which(command, path=shell_path) if shell_path else None
+    found = shutil.which(command, path=shell_path) if shell_path else None
+    return found if found and not is_cli_shim(found) else bundled_cli(command)
+
+
+# 桌面版里自带的完整命令行（12-08 顾客反馈：只装了 Codex 桌面版，Kiteline 里新建不了）：用户没单独装命令行时拿它来新建会话。
+# Mac：ChatGPT.app（Codex 桌面版 26.11 起并进 ChatGPT）/ Codex.app 的 Resources/codex-cli/bin/codex（sh 壳，转到 CodexCLI.app 里的程序）；
+# Windows：商店版 OpenAI.Codex 包里的 app\resources\codex.exe（WindowsApps 目录能直接运行；装过几版时取版本号最新的那份）。
+# 都是 12-08 实测能跑 --version 的完整 CLI（Mac 0.171、Windows 0.174）
+BUNDLED_CLIS = {
+    "codex": {"mac": ["/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
+                      "/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex",
+                      "~/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
+                      "~/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex"],
+              "windows": [r"%ProgramFiles%\WindowsApps\OpenAI.Codex_*\app\resources\codex.exe"]},
+}
+
+
+def bundled_cli(command):
+    """桌面版自带的命令行（见 BUNDLED_CLIS）；没有返回 None"""
+    paths = (BUNDLED_CLIS.get(command) or {}).get("windows" if IS_WINDOWS else "mac" if sys.platform == "darwin" else "linux") or []
+    for pattern in paths:
+        found = sorted(globlib.glob(os.path.expandvars(os.path.expanduser(pattern))), key=_version_key, reverse=True)
+        for path in found:
+            if os.path.isfile(path) and os.access(path, os.X_OK):
+                return path
+    return None
+
+
+def _version_key(path):
+    """路径里的版本号（OpenAI.Codex_26.1201.5006.0_x64）→ 可比较的元组；没有版本号的排最后"""
+    match = re.search(r"_(\d+(?:\.\d+)+)_", path)
+    return tuple(int(x) for x in match.group(1).split(".")) if match else ()
 
 
 def hosted_probe(request):
     """出口检测（设置里的「检测出口 IP」）：用后台运行 claude 时的那套环境（同一个登录 shell、同样套上网络设置）访问查 IP 的公共网址，
     回出口 IP、地区，网络设置从哪来、是什么（代理地址里的账号密码遮掉）。不连 Claude"""
     if IS_WINDOWS:
-        raise RuntimeError("HOSTED_UNSUPPORTED：这台电脑暂不支持在后台运行 Claude Code")
+        # Windows 上 Claude Code 开在这台电脑的终端窗口里（win_claude_start），用的就是这台电脑当前的网络设置，没有另一套要核对
+        raise RuntimeError("HOSTED_UNSUPPORTED：Windows 上不检测出口：在终端窗口中运行的 Claude Code 使用这台电脑当前的网络设置")
     source, network = hosted_network(request)
     reply = {"source": source, "settings": {k: mask_url(v) for k, v in network.items()}, "egress": None}
     argv = login_shell_command([sys.executable, "-c", _PROBE_SCRIPT] + list(HOSTED_IP_SITES), net_prelude(network))
@@ -24628,7 +25637,7 @@ class HostedHolder:
                 "child": self.proc.pid if self.proc else None, "sessionId": self.session_id, "cwd": self.cwd,
                 "sock": self.sock_path, "startedAt": int(self.started * 1000), "cols": self.cols, "rows": self.rows,
                 "ready": self.state["ready"], "prompted": self.state["prompted"], "stuck": self.state["stuck"], "slow": self.state["slow"], "end": self.end,
-                "pending": bool(self.pending_prompt), "pendingText": self.pending_prompt or None, "lost": bool(self.state.get("lost")), "quietFor": round(time.time() - self.last_output, 2), "agent": (self.recipe or {}).get("agent")}
+                "pending": bool(self.pending_prompt), "pendingText": self.pending_prompt or None, "lost": bool(self.state.get("lost")), "preparing": self.state.get("preparing"), "quietFor": round(time.time() - self.last_output, 2), "agent": (self.recipe or {}).get("agent")}
 
     def register(self):
         _hosted_write(self.base + ".json", self.info())
@@ -24768,6 +25777,10 @@ class HostedHolder:
                 break
             # 只看上次答完之后新画出来的：前一个画面的字还留在输出里，别对着下一个画面再按一次
             fresh = self._since(mark)
+            if not fresh and acted and tries < 8 and time.time() - acted > 2.5:
+                # 按了没反应（画面刚画出来、还不收键时按的那一下被吞了，12-08 Mac 2.1.337 实测停在「No, exit」上不动）：
+                # 回头看最近这一屏再答一次，不然一直干等到超时
+                mark, fresh = max(0, self.end - 8192), self._since(max(0, self.end - 8192))
             if not fresh or time.time() - acted < 0.8:
                 continue
             screen = screen_text(fresh[-8000:])
@@ -24915,6 +25928,8 @@ class HostedHolder:
         elif action == "edit" and isinstance(text, str) and text.strip():
             self.pending_prompt = text
         elif action == "now":
+            if not self.state.get("ready"):
+                raise RuntimeError("还在下载第一次运行所需的工具，下载完成后会自动发送这条消息")
             self.state["held"] = False
             self.submit = True
             self._send_pending()
@@ -24979,6 +25994,23 @@ class HostedHolder:
         seen = {}          # 字样 → 这次连续出现在屏幕上是从什么时候起
         text = ""
         while self.proc.poll() is None:
+            if time.time() >= deadline and self._preparing(text):
+                # 第一次运行在下载自带的工具（pi 下 fd / ripgrep，12-08 Mac 新装后首次启动 37 秒）：还在出字就多等，
+                # 最多到 HOSTED_PREPARE_MAX；登记里写上新的截止时间，hosted_start 那边跟着多等
+                deadline = min(time.time() + 5, self.started + HOSTED_PREPARE_MAX)
+                if self.state.get("preparing") != deadline:
+                    self.state["preparing"] = deadline
+                    self.register()
+            elif time.time() >= deadline and self.prompt and not self.state.get("prepareBg") and self._preparing(text, HOSTED_PREPARE_BACKGROUND):
+                # 到了 hosted_start 能等的上限还在下载（网慢，12-08 Mac 测试环境 ripgrep 下了一分多钟）：不判失败，
+                # 先回「已建好、第一句排队」（手机上显示排队那条，可改可删），后台接着等，能输入了自动发
+                self.state["prepareBg"] = True
+                self.pending_prompt = self.prompt
+                self.state["prompted"] = True
+                self.register()
+                log("托管会话 %s：%s 还在下载所需工具，转到后台继续等，下完自动发第一句" % (self.id, recipe.get("agent")))
+            if self.state.get("prepareBg") and time.time() >= deadline and self._preparing(text, HOSTED_PREPARE_BACKGROUND):
+                deadline = time.time() + 30     # 下完到能输入还要解压、初始化一会儿
             if time.time() >= deadline:
                 # 没认出要用户处理的画面，只是一直没等到能输入（第一次运行在下载东西、加载慢、配方的字样对不上）：和「要用户处理」分开报
                 self.state["stuck"] = "\n".join(text.split("\n")[-12:])[-400:] or "（屏幕上没有内容）"
@@ -25030,6 +26062,10 @@ class HostedHolder:
         self.state["claudePid"] = self.proc.pid
         self.state["ready"] = True
         self.register()
+        if self.state.get("prepareBg"):
+            # 转到后台等的：第一句还在排队（用户可能在手机上改过、删了），发排队里的那句
+            self.prompt, self.pending_prompt = self.pending_prompt, None
+            self.state["prepareBg"] = False
         if self.prompt:
             try:
                 self.send(self.prompt, [], self.submit)
@@ -25040,6 +26076,11 @@ class HostedHolder:
         self.state["prompted"] = True
         self.register()
         log("托管会话 %s：%s 已就绪" % (self.id, recipe.get("agent")))
+
+    def _preparing(self, text, cap=None):
+        """启动画面最后几行停在下载 / 安装上（pi 下载时不出进度，屏幕一直不动，不能要求有新输出）；多等也有 HOSTED_PREPARE_MAX 封顶"""
+        tail = "\n".join((text or "").split("\n")[-8:]).lower()
+        return time.time() < self.started + (cap or HOSTED_PREPARE_MAX) and any(word in tail for word in ("download", "installing", "下载", "安装"))
 
     def write(self, data):
         with self.write_lock:
@@ -25345,6 +26386,259 @@ class HostedTerm:
             pass
 
 
+def win_fresh_path():
+    """Windows：注册表里现在的 PATH（系统 + 用户）再接上 watcher 自己的。Kiteline 打开以后才装的 agent（一键安装、官方脚本），
+    安装程序改的 PATH 当前进程看不到，不读注册表会一直报找不到命令"""
+    parts = []
+    try:
+        import winreg
+        for root, key in ((winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
+                          (winreg.HKEY_CURRENT_USER, "Environment")):
+            try:
+                with winreg.OpenKey(root, key) as handle:
+                    parts.append(os.path.expandvars(str(winreg.QueryValueEx(handle, "Path")[0])))
+            except OSError:
+                pass
+    except ImportError:
+        pass
+    return os.pathsep.join([p for p in parts + [os.environ.get("PATH") or ""] if p])
+
+
+# Windows 上新建 / 接着聊别家命令行 agent：没有后台伪终端（守护进程要 ConPTY 版，还没做），改成新开一个最小化、不抢焦点的控制台窗口运行它，
+# 之后读屏、按键、发字走 Windows 控制台那一层（console:<pid>，插件原来的写法不用改）。窗口留在任务栏上，用户随时能点开看；关掉窗口就结束会话
+_WIN_CONSOLE_SHOW = 7   # SW_SHOWMINNOACTIVE
+
+
+def console_run_main(args):
+    """子进程入口（ccpulse-watch.py console-run <窗口标题> -- 命令…，只在 Windows）：win_console_start 在新控制台里先起它，
+    它用这个控制台自己的输入输出（CONIN$ / CONOUT$）运行 agent、等它退出。打包版的可执行文件没有控制台时自己开一个（最小化）"""
+    title = args[0] if args else "Kiteline"
+    argv = args[args.index("--") + 1:] if "--" in args else args[1:]
+    if not argv:
+        return 2
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    if not kernel32.GetConsoleWindow():
+        kernel32.AllocConsole()
+        hwnd = kernel32.GetConsoleWindow()
+        if hwnd:
+            ctypes.WinDLL("user32").ShowWindow(hwnd, _WIN_CONSOLE_SHOW)
+    kernel32.SetConsoleTitleW(str(title))
+    conin = open("CONIN$", "r")
+    conout = open("CONOUT$", "w")
+    # creationflags=0：本文件在 Windows 上把 Popen 默认改成了不开窗口（_popen_no_window），agent 得用这个控制台
+    proc = subprocess.Popen(argv, stdin=conin, stdout=conout, stderr=conout, creationflags=0)
+    while True:
+        try:
+            return proc.wait()
+        except KeyboardInterrupt:
+            continue   # agent 还在读原始输入前按的 Ctrl+C 也会发给这里：中转进程不跟着退出
+
+
+def win_has_vscode():
+    """这台 Windows 电脑装没装 VS Code（找法同电脑端 app.code_command，再认 Code.exe）"""
+    if shutil.which("code") or shutil.which("code.cmd"):
+        return True
+    local = os.environ.get("LOCALAPPDATA") or ""
+    for base, sub in ((local, "Programs"), (os.environ.get("ProgramFiles") or "", ""), (os.environ.get("ProgramFiles(x86)") or "", "")):
+        if base and os.path.exists(os.path.join(base, sub, "Microsoft VS Code", "Code.exe")):
+            return True
+    return False
+
+
+# Claude Code（2.1.x）在 Windows 控制台里的画面：输入框下面那行出来 = 能输入了（比较时不分大小写）。默认权限模式是「? for shortcuts」，
+# 其他模式换成「⏵⏵ auto mode on (shift+tab to cycle)」这类（12-08 Win11 2.1.308 实测）
+WIN_CLAUDE_RECIPE = {
+    "ready": ["? for shortcuts", "shift+tab to cycle"],
+    # 同 Unix 的 HostedHolder._startup：第一次在这个文件夹里跑会问信不信任它，用户在 Kiteline 里选了这个项目开任务，替他选「Yes」。
+    # 2.1.308 默认停在「No, exit」上（Windows 控制台里光标画成 >），直接回车就退出了（12-08 Win11 实测）：先按下箭头挪到 Yes 再回车。
+    # 首次运行选配色、「Press Enter to continue」回车用默认的
+    "answers": [{"when": "> no, exit", "keys": ["Down"]}, {"when": "\u276f no, exit", "keys": ["Down"]},
+                {"when": "> yes, i trust this folder", "keys": ["Enter"]}, {"when": "\u276f yes, i trust this folder", "keys": ["Enter"]},
+                {"when": "> 1. yes", "keys": ["Enter"]}, {"when": "\u276f 1. yes", "keys": ["Enter"]},
+                {"when": "choose the text style", "keys": ["Enter"]}, {"when": "press enter to continue", "keys": ["Enter"]}],
+    # 还没登录：要用户本人在终端窗口里操作
+    "needsUser": ["select login method"],
+    "settle": 1.5}
+
+
+def win_claude_start(request):
+    """Windows 上新建 / 恢复 Claude Code 会话（12-08）：装了 VS Code 的返回 None，电脑端照旧在 VS Code 里开；
+    没装 VS Code、装了命令行版的，像别家命令行 agent 一样开一个最小化的控制台窗口运行 claude（读屏、发字、按键走控制台，
+    发消息、批权限优先走会话里的 bridge mod）。CCPULSE_WIN_CLAUDE_CONSOLE=1：装了 VS Code 也这样开（测试用）"""
+    if os.environ.get("CCPULSE_WIN_CLAUDE_CONSOLE") != "1" and win_has_vscode():
+        return None
+    claude = request.get("_claude") or claude_command()
+    if not claude:
+        return None
+    resume = request.get("sessionId") or None
+    if resume:
+        if not _UUID_RE.match(str(resume)):
+            raise RuntimeError("会话编号无效")
+        running = registered_session(resume)
+        if running and is_live(running):
+            raise RuntimeError("HOSTED_OPEN：此会话正在运行")
+        session_id = resume
+        # 还没有对话记录（刚开、一句没发的）：--resume 会报找不到，用同一个编号新开
+        flag = "--resume" if find_transcript(resume) else "--session-id"
+    else:
+        fresh = request.get("newSessionId")
+        session_id = fresh if isinstance(fresh, str) and _UUID_RE.match(fresh) and not find_transcript(fresh) else str(uuid.uuid4())
+        flag = "--session-id"
+    try:
+        sync_bridge_mod()   # 起 claude 前装好 mod：电脑端发消息、批权限优先走它
+    except Exception as exc:  # noqa
+        log("装 bridge mod 出错：%r" % exc)
+    flags = hosted_launch_flags(claude, request.get("launch"))
+    recipe = dict(WIN_CLAUDE_RECIPE, agent="claude-code", name="Claude Code",
+                  argv=[claude, flag, session_id] + [str(part) for part in flags])
+    started = win_console_start(dict(request, _recipe=recipe))
+    started.update(sessionId=session_id, agent="claude-code", claude=claude)
+    consoles = win_claude_consoles()
+    consoles[session_id] = {"pid": started["pid"], "startedAt": time.time()}
+    _write_json(WIN_CLAUDE_CONSOLES, consoles)
+    return started
+
+
+WIN_CLAUDE_CONSOLES = os.path.join(DATA_DIR, "win-claude-consoles.json")   # 会话编号 → {pid: 控制台窗口那层进程, startedAt}
+
+
+def win_claude_consoles():
+    """win_claude_start 开的控制台窗口里还开着的（结束会话时按它关窗口）；窗口没了的顺手去掉"""
+    data = read_json_file(WIN_CLAUDE_CONSOLES)
+    data = data if isinstance(data, dict) else {}
+    return {sid: rec for sid, rec in data.items()
+            if isinstance(rec, dict) and isinstance(rec.get("pid"), int) and pid_alive_since(rec["pid"], rec.get("startedAt") or 0)}
+
+
+def win_claude_stop(session_id):
+    """结束 win_claude_start 开的会话：关掉整个控制台窗口（claude 和它起的子进程一起）。不是它开的回 None"""
+    consoles = win_claude_consoles()
+    rec = consoles.pop(session_id, None) if session_id else None
+    if not rec:
+        return None
+    subprocess.run(["taskkill", "/T", "/F", "/PID", str(rec["pid"])], capture_output=True, timeout=15)
+    _write_json(WIN_CLAUDE_CONSOLES, consoles)
+    deadline = time.time() + 10
+    while time.time() < deadline and pid_alive(rec["pid"]):
+        time.sleep(0.2)
+    return {"stopped": not pid_alive(rec["pid"])}
+
+
+# Windows 能力表：没装 VS Code、装了 Claude Code 命令行的，电脑端 / 手机新建 Claude Code 会话走 hosted_start（win_claude_start 开控制台窗口），
+# 不然各端看能力表里没有 hosted 就直接开 VS Code，这台电脑上又没有 VS Code，新建不了（12-08）。装了 VS Code 的照旧不报，走 VS Code。
+# 启动时定一次：之后装上 VS Code，win_claude_start 现查到了会回 HOSTED_UNSUPPORTED，电脑端照旧悄悄退回 VS Code
+if IS_WINDOWS and (os.environ.get("CCPULSE_WIN_CLAUDE_CONSOLE") == "1" or not win_has_vscode()) and claude_command():
+    FEATURES.extend(f for f in ("hosted", "hosted_opts") if f not in FEATURES)
+
+
+def win_console_start(request):
+    recipe = request.get("_recipe") or {}
+    name = recipe.get("name") or recipe.get("agent") or "agent"
+    cwd = request.get("cwd")
+    resume = request.get("sessionId") or None
+    if not is_abs_path(cwd) or not os.path.isdir(cwd):
+        raise RuntimeError("目录不存在：%s" % cwd)
+    path = win_fresh_path()
+    command = str(recipe["argv"][0])
+    found = agent_command(command, path)
+    if not found:
+        raise RuntimeError("HOSTED_NO_AGENT：这台电脑上找不到 %s 命令" % command)
+    argv = [found] + [str(part) for part in recipe["argv"][1:]]
+    low = found.lower()
+    if low.endswith((".cmd", ".bat")):
+        argv = [os.environ.get("COMSPEC") or "cmd.exe", "/d", "/c"] + argv
+    elif low.endswith(".ps1"):
+        argv = ["powershell.exe", "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"] + argv
+    # 不直接起 agent：watcher 的标准输入输出是管道，Windows 会让新控制台里的子进程继承它们，agent 就当自己不在终端里
+    # （12-08 Win11 实测 Qwen Code 报 No input provided via stdin 退出）。先起中转进程 console-run，由它打开新控制台自己的输入输出再运行 agent
+    exe = os.path.basename(sys.executable).lower()
+    argv = ([sys.executable] if exe.startswith("python") else [sys.executable, "--run-script"]) + \
+        [os.path.abspath(__file__), "console-run", "Kiteline · " + name, "--"] + argv
+    env = {k: v for k, v in os.environ.items()
+           if (k in HOSTED_ENV_KEEP or not k.startswith(("CCPULSE_", "VSCODE_", "_KLN_"))) and k not in HOSTED_ENV_DROP}
+    env["PATH"] = path
+    info = subprocess.STARTUPINFO()
+    info.dwFlags |= 0x00000001          # STARTF_USESHOWWINDOW
+    info.wShowWindow = _WIN_CONSOLE_SHOW
+    proc = None
+    # CREATE_NEW_CONSOLE；能脱离电脑端的作业对象就脱离（电脑端退出、重启时不连带结束这个会话），不许脱离就照常起
+    for flags in (0x00000010 | 0x01000000, 0x00000010):
+        try:
+            # 三个标准句柄都接空设备：本文件的 _popen_no_window 会把 stdin=None 改成空设备，Python 一重定向就把 stdout / stderr
+            # 设成 watcher 自己的（和电脑端通信的管道）并继承下去——会话开着时 watcher 退出，电脑端等不到管道关闭
+            # （12-08 Win11 实测：测试脚本退出后 Antigravity 窗口还攥着它的输出管道）。console-run 自己开 CONIN$ / CONOUT$ 给 agent，不受影响
+            proc = subprocess.Popen(argv, cwd=cwd, env=env, startupinfo=info, creationflags=flags,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+            break
+        except OSError as exc:
+            if flags == 0x00000010:
+                raise RuntimeError("没能启动 %s：%s" % (name, exc))
+    threading.Thread(target=proc.wait, name="console-reap", daemon=True).start()
+    pid = proc.pid
+    pane = "console:%d" % pid
+    log("Windows 控制台：%s %s（%s，进程 %d）" % ("接着聊" if resume else "新开", name, cwd, pid))
+    marks = [str(m).lower() for m in recipe.get("ready") or []]
+    blocked = [str(m).lower() for m in recipe.get("needsUser") or []]
+    answers = [a for a in recipe.get("answers") or [] if isinstance(a, dict) and a.get("when")]
+    settle = max(0.3, min(float(recipe.get("settle") or 1.2), 10.0))
+    started = time.time()
+    deadline = started + HOSTED_READY_SECONDS
+    pressed, seen = {}, {}
+    text, changed = "", time.time()
+    try:
+        while True:
+            if proc.poll() is not None:
+                raise RuntimeError("%s 启动后退出了（退出码 %s）%s" % (name, proc.returncode, HostedSessions._screen_note(text)))
+            if time.time() >= deadline:
+                raise RuntimeError("%s 在 %d 秒内没有启动完成。它的终端窗口已在这台电脑的任务栏上，请点开查看%s"
+                                   % (name, HOSTED_READY_SECONDS, HostedSessions._screen_note(text)))
+            time.sleep(0.4)
+            _SCREEN_CACHE.clear()
+            now_text = term_screen(pane)
+            now = time.time()
+            if now_text != text:
+                text, changed = now_text, now
+            quiet = now - changed
+            low = text.lower()
+            for mark in marks + blocked + [str(a["when"]).lower() for a in answers]:
+                if mark in low:
+                    seen.setdefault(mark, now)
+                else:
+                    seen.pop(mark, None)
+
+            def steady(mark, need):
+                return mark in seen and (quiet > need or now - seen[mark] > need + 0.8)
+
+            if any(steady(mark, 0.6) for mark in blocked):
+                raise RuntimeError("%s 停在了需要你本人操作的画面上（登录、首次设置等），请在这台电脑任务栏上它的终端窗口里处理后再试%s"
+                                   % (name, HostedSessions._screen_note("\n".join(text.split("\n")[-12:]))))
+            acted = False
+            for index, answer in enumerate(answers):
+                count = pressed.get(index, 0)
+                when = str(answer["when"]).lower()
+                if steady(when, 0.4) and count < 3:
+                    pressed[index] = count + 1
+                    seen.pop(when, None)
+                    try:
+                        term_keys(pane, *[str(k) for k in answer.get("keys") or []])
+                    except (RuntimeError, ValueError) as exc:
+                        log("Windows 控制台：启动画面的按键没按成：%s" % exc)
+                    acted = True
+                    break
+            if acted:
+                continue
+            if now - started > 1.5 and text.strip() and (any(steady(m, settle) for m in marks) if marks else quiet >= settle):
+                break
+        prompt = str(request.get("prompt") or "")
+        submit = bool(request.get("submit")) and bool(prompt)
+        if prompt:
+            console_send(pid, prompt, [], submit)
+        return {"sessionId": resume or "", "hosted": "", "pid": pid, "resumed": bool(resume), "submitted": submit,
+                "pending": False, "agent": recipe.get("agent"), "console": True}
+    finally:
+        CONSOLE.drop(pid)   # 读屏用的助手进程别一直挂在这个控制台上（之后插件按 agent 自己的进程号另起）
+
+
 class HostedSessions:
     """watcher 这边：认出哪些会话是托管的、起新的、转发操作"""
 
@@ -25525,6 +26819,12 @@ class HostedSessions:
         resume = request.get("sessionId") or None
         lead = bool(request.pop("_lead", False))   # 读请求时已经替它占了位（reserve）
         try:
+            if IS_WINDOWS and not request.get("_recipe"):
+                started = win_claude_start(request)   # 没装 VS Code、装了命令行版：控制台窗口里运行 claude（见 win_claude_start）
+                if started:
+                    return started
+            if IS_WINDOWS and request.get("_recipe"):
+                return win_console_start(request)   # 别家命令行 agent：新开一个最小化的控制台窗口运行（见 win_console_start）
             if IS_WINDOWS:
                 raise RuntimeError("HOSTED_UNSUPPORTED：这台电脑暂不支持在后台运行 %s" % ((request.get("_recipe") or {}).get("name") or "Claude Code"))
             cwd = request.get("cwd")
@@ -25651,6 +26951,8 @@ class HostedSessions:
                         "agent": (recipe or {}).get("agent") or "claude-code"}
             if entry and entry.get("stuck"):
                 break
+            if entry and isinstance(entry.get("preparing"), (int, float)):
+                deadline = max(deadline, entry["preparing"] + 10)   # 守护进程见它还在下载东西，多等了（见 _startup_recipe）
             ended = read_json_file(base + ".end")
             if ended:
                 raise RuntimeError("%s 启动后退出了（退出码 %s）%s" % ((recipe or {}).get("name") or "Claude Code", ended.get("code"),
@@ -25661,10 +26963,19 @@ class HostedSessions:
                 hosted_call(entry, {"op": "stop"})
             except Exception:
                 screen = entry.get("stuck")
+            if recipe and entry.get("slow") and entry.get("preparing"):
+                # 第一次运行在下载它自带的工具，多等到上限也没下完（网慢）：让用户在终端里跑一次、等它下完
+                raise RuntimeError("%s 第一次运行要先下载所需的工具，%d 秒内没有下载完。请在这台电脑的终端里运行一次 %s，等下载完成后再试%s"
+                                   % (recipe.get("name") or recipe.get("agent"), HOSTED_PREPARE_MAX,
+                                      os.path.basename(recipe["argv"][0]), self._screen_note(screen)))
             if recipe and entry.get("slow"):
                 raise RuntimeError("%s 在 %d 秒内没有启动完成，请稍后再试；如果仍然如此，请在这台电脑的终端里运行一次 %s 看看%s"
                                    % (recipe.get("name") or recipe.get("agent"), HOSTED_READY_SECONDS,
                                       os.path.basename(recipe["argv"][0]), self._screen_note(screen)))
+            if recipe and re.search(r"log ?in|sign ?in|authenticat|登录|登入", screen or "", re.I):
+                # 停在登录画面（12-08 Mac 上没登录的 Cursor：Press any key to log in）：直接说是没登录，不笼统说「需要操作的画面」
+                raise RuntimeError("%s 还没有登录，请先在这台电脑的终端里运行一次 %s 按提示登录，再新建会话%s"
+                                   % (recipe.get("name") or recipe.get("agent"), os.path.basename(recipe["argv"][0]), self._screen_note(screen)))
             if recipe:
                 raise RuntimeError("%s 没有启动起来，停在了需要操作的画面上，请在这台电脑的终端里运行一次 %s 处理后再试%s"
                                    % (recipe.get("name") or recipe.get("agent"), os.path.basename(recipe["argv"][0]), self._screen_note(screen)))
@@ -25730,6 +27041,11 @@ class HostedSessions:
         # 别家 agent 的托管会话没有会话编号：按托管编号（hosted_start 回的 hosted）停
         entry = (self.by_id(request.get("hosted")) if request.get("hosted")
                  else next((e for e in self.entries() if session_id and e.get("sessionId") == session_id), None))
+        if not entry and IS_WINDOWS and not request.get("ifIdle"):
+            # Windows 上没装 VS Code 时 Claude Code 开在控制台窗口里（win_claude_start）：关那个窗口
+            stopped = win_claude_stop(session_id)
+            if stopped is not None:
+                return stopped
         if not entry:
             return {"stopped": False}
         if request.get("ifIdle"):
@@ -26052,6 +27368,7 @@ def respond_later(request, work):
     return DEFERRED
 
 
+# @part remote/watch/440-desk.py
 # ---------------------------------------------------------------------------------------------------------------------
 # 工单模式（kiteline-desk，12-03 起）：值守电脑的本机 watcher 里跑，见 docs/features/ticket-mode.md
 # - 连即时通信机器人：企业微信智能机器人、飞书自建应用，都是长连接直连（不要公网地址、不经 Kiteline 服务器）。
@@ -26119,6 +27436,7 @@ def desk_done_text(template, ticket, hint, tickets=None):
     return text + (hint or "")
 
 
+# @part remote/watch/450-desk-config.py
 # ---------------------------------------------------------------------------
 # 默认配置（客服设置里改；密钥不在这里，在电脑端的钥匙串里，启动时随请求带进内存）
 
@@ -26309,6 +27627,7 @@ def desk_multipart(fields, files):
     return out.getvalue(), "multipart/form-data; boundary=" + boundary
 
 
+# @part remote/watch/460-websocket.py
 # ---------------------------------------------------------------------------
 # 最小的 WebSocket 客户端（RFC 6455，只做客户端要的：握手、带掩码发、收分片 / ping / close）
 
@@ -26482,6 +27801,7 @@ class DeskSocket:
             pass
 
 
+# @part remote/watch/470-feishu-frame.py
 # ---------------------------------------------------------------------------
 # 飞书长连接的帧（protobuf，pbbp2.Frame）：手写编解码，字段号对照官方 SDK 的 pbbp2.proto
 
@@ -26581,6 +27901,7 @@ def pb_frame_header(frame, key):
     return ""
 
 
+# @part remote/watch/480-desk-channels.py
 # ---------------------------------------------------------------------------
 # 渠道连接器
 
@@ -27278,6 +28599,7 @@ DESK_CHANNEL_KINDS = {"wecom": WeComChannel, "feishu": FeishuChannel}
 DESK_CHANNEL_NAMES = {"wecom": "企业微信", "feishu": "飞书"}
 
 
+# @part remote/watch/490-desk-safety.py
 # ---------------------------------------------------------------------------
 # 安全检查：回复发出前查一遍，命中就不发原文
 
@@ -27333,6 +28655,7 @@ def desk_check_reply(text, data_values, said, others, banned):
     return ""
 
 
+# @part remote/watch/500-desk-hours.py
 # ---------------------------------------------------------------------------
 # 工作时间
 
@@ -27383,6 +28706,7 @@ def desk_in_hours(hours, at=None):
     return start <= minute < end if start < end else (minute >= start or minute < end)
 
 
+# @part remote/watch/510-desk-guard.py
 # ---------------------------------------------------------------------------
 # AI 客服的守则（--append-system-prompt）
 
@@ -27492,6 +28816,7 @@ def desk_status_for(tool, args):
     return "思考中…"
 
 
+# @part remote/watch/520-desk-engine.py
 # ---------------------------------------------------------------------------
 # 引擎
 
@@ -29215,6 +30540,7 @@ class Desk:
         return {"ok": False, "error": "不认识的工单操作：%s" % op}
 
 
+# @part remote/watch/530-ticket-cli.py
 # ---------------------------------------------------------------------------
 # AI 客服里的 ticket 命令（客户端：连 127.0.0.1 上的引擎）
 
@@ -29484,6 +30810,7 @@ def command_ticket(argv):
     return desk_ticket_cli(argv, done=ticket_done)
 
 
+# @part remote/watch/540-watcher.py
 class Watcher:
     def __init__(self, plugins=None):
         self.sessions = {}     # sessionId -> 最近一次快照（含已退出的，便于历史请求）
@@ -29646,7 +30973,14 @@ class Watcher:
         if cmd == "skills":
             # 设置里开关变了：电脑端把现在开着的技能告诉我们，马上照着装 / 删（之后定时再对也按这份）
             os.environ["CCPULSE_SKILLS"] = ",".join(str(x) for x in request.get("enabled") or [])
-            return sync_skills()
+            result = sync_skills()
+            # 几个 mod 也马上照新开关装 / 删（原来要等定时再对一遍）
+            for sync in (sync_limits_mod, sync_stage_mod, sync_bridge_mod):
+                try:
+                    sync()
+                except Exception as exc:  # noqa
+                    log("同步 mod 出错：%r" % exc)
+            return result
         if cmd == "savers":
             # 设置 → 节省 token：图片缩小省了多少、这台电脑能不能缩、自动整理窗口现在的值
             return savers_status()
@@ -29684,10 +31018,15 @@ class Watcher:
             return {"plugins": self.plugins.describe(), "hostApi": HOST_API, "hostCaps": sorted(HOST_CAPS)}
         if cmd == "agent_setup":
             # 一键安装 Agent：能装哪几家、装没装、这台电脑上会跑的安装 / 登录命令（安装本身经 term open 的 setup 开终端跑）
+            # mirror：改用哪个下载源（存在这台电脑上）；speed：只回下载源和测速结果（"force" = 不用 10 分钟内的结果）
+            if isinstance(request.get("mirror"), str) and request.get("mirror"):
+                set_setup_mirror(request["mirror"])
+            if request.get("speed"):
+                return respond_later(request, lambda: setup_mirror_info(speed=True, force=request.get("speed") == "force"))
             return respond_later(request, lambda: agent_setup_list(self.plugins, auth=bool(request.get("auth"))))
         if cmd == "launchable":
             # 新任务面板用：这台电脑上除了 Claude Code 还能在后台新开哪几家（插件给了启动配方、命令也装着），以及经界面新建的桌面应用
-            return respond_later(request, lambda: {"agents": self.plugins.launchable()})
+            return respond_later(request, lambda: self.plugins.launch_info())
         if cmd == "agent_new":
             return self.plugins.new_task(request)
         if cmd == "detect":
@@ -29971,6 +31310,39 @@ class Watcher:
                 # 随会话一起给的文件（工单里提问人发的截图）：存到 ~/.ccpulse/attach/<时间>/，提示词里的 {attachments} 换成一行一个路径
                 paths = write_attach_files(request.pop("attachFiles"))
                 request["prompt"] = str(request.get("prompt") or "").replace("{attachments}", "\n".join(paths) or "（没有取到）")
+            if isinstance(wanted, str) and ":" in wanted and not request.get("sessionId"):
+                # 「插件 id:变体」（ACP 的 Gemini / Auggie / Droid、WorkBuddy……）：交给插件的 new_task。Mac 走 agent_new；
+                # Windows / Linux 电脑端只会发 hosted_start（12-08 kl-ubuntu 实测选 Gemini（ACP）报「暂不支持在后台运行」）
+                def via_plugin():
+                    ask = {"agent": wanted, "cwd": request.get("cwd"), "ui": request.get("ui") or [],
+                           "text": str(request.get("prompt") or "") if request.get("submit") else ""}
+                    result = self.plugins.new_task(ask)
+                    if result.get("ui"):
+                        raise RuntimeError("HOSTED_UNSUPPORTED：%s 要在电脑界面上操作才能新建，这台电脑上的 Kiteline 版本不支持，请在 Mac 上新建或直接在它的窗口里新建" % wanted)
+                    return {"hosted": None, "sessionId": result.get("sessionId") or "", "submitted": bool(ask["text"]),
+                            "agent": wanted, "api": True, "message": result.get("message")}
+                return respond_later(request, via_plugin)
+            resumer = self.plugins.get(wanted.split(":", 1)[0]) if isinstance(wanted, str) and wanted != "claude-code" else None
+            if request.get("sessionId") and (":" in str(wanted or "") or hasattr(resumer, "resume_task")):
+                # 接着「插件 id:变体」新建的会话（ACP 的 Gemini 等；客户端从会话快照拿的 agent 可能只有插件 id「acp」）：
+                # 插件有 resume_task 就交给它（ACP 用 session/load 接回原会话），没有就说清楚为什么不能接着继续
+                # （12-08 Mac：以前走到下面命令行 agent 那条路，报「暂不支持在后台运行」）
+                plugin = resumer
+                label = wanted.split(":", 1)[1] if ":" in wanted else wanted
+                if plugin is None or not hasattr(plugin, "resume_task"):
+                    raise RuntimeError("HOSTED_UNSUPPORTED：%s 的会话结束后无法接着继续；请新建任务" % (getattr(plugin, "name", None) or label))
+
+                def resume_via_plugin():
+                    text = str(request.get("prompt") or "") if request.get("submit") else ""
+                    result = plugin.resume_task(str(request["sessionId"]), request.get("cwd"), text) or {}
+                    return {"hosted": None, "sessionId": str(request["sessionId"]), "submitted": bool(text), "resumed": True,
+                            "agent": wanted, "api": True, "message": result.get("message")}
+                return respond_later(request, resume_via_plugin)
+            if wanted and wanted != "claude-code" and hasattr(self.plugins.get(wanted), "create_session") and not request.get("sessionId"):
+                # 经 agent 自己的接口新建（DeepSeek Harness）：不起进程，建好、发出第一句就回
+                plugin = self.plugins.get(wanted)
+                return respond_later(request, lambda: plugin.create_session(request.get("cwd"), str(request.get("prompt") or ""),
+                                                                            bool(request.get("submit"))))
             if wanted and wanted != "claude-code":
                 # 别家命令行 agent：配方由它的插件给（AgentPlugin.launch），在同一套后台伪终端里跑
                 plugin = self.plugins.get(wanted)
@@ -29978,7 +31350,17 @@ class Watcher:
                 if plugin is not None and hasattr(plugin, "launch"):
                     recipe = plugin.launch(request.get("cwd"), request.get("sessionId") or None)
                 if not isinstance(recipe, dict) or not recipe.get("argv"):
-                    raise RuntimeError("HOSTED_UNSUPPORTED：%s 暂不支持在后台运行" % (getattr(plugin, "name", None) or wanted))
+                    label = getattr(plugin, "name", None) or wanted
+                    fresh = None
+                    if request.get("sessionId") and plugin is not None and hasattr(plugin, "launch"):
+                        try:
+                            fresh = plugin.launch(request.get("cwd"), None)
+                        except Exception:
+                            fresh = None
+                    if isinstance(fresh, dict) and fresh.get("argv"):
+                        # 能新开、不能接着旧会话（trae-agent 没有恢复会话的参数）：说清缘由，别笼统说不支持后台运行
+                        raise RuntimeError("HOSTED_UNSUPPORTED：%s 没有恢复旧会话的功能，无法接着这个会话继续；请新建任务" % label)
+                    raise RuntimeError("HOSTED_UNSUPPORTED：%s 暂不支持在后台运行" % label)
                 request["_recipe"] = dict(recipe, agent=wanted, name=getattr(plugin, "name", None) or wanted)
             HOSTED.reserve(request)
             try:
@@ -30879,6 +32261,7 @@ def collect_snapshots(debug_state):
     return snapshots
 
 
+# @part remote/watch/550-storage.py
 # ---------------------------------------------------------------------------------------------------------------------
 # 存储清理（11-24 用户要的：Mac 盘被占满，会话衍生的缓存本来就能从 agent 的会话记录里重新拉，不必长期留着）
 #   口径：「超过 N 天（默认 14）没有使用」，按最后一次使用算，不是按创建时间算（用户 11-24 强调）。
@@ -31030,8 +32413,27 @@ def command_storage(argv):
     return 2
 
 
+# @part remote/watch/560-main.py
+def extend_user_path():
+    """从程序坞 / 登录项启动的 Kiteline 起的 watcher，PATH 只有 /usr/bin 这几项（12-08 Mac 实测：/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin）。
+    Claude Code、Codex、Cursor、Grok、Kimi、Muse 等官方安装脚本都装进 ~/.local/bin，npm 全局装的在 ~/.npm-global/bin、nvm 目录里：
+    各处 shutil.which（插件的 detect、新手引导第一步的检测、命令行形式的判断）都找不到，装了也显示「未检测到」。
+    把这些目录里存在的追加到 PATH 末尾（不改原来的先后，系统自带的照样优先）。
+    一键安装后新出现的目录（第一次装 nvm、Kimi 的 ~/.kimi-code/bin）：agent_setup_list 每次再调一遍，不用重启 watcher"""
+    folders = user_bin_dirs()
+    current = [p for p in (os.environ.get("PATH") or "").split(os.pathsep) if p]
+    seen = {os.path.normcase(os.path.normpath(p)) for p in current}
+    added = [f for f in folders if os.path.isdir(f) and os.path.normcase(os.path.normpath(f)) not in seen]
+    if added:
+        os.environ["PATH"] = os.pathsep.join(current + added)
+    return added
+
+
 def main():
+    added = extend_user_path()
     log("starting v%s on %s (pid %d)" % (WATCHER_VERSION, sys.platform, os.getpid()))
+    if added:
+        log("PATH 追加：%s" % os.pathsep.join(added))
     emit({
         "event": "hello",
         "protocol": PROTOCOL,
@@ -31061,6 +32463,7 @@ def main():
     DEVICES.start()        # 模拟器的调度器（见 DevicePool）
     _FAST["watcher"] = watcher
     LIVE.start(watcher)    # 正在生成的文字逐字推（见 LiveTap）
+    threading.Thread(target=warm_agent_versions, args=(plugins,), daemon=True).start()   # 一键安装面板第一次打开就带上版本太旧的提示
     # 分享战绩：启动 2 分钟后先在后台算好近 30 天、之后每天零点过后把昨天定稿（打开分享页不用等）
     prewarm = threading.Timer(120, brag_prewarm, args=(plugins,))
     prewarm.daemon = True
@@ -31761,8 +33164,13 @@ _STAGE_TEXT_MODEL = (
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 2 and sys.argv[1] == "console-run" and IS_WINDOWS:
+        sys.exit(console_run_main(sys.argv[2:]))
     if len(sys.argv) > 2 and sys.argv[1] == "console-io" and IS_WINDOWS:
-        sys.exit(console_io_main(int(sys.argv[2])))
+        try:
+            sys.exit(console_io_main(int(sys.argv[2])))
+        except (OSError, ValueError, KeyboardInterrupt):
+            os._exit(0)   # 同上：后台小进程出任何 IO 错误都安静退出，不弹窗
     if len(sys.argv) > 1 and sys.argv[1] == "hold":
         sys.exit(command_hold(sys.argv[2:]))
     if len(sys.argv) > 1 and sys.argv[1] == "attach":

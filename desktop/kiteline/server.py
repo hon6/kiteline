@@ -737,6 +737,9 @@ class MobileServer:
         if not cwd:
             # 还没有会话的终端（一键安装 Agent 的 kl-setup-…）：按请求给的目录开（同 Mac 版 withSessionCwd 的 fallback）
             cwd = (request.json or {}).get("cwd") if isinstance(request.json, dict) else None
+        if not cwd and str(session_id).startswith("kl-setup-"):
+            # 之后的 read / input / resize / close 客户端不带 cwd：原来回 404，安装过程的输出拉不到、键盘输入送不进去（12-08 实测发现）
+            cwd = "~"
         if not cwd:
             return Response.error("未找到该会话的工作目录", 404)
         return session_id, source, cwd
@@ -1390,6 +1393,11 @@ def r_agent_setup(s, request, *_):
         ask = {"cmd": "agent_setup"}
         if request.query.get("auth") == "1":
             ask["auth"] = True   # 顺带查装了的是否已登录（面板打开时才带，要跑各家的状态命令）
+        # 下载源（12-08）：mirror = 改用哪个（存在那台电脑上）；speed=1 / force = 只回各下载源测速结果
+        if request.query.get("mirror"):
+            ask["mirror"] = request.query["mirror"]
+        if request.query.get("speed"):
+            ask["speed"] = "force" if request.query["speed"] == "force" else True
         response = source.request(ask, timeout=30)
     except Exception as exc:  # noqa: BLE001
         if "未知请求" in str(exc):
@@ -2403,14 +2411,23 @@ def r_new_session(s, request, *_):
 def r_launchable(s, request, *_):
     """新任务里除了 Claude Code 还能选哪几家（在那台电脑上后台运行，同 Mac 版 GET /api/launchable）。老版本 watcher、Windows 电脑为空"""
     source = s.app.store.source(request.query.get("sourceId", ""))
-    if not source or not source.live or "hosted_agents" not in (getattr(source, "features", None) or ()):
+    features = getattr(source, "features", None) or ()
+    if not source or not source.live or not ({"hosted_agents", "launch_info"} & set(features)):
         return Response.json({"ok": True, "agents": []})
     try:
         # 装了哪几家很少变：上次的结果先回，旧了后台再问（同项目列表的缓存）
         agents = aggregate.cached_request((source.id, "launchable"), source, {"cmd": "launchable"}, "agents", 25)
+        # 新版 watcher 还说这台有没有 Claude Code、装了却新建不了的各家和原因（12-08），一起转给手机 / 客户端
+        extra = aggregate.cached_request((source.id, "launch_info"), source, {"cmd": "launchable"}, "*", 25) if "launch_info" in features else {}
     except Exception:  # noqa: BLE001
-        agents = []
-    return Response.json({"ok": True, "agents": agents})
+        agents, extra = [], {}
+    body = {"ok": True, "agents": agents}
+    if isinstance(extra, dict):
+        if isinstance(extra.get("claude"), bool):
+            body["claude"] = extra["claude"]
+        if isinstance(extra.get("unavailable"), list):
+            body["unavailable"] = extra["unavailable"]
+    return Response.json(body)
 
 
 def r_resume(s, request, *_):

@@ -255,7 +255,7 @@ private struct CreateGlass: View, Animatable {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
         ZStack {
-            shape.fill(.regularMaterial)
+            shape.fill(Theme.floatFill)
             shape.fill(Theme.card.opacity(0.55))
         }
         .overlay(shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
@@ -584,10 +584,10 @@ private struct DrawerGlass: View, Animatable {
     }
     var body: some View {
         let shape = UnevenRoundedRectangle(cornerRadii: .init(bottomTrailing: corner, topTrailing: corner), style: .continuous)
-        if #available(iOS 26.0, *) {
+        if #available(iOS 26.0, *), Theme.liquidGlass {
             Color.clear.glassEffect(.regular, in: shape)
         } else {
-            shape.fill(.regularMaterial)
+            shape.fill(Theme.floatFill)
         }
     }
 }

@@ -83,6 +83,75 @@ struct ChatView: KLView {
     @Environment(\.chatPane) private var pane
     /// 在切走后留着的那套分屏里（Mac，见 ChatPanes.Warm）：藏着、没在看
     @Environment(\.paneSpace) private var space
+    #if os(iOS)
+    @Environment(\.dismiss) private var dismissPage
+    #endif
+
+    /// 竖着的 iPhone、不在分屏里：顶栏画在页面里（见 coverTopBar）
+    private var coverBar: Bool {
+        #if os(iOS) && !KITELINE_MAC
+        UIDevice.current.userInterfaceIdiom == .phone && pane == nil && !sideBars
+        #else
+        false
+        #endif
+    }
+
+    private var barSlot: AppModel.SessionSlot { model.sessionSlot(key) }
+
+    /// 标题（系统导航栏中间、页面里的顶栏共用）
+    private var barTitle: some View {
+        SessionReader(slot: barSlot) {
+            ChatTitle(session: $0, past: model.pastMeta[key], face: barSlot.face) { showAgentInfo = true }
+        }
+    }
+
+    /// 标记、朗读、会话菜单（同网页版）：放在一组里自己排，挨近一点
+    private var barButtons: some View {
+        HStack(spacing: 0) {
+            // 标记：主题色实心星；点一下标记、再点取消（已结束的会话没有）
+            if barSlot.info != nil {
+                let marked = model.isMarked(key)
+                Button { model.setMarked(key, !marked) } label: {
+                    Image(systemName: marked ? "star.fill" : "star")
+                        .foregroundStyle(marked ? Theme.claude : Color.primary)
+                        .klContentTransition(.symbolEffect(.replace))
+                        .barIcon()
+                }
+                .accessibilityLabel(marked ? "已标记，轻点取消标记" : "标记会话")
+            }
+            Button { speakLatest() } label: {
+                Image(systemName: Speaker.shared.speaking != nil ? "speaker.wave.2.fill" : "speaker.wave.2")
+                    .klVariableColor(isActive: Speaker.shared.speaking != nil)
+                    .barIcon()
+            }
+            .accessibilityLabel(Speaker.shared.speaking != nil ? "停止朗读" : "朗读最新回复")
+            Button { showMenu = true } label: { Image(systemName: "ellipsis").barIcon() }
+                .accessibilityLabel("会话菜单")
+        }
+    }
+
+    #if os(iOS)
+    /// 页面里的顶栏：返回、标题、右边按钮，不透明底（同页面底色），底边一条细线
+    private var coverTopBar: some View {
+        ZStack {
+            barTitle.padding(.horizontal, 112)
+            HStack(spacing: 0) {
+                Button { dismissPage() } label: {
+                    Image(systemName: "chevron.left").font(.system(size: 19, weight: .semibold)).frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel("返回")
+                Spacer(minLength: 0)
+                barButtons
+            }
+            .padding(.horizontal, 6)
+        }
+        .foregroundStyle(Color.primary)
+        .frame(height: 48)
+        .frame(maxWidth: .infinity)
+        .background(Theme.pageBackground.ignoresSafeArea(edges: .top))
+        .overlay(alignment: .bottom) { Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 0.5) }
+    }
+    #endif
     private var dormant: Bool { space?.dormant ?? false }
     #if os(iOS)
     @State private var voice = VoiceSession()
@@ -404,13 +473,20 @@ struct ChatView: KLView {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
+        #if os(iOS) && !KITELINE_MAC
+        // 竖着的 iPhone（12-08 反馈：进会话时标题栏和 Tab 栏的过渡卡，要对话页从右边滑进来连标题栏和 Tab 栏一起盖住）：
+        // 不用系统导航栏（系统推页面时两页的标题栏按钮交叉淡入淡出、液态玻璃按钮还要变形），顶栏画在页面自己里面，
+        // 跟着页面整个推进来；列表那页的导航栏、Tab 栏留在原地被盖住
+        .safeAreaInset(edge: .top, spacing: 0) { if coverBar { coverTopBar.background(SwipeBackKeeper()) } }
+        .toolbar(coverBar ? .hidden : .automatic, for: .navigationBar)
+        #endif
         #if !KITELINE_MAC   // Mac 窗口有自己的标题栏（标题、文件、改动、测试、菜单），按钮点了走 externalAction
         // 工具栏竖排时（iPhone Duo）不放自己拼的标题，交给系统的标题、副标题
         .navigationTitle(sideBars && (pane?.ownsBar ?? true) ? (slot.info?.title ?? model.pastMeta[key]?.title ?? L("会话已结束")) : "")
         .sideSubtitle(sideBars && (pane?.ownsBar ?? true) ? (slot.info.map(ChatTitle.subtitle) ?? L("已结束")) : "")
         .toolbar {
             // 分屏时只有当前块往导航栏上放（几块都放会叠在一起）：标题、按钮都对当前块
-            if pane?.ownsBar ?? true {
+            if (pane?.ownsBar ?? true), !coverBar {
                 if sideBars {
                     // iPhone Duo：工具栏竖排在侧边。系统只竖着放「名字 + 图标」的按钮，自己拼的视图会留在顶上横着占地方
                     ToolbarItemGroup(placement: .primaryAction) {
@@ -427,35 +503,9 @@ struct ChatView: KLView {
                         Button { showMenu = true } label: { Label("会话菜单", systemImage: "ellipsis") }
                     }
                 } else {
-                    ToolbarItem(placement: .principal) {
-                        SessionReader(slot: slot) {
-                            ChatTitle(session: $0, past: model.pastMeta[key], face: slot.face) { showAgentInfo = true }
-                        }
-                    }
+                    ToolbarItem(placement: .principal) { barTitle }
                     // 同网页版：朗读（在读就停）+ ⋯ 会话菜单。放在一组里自己排，两个挨近一点
-                    ToolbarItem(placement: .primaryAction) {
-                        HStack(spacing: 0) {
-                            // 标记：主题色实心星；点一下标记、再点取消（已结束的会话没有）
-                            if slot.info != nil {
-                                let marked = model.isMarked(key)
-                                Button { model.setMarked(key, !marked) } label: {
-                                    Image(systemName: marked ? "star.fill" : "star")
-                                        .foregroundStyle(marked ? Theme.claude : Color.primary)
-                                        .klContentTransition(.symbolEffect(.replace))
-                                        .barIcon()
-                                }
-                                .accessibilityLabel(marked ? "已标记，轻点取消标记" : "标记会话")
-                            }
-                            Button { speakLatest() } label: {
-                                Image(systemName: Speaker.shared.speaking != nil ? "speaker.wave.2.fill" : "speaker.wave.2")
-                                    .klVariableColor(isActive: Speaker.shared.speaking != nil)
-                                    .barIcon()
-                            }
-                            .accessibilityLabel(Speaker.shared.speaking != nil ? "停止朗读" : "朗读最新回复")
-                            Button { showMenu = true } label: { Image(systemName: "ellipsis").barIcon() }
-                                .accessibilityLabel("会话菜单")
-                        }
-                    }
+                    ToolbarItem(placement: .primaryAction) { barButtons }
                 }
             }
         }
@@ -951,6 +1001,11 @@ final class RowWindow {
     private var computedAt: CGFloat = -.greatestFiniteMagnitude
     private var width: CGFloat = 0
     private var scheduled = false
+    #if DEBUG && os(iOS)
+    static let flickerProbe = ProcessInfo.processInfo.environment["TARS_FLICKER_PROBE"] == "1"
+    private let born = Date()
+    private var probeTime: String { String(format: "%.2fs", Date().timeIntervalSince(born)) }
+    #endif
     /// 最后多少行不论位置都画出来
     private static let recentLive = 16
 
@@ -971,11 +1026,23 @@ final class RowWindow {
     /// 一直是透明的，要再滑半屏才出来（10-22 反馈：新消息不显示，空出一大块）
     func measured(_ id: String, _ height: CGFloat) {
         guard height > 0, heights[id] != height else { return }
+        #if DEBUG && os(iOS)
+        if Self.flickerProbe, let was = heights[id], abs(was - height) > 1 {
+            print("[闪烁] \(probeTime) 行高变了 \(id.prefix(18)) \(Int(was))→\(Int(height)) 第\(order.firstIndex(of: id) ?? -1)/\(order.count)行")
+        }
+        #endif
         heights[id] = height
         schedule()
     }
 
     func setOrder(_ ids: [String]) {
+        #if DEBUG && os(iOS)
+        if Self.flickerProbe {
+            let gone = Set(order).subtracting(ids)
+            let added = Set(ids).subtracting(order)
+            print("[闪烁] \(probeTime) 行变了 \(order.count)→\(ids.count) 去掉\(gone.count) 新增\(added.count) 去掉的:\(gone.prefix(4).map { $0.prefix(14) })")
+        }
+        #endif
         order = ids
         schedule()
     }
@@ -1415,6 +1482,11 @@ private struct ChatScrollFollow: KLViewModifier {
                 } action: { old, new in
                     window.scrolled(top: new.visibleTop, height: new.visibleHeight)
                     #if DEBUG && os(iOS)
+                    if RowWindow.flickerProbe, !userScrolling, abs(new.content - old.content) > 1 || abs(new.distance - old.distance) > 1 {
+                        print("[闪烁] 滚动区 内容高 \(Int(old.content))→\(Int(new.content)) 离底 \(Int(old.distance))→\(Int(new.distance)) 宽 \(Int(new.contentWidth))")
+                    }
+                    #endif
+                    #if DEBUG && os(iOS)
                     ScrollPerf.shared.noteScrollWidth(content: new.contentWidth, container: new.containerWidth, offsetX: new.offsetX)
                     #endif
                     if userScrolling {
@@ -1620,3 +1692,45 @@ private struct FrozenWidth: Equatable {
     let chat: CGFloat
     let message: CGFloat
 }
+
+#if os(iOS) && !KITELINE_MAC
+/// 藏了系统导航栏的页面（竖着的 iPhone 对话页）保住左边缘右滑返回：SwiftUI 藏导航栏时会让系统的返回手势不起作用，
+/// 这里找到所在的导航控制器，把手势重新打开，并只在能退（栈里不止一页）时才让它开始
+struct SwipeBackKeeper: UIViewRepresentable {
+    final class Probe: UIView {
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            DispatchQueue.main.async { [weak self] in self?.attach() }
+        }
+        func attach() {
+            var responder: UIResponder? = self
+            while let next = responder?.next {
+                if let nav = next as? UINavigationController, let pop = nav.interactivePopGestureRecognizer {
+                    pop.isEnabled = true
+                    SwipeBackDelegate.shared.adopt(nav)
+                    return
+                }
+                responder = next
+            }
+        }
+    }
+
+    func makeUIView(context: Context) -> Probe { let view = Probe(); view.isUserInteractionEnabled = false; return view }
+    func updateUIView(_ view: Probe, context: Context) {}
+}
+
+final class SwipeBackDelegate: NSObject, UIGestureRecognizerDelegate {
+    static let shared = SwipeBackDelegate()
+    private let navs = NSHashTable<UINavigationController>.weakObjects()
+
+    func adopt(_ nav: UINavigationController) {
+        guard !navs.contains(nav), let pop = nav.interactivePopGestureRecognizer else { return }
+        navs.add(nav)
+        pop.delegate = self
+    }
+
+    func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+        navs.allObjects.first { $0.interactivePopGestureRecognizer === gesture }.map { $0.viewControllers.count > 1 } ?? false
+    }
+}
+#endif

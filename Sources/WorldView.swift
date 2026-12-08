@@ -81,7 +81,7 @@ private struct WorldSessionCard: KLView, Equatable {
                     Button { KitelineModel.shared.worldDetail = nil } label: {
                         Image(systemName: "xmark").font(.system(size: 11, weight: .bold))
                             .frame(width: 24, height: 24)
-                            .background(.regularMaterial, in: Circle())
+                            .background(Color(nsColor: .windowBackgroundColor), in: Circle())
                             .overlay(Circle().strokeBorder(Color.primary.opacity(0.15), lineWidth: 1))
                     }
                     .buttonStyle(.plain)

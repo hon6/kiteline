@@ -41,6 +41,8 @@ APPROVAL_MARK, QUESTION_MARK = "Dangerous Command", "needs your input"
 LOCAL_SOURCES = ("cli", "local", "tui")
 # 0.23 起官方安装器的启动器是 shell 包装：exec <python> -I -c "…runpy.run_module('hermes_cli.main' …)" 参数…，命令行里没有 hermes 这个词
 RUN_MODULE = re.compile(r"""run_module\(\s*['"]hermes_cli\.main['"][^)]*\)""")
+# 12-08 起的启动器改成「from hermes_cli.main import main … sys.exit(main())」；macOS 的 ps 把脚本里的换行显示成 \012，紧跟在后面
+RUN_MAIN = re.compile(r"from hermes_cli\.main import main\b.*?sys\.exit\(main\(\)\)\S*", re.S)
 # 不是交互会话的子命令（网关、ACP、仪表盘这些）；0.23 的 CLI 会自己起一个「--profile default gateway run」子进程
 NOT_CHAT = ("gateway", "acp", "dashboard", "setup", "doctor", "update", "cron", "kanban", "desktop", "mcp", "web")
 READ_ONLY = (("连不上这个 Hermes 会话所在的终端窗口，只能查看", "Couldn't reach the terminal window this Hermes session runs in, so it's view-only.")
@@ -253,18 +255,28 @@ def create(kl):
     def chat_args(command):
         """一行命令行是不是 hermes 主程序：是就返回它后面的参数，不是返回 None。认三种：
         …/bin/hermes（pip 装的、Mac 桌面版自带的）、python -m hermes_cli.main、0.23 起官方启动器的 python -I -c "…run_module('hermes_cli.main'…)\""""
-        match = RUN_MODULE.search(command)
+        match = RUN_MODULE.search(command) or RUN_MAIN.search(command)
         if match:
-            return command[match.end():].split()
+            args = command[match.end():].split()
+            return None if args[:1] == ["--run-module"] else args   # 同一个启动器跑别的模块（--run-module 模块名），不是会话
         argv = command.split()
         if "-m" in argv[:4]:
             at = argv.index("-m")
             if at + 1 < len(argv) and argv[at + 1] == "hermes_cli.main":
                 return argv[at + 2:]
-        # Windows 的启动器是 hermes.exe，命令行里的路径常带引号
-        script = next((a for a in argv[:3] if re.split(r"[\\/]", a.strip('"'))[-1].lower()
-                       in ("hermes", "hermes-agent", "hermes.exe", "hermes-agent.exe")), None)
-        return argv[argv.index(script) + 1:] if script else None
+        # Windows 的启动器是 hermes.exe，命令行里的路径常带引号。只认「程序本身就是 hermes」或「python 跑 hermes 脚本」：
+        # 别的程序参数里恰好有个叫 hermes-agent 的网址 / 路径不算（12-08 宿主机上装 Hermes 时
+        # git remote-https https://github.com/NousResearch/hermes-agent 被当成两个认不出会话的 Hermes，弹了出错提示）
+        def is_script(arg):
+            arg = arg.strip('"')
+            return "://" not in arg and re.split(r"[\\/]", arg)[-1].lower() in ("hermes", "hermes-agent", "hermes.exe", "hermes-agent.exe")
+        if argv and is_script(argv[0]):
+            return argv[1:]
+        if argv and re.match(r"^python[\d.]*(\.exe)?$|^py(\.exe)?$", re.split(r"[\\/]", argv[0].strip('"'))[-1].lower()):
+            rest = [a for a in argv[1:3] if not a.startswith("-")]
+            if rest and is_script(rest[0]):
+                return argv[argv.index(rest[0]) + 1:]
+        return None
 
     def launcher_rank(pid, cwd, command):
         """同一条命令的几层进程里谁是真正干活的：外层启动器的工作目录是临时目录、程序在 venv 的 Scripts 下（12-01 Win11 实测），排后面"""
@@ -448,6 +460,12 @@ def create(kl):
                     "ready": ["\u2502 ctx", "/ commands \u00b7 @ files"],
                     # 还没配置模型：它问要不要现在跑 hermes setup，要用户本人在终端里配
                     "needsUser": ["isn't configured yet", "run setup now?"],
+                    # 磁盘快满时 0.23 启动先问要不要自动清理旧会话（12-08 Win11 实测卡在这里 45 秒超时）：
+                    # 按回车 = 「以后再提醒」，不替用户改设置
+                    "answers": [{"when": "enable auto-prune?", "keys": ["Enter"]},
+                                # 0.23 新装后第一次启动问要不要向 Nous 共享使用统计（12-08 Mac 新装实测，卡在这里 40 秒超时）。
+                                # 默认选中「No thanks」：只在选中的确实是它（「(●) No thanks」）时回车 = 不共享；默认哪天变成共享就不替用户答
+                                {"when": "(\u25cf) no thanks", "keys": ["Enter"]}],
                     "settle": 1.0}
 
         def detect(self):

@@ -155,7 +155,7 @@ struct ChatSearchSheet: KLView {
             }
             .padding(.horizontal, 12).padding(.vertical, 6)
         }
-        .background(.bar)
+        .background(Theme.barFill)
     }
 
     // MARK: 内容
@@ -445,7 +445,7 @@ extension View {
     /// 浮在对话上面的小条（离开后的回顾、「新消息 ↓」）：厚一点的磨砂 + 细边 + 淡阴影。
     /// 原来是 regularMaterial，下面的橙色头像、卡片会透上来，左端像染了一块橙色
     func floatingPill() -> some View {
-        background(.thickMaterial, in: Capsule())
+        background(Theme.thickFloatFill, in: Capsule())
             .overlay(Capsule().stroke(Color.primary.opacity(0.08), lineWidth: 0.5))
             .shadow(color: .black.opacity(0.1), radius: 6, y: 2)
     }

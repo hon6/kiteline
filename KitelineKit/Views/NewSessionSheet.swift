@@ -26,6 +26,8 @@ struct NewSessionSheet: View {
     @State private var picked: ProjectInfo?
     @State private var browsing: SourceInfo?
     @State private var agents: [ComposeTask.LaunchableAgent] = []
+    /// 那台电脑有没有 Claude Code（没有就不列它，12-08）
+    @State private var hasClaude = true
     @State private var agent = Agents.defaultID
 
     @State private var launchMode: PermissionMode?
@@ -69,7 +71,7 @@ struct NewSessionSheet: View {
     private var otherAgent: ComposeTask.LaunchableAgent? { agents.first { $0.id == agent } }
     private var maxHeight: CGFloat { min(UIScreen.main.bounds.height * 0.8, createRoom ?? .infinity) }
     private var canStart: Bool {
-        guard picked != nil, !sending else { return false }
+        guard picked != nil, !sending, otherAgent?.reason == nil else { return false }
         let written = !(model.drafts[draftKey] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return written || !attachments.isEmpty || (isClaude && launchGoal != nil)
     }
@@ -198,8 +200,14 @@ struct NewSessionSheet: View {
                        title: devices.count > 1 ? L("设备 · %lld 台可选", count: devices.count) : L("设备"),
                        value: picked?.sourceName ?? "—") { go(.device) }
             Divider().padding(.leading, 40)
-            contextRow(symbol: "cpu", title: agentChoices.count > 1 ? L("Agent · %lld 个可选", count: agentChoices.count) : "Agent",
-                       value: Agents.info(agent).name, glyph: agent) { go(.agent) }
+            contextRow(symbol: "cpu", title: startable > 1 ? L("Agent · %lld 个可选", count: startable) : "Agent",
+                       value: otherAgent?.label ?? Agents.info(agent).name, glyph: agent) { go(.agent) }
+            if let reason = otherAgent?.reason {
+                Label(reason, systemImage: "info.circle")
+                    .font(.app(size: 12)).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 8)
+            }
         }
         .padding(.horizontal, 12)
         .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -674,8 +682,9 @@ struct NewSessionSheet: View {
             return (L("选择设备"), rows, L("同一个项目在几台电脑上都有时，在这里选在哪台上做。"))
         default:
             let rows = agentChoices.map { id in
-                PickRow(id: id, title: Agents.info(id).name,
-                        sub: id == Agents.defaultID ? L("模式、模型、强度、目标都可设") : L("用这台电脑上的默认设置"),
+                let row = agents.first { $0.id == id }
+                return PickRow(id: id, title: row?.label ?? Agents.info(id).name,
+                        sub: row?.reason ?? (id == Agents.defaultID ? L("模式、模型、强度、目标都可设") : L("用这台电脑上的默认设置")),
                         on: agent == id, glyph: id) {
                     agent = id
                     if id != Agents.defaultID { tray = nil }
@@ -687,7 +696,9 @@ struct NewSessionSheet: View {
     }
 
     /// 这台电脑上能开的 Agent：Claude Code + 电脑端说能启动的别家
-    private var agentChoices: [String] { [Agents.defaultID] + agents.map(\.id) }
+    /// 能新建的有几家（新建不了的也列出来说明原因，但不算「可选」）
+    private var startable: Int { agentChoices.filter { id in agents.first { $0.id == id }?.reason == nil }.count }
+    private var agentChoices: [String] { (hasClaude ? [Agents.defaultID] : []) + agents.map(\.id) }
 
     /// 有这个名字的项目的电脑（sourceId）
     private func devicesHaving(_ name: String?) -> [String] {
@@ -762,18 +773,22 @@ struct NewSessionSheet: View {
         guard let p = picked else { return }
         let reply = try? await model.api.get("/api/launchable", ["sourceId": p.sourceId])
         guard picked?.sourceId == p.sourceId else { return }
-        agents = ((reply?["agents"] as? [[String: Any]]) ?? []).compactMap { row in
-            guard let id = row["id"] as? String, !id.isEmpty, id != Agents.defaultID else { return nil }
-            return ComposeTask.LaunchableAgent(id: id, name: row["name"] as? String ?? id, viaUI: row["via"] as? String == "ui")
-        }
+        (hasClaude, agents) = ComposeTask.LaunchableAgent.parse(reply)
+        // 这台没装 Claude Code：默认选第一个能新建的
+        if !hasClaude { agent = agents.first { $0.reason == nil }?.id ?? Agents.defaultID }
         // 从项目详情「新建会话」来：项目没换就预选它最近在用的 Agent
         if let want = seed.agent, let preset = seed.preset, preset.sourceId == p.sourceId, preset.cwd == p.cwd,
            agentChoices.contains(want) { agent = want }
+        #if SNAPSHOT
+        // 截图版点不了选单：TARS_DEMO_AGENT 预选某家（看「无法新建」的说明）
+        if let want = ProcessInfo.processInfo.environment["TARS_DEMO_AGENT"], agentChoices.contains(want) { agent = want }
+        #endif
     }
 
     // MARK: 开始（同 NewSessionPage.go）
 
     private func start() {
+        if let reason = otherAgent?.reason { model.flash(reason); return }
         guard let project = picked, canStart else { return }
         let prompt = (model.drafts[draftKey] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let images = attachments

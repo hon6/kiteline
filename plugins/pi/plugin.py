@@ -326,6 +326,8 @@ def create(kl):
     _cwds = {}   # pid → 工作目录（进程活着时不会变）
 
     def process_cwd(pid):
+        if hasattr(kl, "process_cwd"):   # 中台的跨平台版（HOST_CAPS proc.cwd，Windows 读 PEB；12-08 Win11 实测之前 Windows 上拿不到，新会话认不回来）
+            return kl.process_cwd(pid)
         try:
             return os.readlink("/proc/%d/cwd" % pid)
         except OSError:
@@ -368,7 +370,21 @@ def create(kl):
         name = "pi"
 
         def __init__(self):
-            self.pids = {}
+            self.pids, self.paths = {}, {}
+            self.frozen = {}   # pid → (「Working...」那行, 第一次看到的时间)：转圈停住不动的残影，见 _stale
+
+        def _stale(self, pid, text, recorded_busy):
+            """屏幕上有「Working...」、记录里这一轮却已经做完时，看转圈动不动：同一帧停了 3 秒以上就是残影。
+            Windows 控制台里 pi 重绘中文宽字符会算错行，旧的那行转圈留在屏上不擦（12-08 Win11 pi 0.73），只认屏幕会一直当在忙、关不掉"""
+            line = next((l.strip() for l in reversed((text or "").splitlines()) if BUSY_MARK in l), None)
+            if not line or recorded_busy:
+                self.frozen.pop(pid, None)
+                return False
+            seen = self.frozen.get(pid)
+            if not seen or seen[0] != line:
+                self.frozen[pid] = (line, time.time())
+                return False
+            return time.time() - seen[1] >= 3
 
         normalize = staticmethod(pi_normalize)
 
@@ -378,8 +394,9 @@ def create(kl):
             if resume and not (4 <= len(str(resume)) <= 128 and all(c.isalnum() or c in "_.:-" for c in str(resume))):
                 return None
             return {"argv": ["pi"] + (["--session", str(resume)] if resume else []),
-                    # 开头那行按键说明画出来、输出停住 = 能输入了（第一次运行会先下载 fd、ripgrep，慢一点）
-                    "ready": ["/ commands", "ctrl+o more"], "settle": 1.0}
+                    # 开头那行按键说明画出来、输出停住 = 能输入了（第一次运行会先下载 fd、ripgrep，慢一点）。
+                    # Windows 控制台里接着旧会话时开头那几行有时画不出来（12-08 Win11），再认底栏的上下文用量「…%/128k (auto)」
+                    "ready": ["/ commands", "ctrl+o more", "k (auto)"], "settle": 1.0}
 
         def detect(self):
             command = shutil.which("pi")
@@ -410,8 +427,9 @@ def create(kl):
                     open(EMPTY, "a").close()
                 except OSError:
                     pass
-            self.pids = {}
+            self.pids, self.paths = {}, {}
             for sid, (pid, path, cwd) in live.items():
+                self.paths[sid] = path
                 note = scan(path)
                 head = header(path) if path != EMPTY else {}
                 cwd = head.get("cwd") or cwd or ""
@@ -420,7 +438,8 @@ def create(kl):
                 busy = note["busy"]
                 text = screen(pane) if pane else None
                 if text is not None:
-                    busy = BUSY_MARK in text   # 有界面就以界面为准（中断、出错时记录可能还没写）
+                    # 有界面就以界面为准（中断、出错时记录可能还没写），停住不动的转圈除外
+                    busy = BUSY_MARK in text and not self._stale(pid, text, note["busy"])
                 if busy:
                     activity, reason = "busy", "正在工作"
                 else:
@@ -476,8 +495,17 @@ def create(kl):
 
         def close(self, sid):
             pid, pane = self._pid(sid)
-            if BUSY_MARK in (screen(pane) or ""):
-                raise RuntimeError("pi 正在工作。请先中断，再关闭会话")
+            text = screen(pane) or ""
+            if BUSY_MARK in text and not self._stale(pid, text, scan(self.paths.get(sid) or EMPTY)["busy"]):
+                recorded = scan(self.paths.get(sid) or EMPTY)["busy"]
+                line = lambda t: next((l.strip() for l in reversed((t or "").splitlines()) if BUSY_MARK in l), None)
+                if not recorded:
+                    # 记录里已做完：隔一会儿（Windows 读屏有 1 秒缓存）再看一眼，转圈没动就是残影
+                    time.sleep(1.2)
+                    again = screen(pane) or ""
+                    recorded = BUSY_MARK in again and line(again) != line(text)
+                if recorded:
+                    raise RuntimeError("pi 正在工作。请先中断，再关闭会话")
             term_keys(pane, "C-u")
             kl.tmux_send(pid, "/quit", [], True)
             for _ in range(10):

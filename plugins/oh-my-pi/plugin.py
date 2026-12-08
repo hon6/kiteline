@@ -353,6 +353,8 @@ def create(kl):
     _cwds = {}   # pid → 工作目录（进程活着时不会变）
 
     def process_cwd(pid):
+        if hasattr(kl, "process_cwd"):   # 中台的跨平台版（HOST_CAPS proc.cwd，Windows 读 PEB；12-08 Win11 实测之前 Windows 上拿不到，新会话认不回来）
+            return kl.process_cwd(pid)
         try:
             return os.readlink("/proc/%d/cwd" % pid)
         except OSError:

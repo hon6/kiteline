@@ -450,6 +450,29 @@ def create(kl):
                 return [{"variant": "workbuddy", "name": "WorkBuddy"}]
             return []
 
+        def desktop_hint(self):
+            """WorkBuddy 装了但没打开：新建列表里带着原因列一行（CodeBuddy 命令行能新建时 new_task_hint 不会被问到）"""
+            if DESKTOP_SEND and any(brand == "WorkBuddy" and os.path.isdir(home) for home, brand in homes()) and not self.desktop_running():
+                return [{"variant": "workbuddy", "name": "WorkBuddy",
+                         "reason": "WorkBuddy 没有打开：在电脑上打开 WorkBuddy 后即可从 Kiteline 新建 WorkBuddy 任务；也可以选 CodeBuddy，由 Kiteline 在后台运行",
+                         "reasonEn": "WorkBuddy isn't open. Open WorkBuddy on the computer to start WorkBuddy tasks from Kiteline, or choose CodeBuddy to run it in the background."}]
+            return []
+
+        def new_task_hint(self):
+            """新任务面板里 CodeBuddy / WorkBuddy 新建不了时的原因（watcher 的 launchable 调；能新建时不会问）"""
+            workbuddy = any(brand == "WorkBuddy" and os.path.isdir(home) for home, brand in homes())
+            if workbuddy and DESKTOP_SEND:
+                return {"reason": "WorkBuddy 没有打开：在电脑上打开 WorkBuddy 后即可从 Kiteline 新建任务（Kiteline 用它自己的新建任务链接填好并发送）；"
+                                  "也可以安装 CodeBuddy 命令行（codebuddy），由 Kiteline 在后台运行",
+                        "reasonEn": "WorkBuddy isn't open. Open WorkBuddy on the computer to start tasks from Kiteline (it fills in WorkBuddy's own "
+                                    "new-task link and sends it), or install the CodeBuddy command-line tool (codebuddy) to run it in the background."}
+            if workbuddy:
+                return {"reason": "WorkBuddy 桌面版在 Windows / Linux 上还没有实测从 Kiteline 新建任务，请在 WorkBuddy 里新建；"
+                                  "安装 CodeBuddy 命令行（codebuddy）后可由 Kiteline 新建",
+                        "reasonEn": "Starting WorkBuddy tasks from Kiteline hasn't been tested on Windows / Linux yet; start them in WorkBuddy. "
+                                    "Install the CodeBuddy command-line tool (codebuddy) to start sessions from Kiteline."}
+            return None
+
         def new_task(self, variant, cwd, text):
             """WorkBuddy 新建任务：它自己的深链接 workbuddy://task?action=start&prompt=…&cwd=… 把任务填进新任务的输入框，
             电脑端核对 WorkBuddy 在前台后按回车（它的深链接只预填、不自动发送）"""

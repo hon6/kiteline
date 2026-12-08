@@ -2239,5 +2239,118 @@ finally:
     W.HOME = nc_home
     shutil.rmtree(nc_root, ignore_errors=True)
 
+# agent 版本要求（12-08）：--version 的版本号认法、低于最低版本时给出要升级到多少的说明，够了不拦
+check("版本号：Claude 的写法", W.version_tuple("2.1.337 (Claude Code)") == (2, 1, 337))
+check("版本号：前面带名字", W.version_tuple("codex-cli 0.174.0") == (0, 174, 0))
+check("版本号：日期式（Cursor）", W.version_tuple("2026.12.04-3564be9") == (2026, 12, 4))
+check("版本号：只有两段", W.version_tuple("0.19") == (0, 19, 0))
+check("版本号：认不出", W.version_tuple("unknown") is None)
+check("每家的最低版本不高于实测到的版本", all(W.version_tuple(low) <= W.version_tuple(tested)
+                                              for low, tested, _ in W.AGENT_VERSIONS.values() if tested), W.AGENT_VERSIONS)
+mv_root = tempfile.mkdtemp(prefix="kl-minver-")
+try:
+    def fake(name, text):
+        path = os.path.join(mv_root, name)
+        with open(path, "w") as handle:
+            handle.write("#!/bin/sh\necho '%s'\n" % text)
+        os.chmod(path, 0o755)
+        return path
+    old = W.agent_version_issue("pi", fake("pi-old", "0.60.2"))
+    check("版本太旧：给出现有版本、最低版本和升级办法",
+          old and old["version"] == "0.60.2" and old["minVersion"] == "0.73.0" and "0.73.0 以上" in old["reason"]
+          and "升级" in old["reason"] and "在终端运行" in old["reason"] and "or later" in old["reasonEn"], old)
+    check("版本够：不拦", W.agent_version_issue("pi", fake("pi-new", "0.73.1")) is None)
+    check("报不出版本号：不拦", W.agent_version_issue("pi", fake("pi-odd", "pi coding agent")) is None)
+    check("没定版本要求的（ZCode）：不拦", W.agent_version_issue("zcode", fake("zcode-old", "0.0.1")) is None)
+    goose = W.agent_version_issue("goose", fake("goose-old", "1.5.0"))
+    check("经 ACP 接的也查（Goose 1.5 没有 acp 子命令）", goose and goose["minVersion"] == "1.8.0", goose)
+    check("Copilot 版本行带前缀也认得", W.agent_version_issue("copilot", fake("copilot-old", "GitHub Copilot CLI 0.0.340.")) is not None
+          and W.agent_version_issue("copilot", fake("copilot-new", "GitHub Copilot CLI 1.0.122.")) is None)
+    check("插件 id 和一键安装 id 不同（deepseek-harness → dsh）也认", W.agent_version_spec("deepseek-harness") is not None)
+finally:
+    shutil.rmtree(mv_root, ignore_errors=True)
+
+print("== 一键安装的登录检测：Hermes（只看 model 节）、oh-my-pi（agent.db 里有没有凭证行）、Grok")
+la_root = tempfile.mkdtemp(prefix="kl-auth-")
+la_env = {k: os.environ.get(k) for k in ("HOME", "HERMES_HOME", "LOCALAPPDATA", "OPENROUTER_API_KEY", "OPENAI_API_KEY",
+                                          "ANTHROPIC_API_KEY", "OPENAI_BASE_URL", "GEMINI_API_KEY",
+                                          "XAI_API_KEY", "GROK_CODE_XAI_API_KEY", "GROK_HOME", "GROK_AUTH_PATH")}
+try:
+    import sqlite3
+    for k in la_env:
+        os.environ.pop(k, None)
+    os.environ["HOME"] = la_root
+    la = {e["id"]: e for e in W.AGENT_SETUP}
+    hd = os.path.join(la_root, ".hermes"); os.makedirs(hd)
+    def la_write(path, text):
+        with open(path, "w") as handle:
+            handle.write(text)
+    check("Hermes 什么都没配：没登录", W._setup_logged_in(la["hermes"]) is False)
+    la_write(hd + "/config.yaml", "model: ''\nauxiliary:\n  vision:\n    provider: auto\ntts:\n  provider: edge\n")
+    check("Hermes 默认配置（别的节有 provider: auto）不算登录", W._setup_logged_in(la["hermes"]) is False)
+    la_write(hd + "/config.yaml", "model:\n  default: x\n  provider: openrouter\n")
+    check("Hermes model 节选了服务：已登录", W._setup_logged_in(la["hermes"]) is True)
+    la_write(hd + "/config.yaml", "model:\n  provider: ''\n")
+    la_write(hd + "/.env", "TELEGRAM_BOT_TOKEN=abc\n# OPENROUTER_API_KEY=\n")
+    check("Hermes provider 空串、.env 里只有别的令牌：没登录", W._setup_logged_in(la["hermes"]) is False)
+    la_write(hd + "/.env", "export OPENROUTER_API_KEY='k'\n")
+    check("Hermes .env 填了 API Key：已登录", W._setup_logged_in(la["hermes"]) is True)
+    os.remove(hd + "/.env")
+    la_write(hd + "/auth.json", json.dumps({"active_provider": "nous"}))
+    check("Hermes auth.json 有当前账号：已登录", W._setup_logged_in(la["hermes"]) is True)
+    shutil.rmtree(hd)
+    os.environ["HERMES_HOME"] = os.path.join(la_root, "hh"); os.makedirs(os.environ["HERMES_HOME"])
+    la_write(os.environ["HERMES_HOME"] + "/config.yaml", "model:\n  base_url: http://x/v1\n")
+    check("Hermes 用 HERMES_HOME 换了目录也认", W._setup_logged_in(la["hermes"]) is True)
+    od = os.path.join(la_root, ".omp", "agent"); os.makedirs(od)
+    db = sqlite3.connect(od + "/agent.db")
+    db.execute("CREATE TABLE auth_credentials (id INTEGER PRIMARY KEY, provider TEXT, credential_type TEXT, data TEXT, disabled_cause TEXT)")
+    db.execute("INSERT INTO auth_credentials(provider, credential_type, data, disabled_cause) VALUES ('anthropic', 'oauth', '{}', 'expired')")
+    db.commit()
+    check("oh-my-pi 只有停用的凭证：没登录", W._setup_logged_in(la["oh-my-pi"]) is False)
+    db.execute("INSERT INTO auth_credentials(provider, credential_type, data) VALUES ('anthropic', 'oauth', '{}')"); db.commit(); db.close()
+    check("oh-my-pi 有可用凭证：已登录", W._setup_logged_in(la["oh-my-pi"]) is True)
+    os.remove(od + "/agent.db")
+    la_write(od + "/models.json", '{"providers":{"fake":{"baseUrl":"http://127.0.0.1:1/v1","apiKey":"k"}}}')
+    check("oh-my-pi 自己配了模型服务：已登录", W._setup_logged_in(la["oh-my-pi"]) is True)
+    gd = os.path.join(la_root, ".grok"); os.makedirs(gd)
+    gbin = os.path.join(la_root, "bin"); os.makedirs(gbin)
+    la_old_path = os.environ.get("PATH", "")
+    os.environ["PATH"] = gbin + os.pathsep + la_old_path
+    def la_grok(authed):
+        # 假 grok：whoami --format json 照 2.0.15 的输出格式
+        la_write(os.path.join(gbin, "grok"), "#!/bin/sh\necho '{\"status\": \"x\", \"isAuthenticated\": %s, \"message\": \"m\"}'\n" % ("true" if authed else "false"))
+        os.chmod(os.path.join(gbin, "grok"), 0o755)
+    try:
+        if os.name != "nt":
+            la_grok(False)
+            check("Grok 2.0 whoami 说没登录：没登录", W._setup_logged_in(la["grok"]) is False)
+            la_grok(True)
+            check("Grok 2.0 whoami 说已登录（Cursor 账号登录不写 auth.json）：已登录", W._setup_logged_in(la["grok"]) is True)
+            la_grok(False)
+        la_write(gd + "/config.toml", "[model.fake]\nmodel = \"m\"\nbase_url = \"http://127.0.0.1:1/v1\"\n")
+        check("Grok 自配了模型地址：已登录（不跑命令）", W._setup_logged_in(la["grok"]) is True)
+        os.remove(gd + "/config.toml"); la_write(gd + "/auth.json", '{"t": 1}')
+        check("Grok 有 auth.json：已登录", W._setup_logged_in(la["grok"]) is True)
+        os.remove(gd + "/auth.json")
+        if os.name != "nt":
+            # 1.x 没有 whoami：报错、输出不是 JSON（不能删掉假命令测：本机 ~/.local/bin 里可能有真 grok，会被找到）
+            la_write(os.path.join(gbin, "grok"), "#!/bin/sh\necho \"error: unrecognized subcommand 'whoami'\" >&2\nexit 2\n")
+            check("Grok 1.x 没有 whoami：判断不了", W._setup_logged_in(la["grok"]) is None)
+    finally:
+        os.environ["PATH"] = la_old_path
+finally:
+    for k, v in la_env.items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
+    shutil.rmtree(la_root, ignore_errors=True)
+
+# watcher 拆成了 remote/watch/ 下的分文件（tools/watch_build.py）：测的单文件必须是分文件拼出来的那份
+_wb_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_wb = subprocess.run([sys.executable, os.path.join(_wb_root, "tools", "watch_build.py"), "check"], capture_output=True, text=True)
+check("watcher/kiteline-watch.py 和 remote/watch/ 分文件一致", _wb.returncode == 0, _wb.stdout.strip())
+
 print("\nwatcher：%d 项通过，%d 项失败" % (PASS[0], len(FAIL)))
 sys.exit(1 if FAIL else 0)

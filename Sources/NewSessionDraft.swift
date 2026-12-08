@@ -239,7 +239,12 @@ struct NewSessionDraftView: KLView {
         .klMenuButtonStyle().buttonStyle(.plain).menuIndicator(.hidden).fixedSize(horizontal: fixed, vertical: true)
         Menu {
             ForEach(agents(place.sourceId)) { agent in
-                Button(agent.name) { self.place = .init(sourceId: place.sourceId, cwd: place.cwd, agent: agent.id) }
+                // 新建不了的也列出来（注明），点了不换，在下面说明为什么
+                Button(agent.label) {
+                    if let reason = agent.reason { message = reason; return }
+                    message = nil
+                    self.place = .init(sourceId: place.sourceId, cwd: place.cwd, agent: agent.id)
+                }
             }
         } label: {
             HStack(spacing: 5) {
@@ -267,18 +272,23 @@ struct NewSessionDraftView: KLView {
         }
     }
 
+    /// 这台电脑的 Agent 列表（watcher 给，没装 Claude Code 的不列它；还没问到时先列 Claude Code）
     private func agents(_ sourceId: String) -> [NewTaskSheet.LaunchAgent] {
-        [NewTaskSheet.LaunchAgent(id: "claude-code", name: Agents.info("claude-code").name, viaUI: false)] + (launchable[sourceId] ?? [])
+        launchable[sourceId] ?? [NewTaskSheet.LaunchAgent(id: "claude-code", name: Agents.info("claude-code").name, viaUI: false)]
     }
 
     private func askAgents() {
         guard let id = place?.sourceId, launchable[id] == nil else { return }
-        Hosted.launchable(sourceId: id) { rows in
-            let found = rows.compactMap { row -> NewTaskSheet.LaunchAgent? in
-                guard let agent = row["id"] as? String, !agent.isEmpty, agent != "claude-code", row["via"] as? String != "ui" else { return nil }
-                return NewTaskSheet.LaunchAgent(id: agent, name: row["name"] as? String ?? agent, viaUI: false)
+        Hosted.launchInfo(sourceId: id) { info in
+            let found = NewTaskSheet.LaunchAgent.list(info, viaUI: false)
+            DispatchQueue.main.async {
+                launchable[id] = found
+                // 默认的 Claude Code 这台没装：换成第一个能新建的
+                if let current = place, current.sourceId == id, current.agent == "claude-code", !found.isEmpty,
+                   !found.contains(where: { $0.id == "claude-code" }), let first = found.first(where: { $0.reason == nil }) {
+                    place = .init(sourceId: id, cwd: current.cwd, agent: first.id)
+                }
             }
-            DispatchQueue.main.async { launchable[id] = found }
         }
     }
 

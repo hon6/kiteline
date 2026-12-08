@@ -276,10 +276,10 @@ private struct LiveBadge: KLView {
 struct BrowserGlass<S: Shape>: KLView {
     let shape: S
     var klBody: some View {
-        if #available(iOS 26.0, macOS 26.0, *) {
+        if #available(iOS 26.0, macOS 26.0, *), Theme.liquidGlass {
             shape.fill(.clear).glassEffect(.regular, in: shape)
         } else {
-            shape.fill(.regularMaterial).overlay(shape.stroke(Color.primary.opacity(0.12), lineWidth: 0.8))
+            shape.fill(Theme.floatFill).overlay(shape.stroke(Color.primary.opacity(0.12), lineWidth: 0.8))
         }
     }
 }

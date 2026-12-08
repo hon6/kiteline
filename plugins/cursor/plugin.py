@@ -476,16 +476,36 @@ def create(kl):
         pane = _term_pane(pid) if pid else None
         return None if not pane or (str(pane).startswith("console:") and not WINDOWS_TESTED) else pane
 
+    def switched_to_grok(path):
+        """cursor-agent 已被自动换成 Grok Build 2.0：链接指到 ~/.grok/bin/agent-host（12-08 Mac 实测：用着用着后台切换，
+        cursor-agent、agent、grok 都链到它，--version 报 grok 2.0.15 [unified]）。这时起的是 Grok，由 Grok Build 插件接手"""
+        real = os.path.realpath(path)
+        if os.path.basename(real).startswith("agent-host") or os.sep + ".grok" + os.sep in real:
+            return True
+        # Windows 不用链接：切换时用 versions\pending-launchers 里的新脚本替换 cursor-agent.cmd（promote-staged.cmd，12-08 Win11 核对）。
+        # 现在的 Cursor 启动脚本里没有 agent-host / .grok 字样，换成 Grok 的会去调 .grok\bin\agent-host.exe
+        if real.lower().endswith((".cmd", ".ps1", ".bat")):
+            try:
+                with open(real, encoding="utf-8", errors="replace") as handle:
+                    text = handle.read(65536).lower()
+                return "agent-host" in text or "\\.grok\\" in text or "/.grok/" in text
+            except OSError:
+                return False
+        return False
+
     def cli_command():
-        """命令行的启动程序：PATH 里的 cursor-agent / agent，没有就用安装脚本的固定位置（Mac、Linux ~/.local/bin，Windows %LOCALAPPDATA%\\cursor-agent）"""
+        """命令行的启动程序：PATH 里的 cursor-agent / agent，没有就用安装脚本的固定位置（Mac、Linux ~/.local/bin，Windows %LOCALAPPDATA%\\cursor-agent）。
+        已换成 Grok 的不算（见 switched_to_grok）"""
         for name in ("cursor-agent", "agent"):
             found = shutil.which(name)
+            if found and switched_to_grok(found):
+                return None
             if found and (name == "cursor-agent" or "cursor-agent" in os.path.realpath(found)):
                 return found
         for path in (os.path.join(kl.HOME, ".local", "bin", "cursor-agent"),
                      os.path.join(os.environ.get("LOCALAPPDATA") or "", "cursor-agent", "cursor-agent.cmd")):
             if os.path.isfile(path):
-                return path
+                return None if switched_to_grok(path) else path
         return None
 
     class Cursor(kl.AgentPlugin):

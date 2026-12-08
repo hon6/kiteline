@@ -14,7 +14,6 @@ struct SettingsDrawer: KLView {
     @Environment(\.openURL) private var openURL
     @AppStorage("appearance") private var appearance = "system"
     @AppStorage(KeepAwake.key) private var keepAwake = true
-    @AppStorage(PeerPrefs.flightsKey) private var flights = true
     @AppStorage(PeerPrefs.cardsKey) private var peerCards = true
     @State private var info = MacInfo()
     @State private var bark = BarkConfig()
@@ -478,8 +477,8 @@ struct SettingsDrawer: KLView {
             Divider()
             DrawerRow(title: L("消息翻译")) { Button { panel = .translate } label: { DrawerPill(Translator.shared.summary) } }
             Divider()
-            DrawerRow(title: L("会话之间的消息"), sub: L("纸鸢传信、对话中的信件")) {
-                Toggle("", isOn: Binding(get: { flights && peerCards }, set: { flights = $0; peerCards = $0 })).labelsHidden().tint(Theme.claude)
+            DrawerRow(title: L("会话之间的消息"), sub: L("对话中的信件")) {
+                Toggle("", isOn: $peerCards).labelsHidden().tint(Theme.claude)
             }
             if let on = info.autoCloseIdle {
                 Divider()

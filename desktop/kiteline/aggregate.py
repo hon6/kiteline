@@ -131,6 +131,13 @@ def projects_refreshing(detail):
         return any(key[1] == kind for key in _PROJECTS_REFRESHING)
 
 
+def _field(reply, field):
+    """要记下的那部分：field 为 "*" 时整个回复"""
+    if field == "*":
+        return dict(reply or {})
+    return reply.get(field) or []
+
+
 def cached_request(cache_key, source, payload, field, timeout, fresh=False):
     """问某台机器、记下结果里的 field；有新鲜的缓存直接用，旧一点的先用着、后台再问一次。当场问失败照常抛错"""
     now = time.time()
@@ -149,7 +156,7 @@ def cached_request(cache_key, source, payload, field, timeout, fresh=False):
                 try:
                     reply = source.request(payload, timeout=timeout)
                     with _PROJECTS_LOCK:
-                        _PROJECTS_CACHE[cache_key] = (time.time(), reply.get(field) or [])
+                        _PROJECTS_CACHE[cache_key] = (time.time(), _field(reply, field))
                     if cache_key[1] == "detail":
                         _save_projects()
                 except Exception:  # noqa: BLE001
@@ -160,7 +167,7 @@ def cached_request(cache_key, source, payload, field, timeout, fresh=False):
             threading.Thread(target=refresh, daemon=True, name="projects-refresh").start()
         return hit[1]
     reply = source.request(payload, timeout=timeout)
-    value = reply.get(field) or []
+    value = _field(reply, field)
     with _PROJECTS_LOCK:
         _PROJECTS_CACHE[cache_key] = (time.time(), value)
     if cache_key[1] == "detail":

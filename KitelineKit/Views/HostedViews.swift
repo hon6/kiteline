@@ -39,7 +39,7 @@ struct HostedTip: KLView {
                 .buttonStyle(.plain)
             }
             .padding(.horizontal, 14).padding(.vertical, 9)
-            .background(.thickMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .background(Theme.thickFloatFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.primary.opacity(0.08), lineWidth: 0.5))
             .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
             .padding(.horizontal, 14)
@@ -80,7 +80,7 @@ struct HostedIssueTip: KLView {
             }
             .padding(.horizontal, 14).padding(.vertical, 10)
             .frame(maxWidth: 560, alignment: .leading)
-            .background(.thickMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .background(Theme.thickFloatFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.primary.opacity(0.08), lineWidth: 0.5))
             .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
             .padding(.horizontal, 14)

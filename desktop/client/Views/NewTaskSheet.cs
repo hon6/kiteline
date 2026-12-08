@@ -58,10 +58,18 @@ public sealed class NewTaskSheet
     string? gitFor;
     bool gitRepo;
     /// 用哪个 agent：除了 Claude Code，还能选这台电脑上装着、可以在后台运行的（GET /api/launchable，按电脑记）。没有可选的就不显示
-    readonly ComboBox agentBox = new() { MinWidth = 150, FontSize = Look.Pt(12), VerticalAlignment = VerticalAlignment.Center, IsVisible = false };
-    readonly Dictionary<string, List<(string Id, string Name, bool ViaUI)>> launchable = [];
+    // 宽度固定：名字长的（「Antigravity（无法新建）」）在框里省略显示，不把下拉框撑出面板；展开的列表和下面那行说明里是全的
+    readonly ComboBox agentBox = new()
+    {
+        Width = 150, FontSize = Look.Pt(12), VerticalAlignment = VerticalAlignment.Center, IsVisible = false,
+        SelectionBoxItemTemplate = new Avalonia.Controls.Templates.FuncDataTemplate<string>((text, _) =>
+            new TextBlock { Text = text, TextTrimming = TextTrimming.CharacterEllipsis }),
+    };
+    /// 每台电脑的 Agent 列表（含 Claude Code，没装的不列；12-08 用户）；Reason 不为空 = 装了却新建不了，列出来注明、选中时说明原因
+    readonly Dictionary<string, List<(string Id, string Name, bool ViaUI, string? Reason)>> launchable = [];
     string? agentsFor;
     HashSet<string> viaUI = [];
+    Dictionary<string, (string Name, string? Reason)> agentInfo = [];
     readonly TextBlock status = Ui.Text("", 11.5, color: "Text2", lines: 2).Wrap();
     readonly Icon warning = Ui.Sym("exclamationmark.triangle", 11.5, "Orange");
     readonly Tap startButton;
@@ -76,6 +84,13 @@ public sealed class NewTaskSheet
 
     /// text：任务内容先填好（待办「创建会话」带进来的，用户看过、改好再开始）
     /// hint：提示词链接里写的项目（目录名、路径或 owner/repo）：只对上一个就选中，几台电脑上都有就筛出来让你挑
+    /// 离屏自测（agent:<id>）：开着的新任务面板里选这家
+    public static void PickAgentForTest(string id)
+    {
+        if (shown?.agentBox.ItemsSource is IEnumerable<ComboBoxItem> items && items.ToList().FindIndex(x => x.Tag as string == id) is var index and >= 0)
+            shown.agentBox.SelectedIndex = index;
+    }
+
     public static void Open((string SourceId, string Cwd)? preset = null, string? text = null, string? hint = null)
     {
         if (shown is not null)
@@ -270,7 +285,7 @@ public sealed class NewTaskSheet
         listOverlay.Content = loading ? new SkeletonView(SkeletonKind.Rows, 4).Margin(12, 10, 12, 0).VAlign(VerticalAlignment.Top) : null;
         if (loading) return;
         if (projects.Count == 0 || shownList.Count == 0)
-            rows.Children.Add(Ui.Text(projects.Count == 0 ? L("暂无使用过 Claude Code 的项目") : L("没有匹配的项目"), 13, color: "Text2").Pad(10, 8));
+            rows.Children.Add(Ui.Text(projects.Count == 0 ? L("暂无项目。") : L("没有匹配的项目"), 13, color: "Text2").Pad(10, 8));
         rows.Children.Add(OtherFolderRow());
     }
 
@@ -348,13 +363,15 @@ public sealed class NewTaskSheet
         new Border { Padding = new Thickness(6, 2), CornerRadius = new CornerRadius(9), Child = Ui.Text(text, 10.5, FontWeight.Medium, color) }.Res(Border.BackgroundProperty, fill);
 
     /// 选了项目、写了字或附了图（只附图时 Claude 收到「请查看我发来的图片」）
-    bool CanStart => !sending && Selected is not null && ((input.Text ?? "").Trim().Length > 0 || attached.Count > 0);
+    bool CanStart => !sending && Selected is not null && BlockedReason is null && ((input.Text ?? "").Trim().Length > 0 || attached.Count > 0);
+    /// 选中的这家新建不了：原因
+    string? BlockedReason => OtherAgent is { } a && agentInfo.TryGetValue(a.Id, out var info) ? info.Reason : null;
     string Timing => timing.Selected;
 
     /// 选了别家 agent（定时任务只做 Claude Code）
     (string Id, string Name)? OtherAgent =>
         Timing == "now" && agentBox.IsVisible && agentBox.SelectedItem is ComboBoxItem { Tag: string id } item && id != "claude-code"
-            ? (id, item.Content as string ?? id) : null;
+            ? (id, agentInfo.TryGetValue(id, out var info) ? info.Name : item.Content as string ?? id) : null;
 
     /// 这个项目是不是 Git 仓库、开关默认开不开（设置开着、这个文件夹没被关掉）
     async void LoadGit(string sourceId, string cwd, string key)
@@ -377,23 +394,33 @@ public sealed class NewTaskSheet
     {
         if (!launchable.ContainsKey(sourceId))
         {
-            List<(string Id, string Name, bool ViaUI)> list = [];
+            List<(string Id, string Name, bool ViaUI, string? Reason)> list = [];
             try
             {
                 var reply = await AppModel.Shared.Api.Get("/api/launchable", new Dictionary<string, string> { ["sourceId"] = sourceId });
+                // 老版本电脑端不说有没有 Claude Code：当有
+                if (reply.Bool("claude") != false) list.Add(("claude-code", "Claude Code", false, null));
                 foreach (var n in reply.Arr("agents") ?? [])
-                    if (n.Str("id") is string id && id.Length > 0 && id != "claude-code") list.Add((id, n.Str("name") ?? id, n.Str("via") == "ui"));
+                    if (n.Str("id") is string id && id.Length > 0 && id != "claude-code") list.Add((id, n.Str("name") ?? id, n.Str("via") == "ui", null));
+                foreach (var n in reply.Arr("unavailable") ?? [])
+                    if (n.Str("id") is string id && id.Length > 0 && !list.Any(a => a.Id == id))
+                    {
+                        var why = (Lang.IsEnglish ? n.Str("reasonEn") : null) is { Length: > 0 } en ? en : n.Str("reason");
+                        list.Add((id, n.Str("name") ?? id, false, string.IsNullOrEmpty(why) ? L("无法从 Kiteline 新建") : why));
+                    }
                 launchable[sourceId] = list;
             }
-            catch (ApiError e) when ((int)e.Status == 404) { launchable[sourceId] = list; }   // 老版本电脑端没有这个接口：只有 Claude Code
+            catch (ApiError e) when ((int)e.Status == 404) { launchable[sourceId] = [("claude-code", "Claude Code", false, null)]; }   // 老版本电脑端没有这个接口：只有 Claude Code
             catch { return; }   // 网络一时不通：不记，换个项目再选回来时再问（不在每次刷新时重问，免得一直发请求）
         }
         if (agentsFor != sourceId) return;
-        var items = new List<ComboBoxItem> { new() { Content = "Claude Code", Tag = "claude-code" } };
-        items.AddRange(launchable[sourceId].Select(a => new ComboBoxItem { Content = a.Name, Tag = a.Id }));
-        viaUI = launchable[sourceId].Where(a => a.ViaUI).Select(a => a.Id).ToHashSet();
+        var rows = launchable[sourceId];
+        var items = rows.Select(a => new ComboBoxItem { Content = a.Reason is null ? a.Name : L("%@（无法新建）", a.Name), Tag = a.Id }).ToList();
+        viaUI = rows.Where(a => a.ViaUI).Select(a => a.Id).ToHashSet();
+        agentInfo = rows.ToDictionary(a => a.Id, a => (a.Name, a.Reason));
         agentBox.ItemsSource = items;
-        agentBox.SelectedIndex = 0;
+        // 默认第一个能新建的（没装 Claude Code 的电脑就不是它）
+        agentBox.SelectedIndex = Math.Max(0, rows.FindIndex(a => a.Reason is null));
         Update();
     }
 
@@ -413,7 +440,7 @@ public sealed class NewTaskSheet
             useGit.IsVisible = false;
             if (project is not null) LoadGit(project.SourceId, project.Cwd, gitKey!);
         }
-        agentBox.IsVisible = Timing == "now" && project is not null && launchable.TryGetValue(project.SourceId, out var choices) && choices.Count > 0;
+        agentBox.IsVisible = Timing == "now" && project is not null && launchable.TryGetValue(project.SourceId, out var choices) && choices.Any(a => a.Id != "claude-code");
         var other = OtherAgent;
         input.Watermark = project is null ? L("请先在上方选择项目")
             : other is { } chosen ? L("请描述需要 %@ 在「%@」中完成的任务", chosen.Name, project.Name) : L("请描述需要 Claude 在「%@」中完成的任务", project.Name);
@@ -430,7 +457,7 @@ public sealed class NewTaskSheet
         {
             warning.IsVisible = false;
             status.Res(TextBlock.ForegroundProperty, "Text2");
-            status.Text = project is null ? "" : other is { } running ? (viaUI.Contains(running.Id) ? L("将在电脑上的 %@ 中新建任务并发送（会短暂切到 %@）", running.Name, running.Name)
+            status.Text = project is null ? "" : BlockedReason is { } blocked ? blocked : other is { } running ? (viaUI.Contains(running.Id) ? L("将在电脑上的 %@ 中新建任务并发送（会短暂切到 %@）", running.Name, running.Name)
                     : L("将在电脑后台运行 %@，可在手机上查看和操作", running.Name))
                 : project.Open || project.Live > 0 ? L("在已打开的 VS Code 窗口里新建会话")
                 : L("将先打开此项目的 VS Code 窗口") + (project.Kind == "ssh" ? L("（Remote-SSH，要十几秒）") : "");

@@ -4,15 +4,19 @@ import KitelineKit
 
 // 顶上那排项目（Mac 新版界面，11-20 反馈：上面的会话组变成项目，点了快速切换项目；展示所有项目，除非用户关掉）。
 // 倒挂在窗口顶边、横跨整个分屏（ChatPanes 的 groupStrip 位置，原来是会话组那一排）。最前面「全部」= 不选项目那一套；
-// 只列用户打开过的项目（11-21），每个一格：文件夹（有会话等确认是橙色、在忙是主题色）、名字、等确认的数；指着出现 ×，关掉后不再列（再打开那个项目时自动回来）。
+// 只列有没关闭的会话、或开着会话详情（标签）的项目，加上正显示的那个（12-08 反馈：项目太多，没打开的不显示；11-21 起是「打开过的都列」，越攒越多）。
+// 每个一格：文件夹（有会话等确认是橙色、在忙是主题色）、名字、等确认的数、×（一直显示，12-08 反馈：要有关闭按钮）；
+// 关掉后不再列，它又开了新会话、或再打开那个项目时自动回来。
 // 点一格 = 切到那个项目：中间的标签整套换成它的（ProjectSpaces），项目栏显示它的会话和文件
 
 @MainActor
 final class ProjectStripState: ObservableObject {
     static let shared = ProjectStripState()
-    /// 用户打开过的项目（项目的 id），存在偏好里：顶上那排只列这些（11-21 反馈：自己打开的项目才显示，原来列出全部项目）
-    @Published private(set) var opened: Set<String> = Set(AppConfig.defaults.stringArray(forKey: "projectStripOpened") ?? [])
-    /// 顶上那排的先后（项目的 id）：同浏览器标签，排好就不动，新打开的排最后（11-22 反馈：顺序不要来回变；原来按最近活动排，
+    /// 点 × 关掉的项目（项目的 id → 关的时候它正在跑的会话）。顶上那排自己列「有没关闭的会话 / 开着会话详情」的项目
+    /// （12-08 反馈：项目太多，只显示这两种，没打开的不显示），关掉的不再列；之后它又开了新会话、或用户打开这个项目时回来。
+    /// 原来是反过来记「打开过的项目」（11-21），打开过一次就一直挂着，越攒越多
+    @Published private(set) var closed: [String: [String]] = (AppConfig.defaults.dictionary(forKey: "projectStripClosed") as? [String: [String]]) ?? [:]
+    /// 顶上那排的先后（项目的 id）：同浏览器标签，排好就不动，新出现的排最后（11-22 反馈：顺序不要来回变；原来按最近活动排，
     /// 哪个项目一有动静就跳到前面，点的时候它还在挪）。头一次没有记录时按当时的最近活动排一次，之后固定
     @Published private(set) var order: [String] = AppConfig.defaults.stringArray(forKey: "projectStripOrder") ?? []
 
@@ -24,22 +28,26 @@ final class ProjectStripState: ObservableObject {
         AppConfig.defaults.set(order, forKey: "projectStripOrder")
     }
 
-    /// 点 × 关掉：不再列
-    func close(_ id: String) {
-        guard opened.contains(id) else { return }
-        opened.remove(id)
-        AppConfig.defaults.set(Array(opened), forKey: "projectStripOpened")
-        // 关掉的也从顺序里拿掉：再打开时排到最后（同浏览器重新打开的标签）
+    /// 关掉后还挡着：关的时候记下的会话之外没有新开的（ids = 合在一起的几个 id）
+    func hides(_ ids: [String], live: [String]) -> Bool {
+        guard let seen = ids.lazy.compactMap({ self.closed[$0] }).first else { return false }
+        return live.allSatisfy(seen.contains)
+    }
+
+    /// 点 × 关掉：不再列，live = 它这时正在跑的会话（这些还在也不再列，有新的才回来）
+    func close(_ id: String, live: [String]) {
+        closed[id] = live
+        AppConfig.defaults.set(closed, forKey: "projectStripClosed")
+        // 关掉的也从顺序里拿掉：再出现时排到最后（同浏览器重新打开的标签）
         order.removeAll { $0 == id }
         AppConfig.defaults.set(order, forKey: "projectStripOrder")
     }
 
-    /// 项目合成一项的 id 换了（见 KitelineModel.followProjectID）：记着的打开、先后跟着换，位置不变
+    /// 项目合成一项的 id 换了（见 KitelineModel.followProjectID）：记着的关掉、先后跟着换，位置不变
     func rename(_ old: String, to new: String) {
-        if opened.contains(old) {
-            opened.remove(old)
-            opened.insert(new)
-            AppConfig.defaults.set(Array(opened), forKey: "projectStripOpened")
+        if let seen = closed.removeValue(forKey: old) {
+            closed[new] = seen
+            AppConfig.defaults.set(closed, forKey: "projectStripClosed")
         }
         if let at = order.firstIndex(of: old) {
             order.removeAll { $0 == new }
@@ -48,11 +56,12 @@ final class ProjectStripState: ObservableObject {
         }
     }
 
-    /// 打开了这个项目（项目列表里点它、打开项目、跳到它的会话）：放进顶上那排
+    /// 打开了这个项目（项目列表里点它、打开项目、跳到它的会话）：关过的不再挡着
     func reopen(_ id: String) {
-        guard !opened.contains(id) else { return }
-        opened.insert(id)
-        AppConfig.defaults.set(Array(opened), forKey: "projectStripOpened")
+        let ids = Set(ProjectsModel.shared.members(id).map(\.id) + [id])
+        guard closed.keys.contains(where: ids.contains) else { return }
+        for key in ids { closed[key] = nil }
+        AppConfig.defaults.set(closed, forKey: "projectStripClosed")
     }
 
     static func install() {
@@ -82,7 +91,7 @@ struct ProjectStrip: KLView {
 
     var klBody: some View {
         // 固定顺序（同浏览器标签，见 ProjectStripState.order）；关掉的不列，当前项目哪怕关过也列
-        let items = ordered()
+        let items = ordered(tabbed: KitelineKit.projectSpaces.tabbed)
         ScrollViewReader { proxy in
             KiteHScroll {
                 HStack(alignment: .top, spacing: 3) {
@@ -102,6 +111,7 @@ struct ProjectStrip: KLView {
                         .contextMenu {
                             Button("关闭") { close(id) }
                             Button("关闭其他项目") { for other in items where other[0].id != id { close(other[0].id) } }
+                            Button("关闭没有会话在跑的项目") { for other in items where projects.live(group: other).isEmpty { close(other[0].id) } }
                             Divider()
                             Button("在此项目中新建会话") { newSession(group) }
                         }
@@ -140,8 +150,14 @@ struct ProjectStrip: KLView {
         }
     }
 
-    private func ordered() -> [[ProjectItem]] {
-        let shown = projects.groups.filter { group in group.contains { state.opened.contains($0.id) } || group[0].id == model.projectPane }
+    /// 顶上列哪些：正显示的项目；有没关闭的会话、或开着标签（会话详情、文件）的项目——点 × 关掉的除外
+    private func ordered(tabbed: Set<String>) -> [[ProjectItem]] {
+        let shown = projects.groups.filter { group in
+            if group.contains(where: { $0.id == model.projectPane }) { return true }
+            let live = projects.live(group: group).map(\.id)
+            guard !live.isEmpty || group.contains(where: { tabbed.contains($0.id) }) else { return false }
+            return !state.hides(group.map(\.id), live: live)
+        }
         let rank = Dictionary(state.order.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
         // 排过的按记下的先后；还没排过的（头一次、刚打开的）先按最近活动接在后面，随后 adopt 记下来就固定了
         let keyed: [(group: [ProjectItem], rank: Int, at: Double)] = shown.map { group in
@@ -171,12 +187,17 @@ struct ProjectStrip: KLView {
 
     /// 关掉一个项目：不再列；正显示的就是它的话切到旁边那个（没有就「全部」），它那一套标签扔掉
     private func close(_ id: String) {
-        state.close(id)
-        if model.projectPane == id {
-            let rest = projects.groups.map { $0[0].id }.filter { state.opened.contains($0) }
-            model.projectPane = rest.first
+        let group = projects.members(id)
+        let before = ordered(tabbed: KitelineKit.projectSpaces.tabbed).map { $0[0].id }
+        state.close(id, live: projects.live(group: group).map(\.id))
+        if group.contains(where: { $0.id == model.projectPane }) || model.projectPane == id {
+            // 切到右边那个（没有就左边那个，都没有回「全部」），同浏览器关标签
+            let at = before.firstIndex(of: id) ?? 0
+            let rest = before.filter { $0 != id }
+            model.projectPane = rest.isEmpty ? nil : rest[min(at, rest.count - 1)]
         }
-        KitelineKit.projectSpaces.forget(id)
+        // 正显示的那套要等切走后（下一轮）才扔得掉（forget 不扔正显示的）
+        DispatchQueue.main.async { KitelineKit.projectSpaces.forget(id) }
     }
 
     private func newSession(_ group: [ProjectItem]) {
@@ -222,15 +243,14 @@ private struct ProjectStripTab: KLView {
                     .background(Color.tarsOrange, in: Capsule())
             }
             if closable {
-                // × 一直占着位置，只在指着 / 当前项目时显示（指着时不改宽度，见侧栏转盘那次的教训）
+                // × 一直显示（12-08 反馈：要有关闭按钮；原来只在指着时出来，看不出能关），平时淡一点，指着 / 当前项目时清楚
                 Button(action: close) {
                     Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary)
                         .frame(width: 14, height: 14).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .opacity(hovering || active ? 1 : 0)
-                .allowsHitTesting(hovering || active)
-                .help(L("关闭（不在这一排显示，打开这个项目时会回来）"))
+                .opacity(hovering || active ? 1 : 0.55)
+                .help(L("关闭（不在这一排显示，开了新会话或再打开这个项目时会回来）"))
             }
         }
         .padding(.leading, SideMetric.pad).padding(.trailing, closable ? 4 : SideMetric.pad)

@@ -39,7 +39,7 @@ import zipfile
 
 from . import config, i18n, log
 
-CHECK_EVERY = 3600          # 每小时查一次：发版后各端一小时内就会出绿色箭头（latest.json 才几百字节）
+CHECK_EVERY = float(os.environ.get("KITELINE_UPDATE_EVERY") or 3600)   # 每小时查一次（测试时可缩短）：发版后各端一小时内就会出绿色箭头（latest.json 才几百字节）
 FIRST_CHECK = 30
 SNOOZE = 24 * 3600          # 弹过（点了「以后再说」）之后多久再自动弹
 STORE_EVERY = 6 * 3600      # App Store 上的 iPhone 版六小时问一次
@@ -222,11 +222,15 @@ class Updater:
         threading.Thread(target=self._idle_loop, daemon=True, name="updater-idle").start()
 
     def _loop(self):
+        # 「每小时」按墙上时间算：time.sleep 在 Linux（单调时钟）和 Windows 上都不含睡眠 / 休眠的时间，
+        # 常合盖的电脑要醒着累计满一小时才查一次（12-08 Mac 上实际碰到两天没发现新版本）。每分钟看一眼离上次查过了多久
         time.sleep(FIRST_CHECK)
+        last = 0.0
         while True:
-            if self.phase in ("idle", "none", "available", "error"):
+            if time.time() - last >= CHECK_EVERY and self.phase in ("idle", "none", "available", "error"):
+                last = time.time()
                 self.check()
-            time.sleep(CHECK_EVERY)
+            time.sleep(min(60, CHECK_EVERY))
 
     def _idle_loop(self):
         """每分钟：自动更新开着、发现了新版本还没下的 → 后台下载（设置里刚打开自动更新也走这里）；装好了 → 看空不空闲，空闲就重启"""

@@ -94,7 +94,7 @@ enum ConfigKey: String, CodingKey {
     case id, name, kind, enabled, pathPrefixes, hostedOn
     case sshHost, sshPort, sshIdentityFile, remotePython, remoteWatcherPath, peerId, peerSource
     // 手机访问
-    case port, bindAddress, token, publicURL, submitOnSend, installAgentSkill, installTestSkill, installTodoSkill, installStageSkill, installOpenCodePlugin
+    case port, bindAddress, token, publicURL, submitOnSend, installAgentSkill, installTestSkill, installTodoSkill, installStageSkill, installOpenCodePlugin, skillsAsked, installBridgeMod, installUsageMod
     case shrinkAgentImages, compactWindow
     case browserOn, browserMax, browserIdle, browserRecord
     case deviceMax, deviceIdle
@@ -130,6 +130,13 @@ struct MobileConfig: Codable, Equatable {
     var installStageSkill: Bool = true
     /// 每台机器上装了 OpenCode 的，自动给它装 Kiteline 插件（手机才看得到、操作得了 OpenCode 的会话）；关掉时 watcher 会删掉装过的
     var installOpenCodePlugin: Bool = true
+    /// 新手引导里是否问过「要不要给 agent 装技能」。全新安装为 false（上面四个技能也都先关着，等用户在引导里自己勾选）；
+    /// 配置里没有这一项的是升级上来的老用户：保持原来的开关、不再追问
+    var skillsAsked: Bool = true
+    /// Claude Code 的后台送达插件（mod「kiteline」）：手机发的消息、中断、确认直接交给会话进程，不切前台。12-08 起由用户勾选，关了走前台送达
+    var installBridgeMod: Bool = true
+    /// Claude Code 的额度记录插件（mod「kiteline-usage」）：每次回复后记下 5 小时 / 每周额度。关了看不到 Claude Code 的订阅额度
+    var installUsageMod: Bool = true
     /// 节省 token：agent 读到的大图先缩小到长边 1280 再给模型看（同一张图再读一次给原图）。默认关
     var shrinkAgentImages: Bool = false
     /// 节省 token：上下文到多少 token 就自动整理（写 Claude Code 自带的 autoCompactWindow）；0 = 不设，按 Claude Code 默认
@@ -284,6 +291,9 @@ struct MobileConfig: Codable, Equatable {
         installTodoSkill = flag(.installTodoSkill, true)
         installStageSkill = flag(.installStageSkill, true)
         installOpenCodePlugin = flag(.installOpenCodePlugin, true)
+        skillsAsked = flag(.skillsAsked, true)
+        installBridgeMod = flag(.installBridgeMod, true)
+        installUsageMod = flag(.installUsageMod, true)
         shrinkAgentImages = flag(.shrinkAgentImages, false)
         let window = (try? c.decodeIfPresent(Int.self, forKey: .compactWindow)) ?? nil ?? 0
         compactWindow = [200_000, 300_000, 400_000].contains(window) ? window : 0
@@ -479,6 +489,14 @@ struct AppConfig: Codable {
             return config
         }
         var fresh = AppConfig()
+        // 全新安装：不替用户做主，四个技能、两个 Claude Code 插件先都不装，新手引导里让他自己勾选（OpenCode 插件在「插件」页单独管，不在此列）
+        fresh.mobile.skillsAsked = false
+        fresh.mobile.installAgentSkill = false
+        fresh.mobile.installTestSkill = false
+        fresh.mobile.installTodoSkill = false
+        fresh.mobile.installStageSkill = false
+        fresh.mobile.installBridgeMod = false
+        fresh.mobile.installUsageMod = false
         fresh.mobile.token = MobileConfig.makeToken()
         fresh.jumpBackURI = detectJumpBackURI()
         fresh.save()

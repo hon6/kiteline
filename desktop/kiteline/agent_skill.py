@@ -19,6 +19,10 @@ ENABLED = True
 TEST_ENABLED = True
 TODO_ENABLED = True
 STAGE_ENABLED = True
+# Claude Code 的两个插件（后台送达 mod「kiteline」、额度记录 mod「kiteline-usage」）：12-08 起由用户勾选。
+# 关了在技能列表里带 nobridge / nousage，watcher 按标记删掉（老版本电脑端不带标记 = 照旧装）
+BRIDGE_MOD = True
+USAGE_MOD = True
 # 节省 token（设置里同名分组，都默认关）：图片先缩小再给 agent 看；上下文到多少 token 自动整理（0 = 不设）。
 # 和技能同一条通道带给 watcher（images、compact:<N>，见 ccpulse-watch.py 的 sync_savers）
 SHRINK_IMAGES = False
@@ -88,7 +92,8 @@ def skill_ids():
     # 在会话终端里跑命令（term run）、用 Kiteline 的浏览器（browser，也让 Playwright MCP 连它）跟着主技能开关：不另设开关
     return [name for name, on in (("screenshots", ENABLED), ("terminal", ENABLED), ("browser", ENABLED), ("playwright", TEST_ENABLED), ("todos", TODO_ENABLED),
                                                  ("stages", STAGE_ENABLED), ("images", SHRINK_IMAGES),
-                                                 ("compact:%d" % COMPACT_WINDOW, COMPACT_WINDOW > 0), ("git", GIT_AUTO)) if on]
+                                                 ("compact:%d" % COMPACT_WINDOW, COMPACT_WINDOW > 0), ("git", GIT_AUTO),
+                                                 ("nobridge", not BRIDGE_MOD), ("nousage", not USAGE_MOD)) if on]
 
 
 def _quote(path):

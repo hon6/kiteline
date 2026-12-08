@@ -71,34 +71,6 @@ public static class KiteMark
         return acc;
     }
 
-    /// 燕尾根（摆动绕这里转）、两根提线的上下端
-    public static readonly Point TailLeftRoot = new(179, 150), TailDownRoot = new(186, 153);
-    static readonly Point BridleTop = new(232, 84), BridleBottom = new(200, 138);
-    static readonly Dictionary<int, (Geometry, Geometry, Geometry)> LayerCache = new();
-
-    /// 顶上飞的纸鸢分三层（同 Mac 版 KiteFlightView）：两条燕尾各自摆，其余一层。
-    /// 燕尾根上先挖出身子、近翅压在上面的那圈细缝，叠上去和整只画的一样；bridle = 提线粗细（格子单位）：
-    /// 两根提线连到结，压在纸鸢身上的那段挖空、身外画成线的颜色（异或）
-    public static (Geometry TailLeft, Geometry TailDown, Geometry Others) Layers(double bridle)
-    {
-        var key = (int)Math.Round(bridle * 100);
-        if (LayerCache.TryGetValue(key, out var cached)) return cached;
-        var gaps = Union(Stroke(Body, 4.5), Stroke(NearFan, 3.6));
-        var rest = Build(null, true, 1);
-        var bridleLine = new StreamGeometry();
-        using (var ctx = bridleLine.Open())
-        {
-            ctx.BeginFigure(BridleTop, false);
-            ctx.LineTo(Knot);
-            ctx.LineTo(BridleBottom);
-            ctx.EndFigure(false);
-        }
-        var line = Union(Stroke(bridleLine, bridle), Circle(Knot.X, Knot.Y, bridle * 1.2));
-        var layers = ((Geometry)Minus(TailLeft, gaps), (Geometry)Minus(TailDown, gaps), (Geometry)new CombinedGeometry(GeometryCombineMode.Xor, rest, line));
-        LayerCache[key] = layers;
-        return layers;
-    }
-
     /// 从 tails（可以没有）开始叠上各部件、挖出镂空；u = 一个格子单位多少像素
     static Geometry Build(Geometry? tails, bool full, double u)
     {

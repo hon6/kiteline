@@ -426,7 +426,7 @@ struct ProjectsView: KLView {
                         }
                 }
                 if model.shown.isEmpty && !model.loading {
-                    Text(model.projects.isEmpty ? "暂无使用过 Claude Code 的项目。" : "没有符合条件的项目。").foregroundStyle(.secondary)
+                    Text(model.projects.isEmpty ? "暂无项目。" : "没有符合条件的项目。").foregroundStyle(.secondary)
                 }
                 ForEach(model.errors, id: \.self) { Label(ServerLang.ui($0), systemImage: "exclamationmark.triangle").font(.app(size: 11.5)).foregroundStyle(.secondary) }
                 HiddenProjectsSection(model: model)

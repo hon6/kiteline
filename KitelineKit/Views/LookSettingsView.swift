@@ -4,7 +4,6 @@ import SwiftUI
 /// 设置 → 外观 → 主题色、字体、字号（只改这台 iPhone；Mac、网页版、Apple Watch 各自在设置里改）
 struct LookSettingsView: KLView {
     @State private var look = Look.shared
-    @AppStorage(HomeKite.key) private var homeKite = true
     @AppStorage(PadStatusBar.key) private var padStatusBar = false
 
     var klBody: some View {
@@ -54,13 +53,6 @@ struct LookSettingsView: KLView {
                 Text("字号").font(.sectionHeader)
             } footer: { Group {
                     Text(look.sizeID == LookSize.system ? "跟随 iPhone「设置 → 显示与亮度 → 文字大小」。" : "仅调整 Kiteline 内的文字，不影响其他 App。")
-                }
-                .font(.ui(.footnote))
-            }
-            Section {
-                Toggle("首页顶部的纸鸢", isOn: $homeKite)
-            } footer: { Group {
-                    Text("在会话列表顶部飞行的纸鸢标志。列表滚动或搜索时自动隐去；开启「减弱动态效果」时保持静止。")
                 }
                 .font(.ui(.footnote))
             }

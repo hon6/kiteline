@@ -874,6 +874,13 @@ public final class ChatPanes: KLObservable {
     /// 现在的分屏（怎么分、每块开着哪些标签、比例、当前块）存成一份：切到别的项目前存下
     func layout() -> Data? { try? JSONEncoder().encode(Saved(root: Self.stored(root), focus: focusID)) }
 
+    /// 存着的一份分屏里开着的标签（读不出来就是空的）
+    static func tabs(in data: Data) -> [String] {
+        guard let saved = try? JSONDecoder().decode(Saved.self, from: data) else { return [] }
+        func walk(_ item: Stored) -> [String] { (item.tabs ?? item.key.map { [$0] } ?? []) + (item.items ?? []).flatMap(walk) }
+        return walk(saved.root)
+    }
+
     /// 存着的一份分屏里把标签 old 换成 new（位置不动）；这份里没有 old 就返回 nil。
     /// 新会话草稿发出后切到了别的项目：那个项目的一套已经存起来了，会话要接到存着的那套里
     static func layout(_ data: Data, replacing old: String, with new: String) -> Data? {
@@ -1424,7 +1431,7 @@ public struct SessionCard: KLView {
         }
         .padding(12)
         .frame(width: 260, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(Theme.floatFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(0.08)))
         .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
     }
@@ -1936,10 +1943,10 @@ private struct SidebarHandle: KLView {
 
     /// iOS 26 起是可交互的液态玻璃；iOS 18 是厚一点的磨砂 + 上沿高光细边（薄磨砂在浅色标题条上几乎看不出来）
     @ViewBuilder private var glass: some View {
-        if #available(iOS 26.0, *) {
+        if #available(iOS 26.0, *), Theme.liquidGlass {
             Capsule().fill(.clear).glassEffect(.regular.interactive(), in: Capsule())
         } else {
-            Capsule().fill(.regularMaterial)
+            Capsule().fill(Theme.floatFill)
                 .overlay(Capsule().strokeBorder(LinearGradient(colors: [.white.opacity(0.9), .white.opacity(0.15)], startPoint: .top, endPoint: .bottom),
                                                 lineWidth: 0.8))
         }
@@ -2402,8 +2409,6 @@ private struct PaneTab: KLView {
         .modifier(TabDragGesture(key: key, pane: pane, panes: panes))
         // 会话拖到这个标签上：落在左半边插到它前面，右半边插到后面（同浏览器排标签顺序）
         .klOnGeometryChange(for: CGFloat.self) { $0.size.width } action: { tabWidth = $0 }
-        // 会话之间互发消息时，纸鸢在分屏的标签之间飞（见 PeerStage）
-        .peerAnchor(key ?? "", tab: true)
         .onDrop(of: [PaneDrag.type], delegate: TabDropDelegate(key: key, pane: pane, panes: panes, width: tabWidth, gap: $dropGap))
         .overlay(alignment: gap == .after ? .trailing : .leading) {
             if gap != nil {
@@ -3298,7 +3303,7 @@ private struct DividerHandle: KLView {
                     Circle().fill(Theme.chatBackground)
                     Circle().fill(Theme.claude.opacity(0.16))
                 } else {
-                    Circle().fill(.regularMaterial)
+                    Circle().fill(Theme.floatFill)
                 }
             }
             .overlay(Circle().strokeBorder(active ? Theme.claude.opacity(0.6) : Color.primary.opacity(0.14), lineWidth: 1))

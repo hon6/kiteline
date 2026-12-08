@@ -5,21 +5,17 @@ import KitelineKit
 /// 主题、字体、字号的表在 KitelineKit/Views/Look.swift，和 iPhone App 共用
 /// 设置 → 通用 → 会话之间的消息：几样效果各自开关（存的键和 iPhone 一样，见 KitelineKit/Model/Peers.swift 的 PeerPrefs）
 struct PeerSection: KLView {
-    @AppStorage("peerFlights") private var flights = true
-    @AppStorage("peerLanes") private var lanes = true
     @AppStorage("peerCards") private var cards = true
     @AppStorage("peerRopes") private var ropes = true
 
     var klBody: some View {
         Section {
-            Toggle("纸鸢传信：纸鸢从发信会话飞到收信会话", isOn: $flights)
-            Toggle("风筝线：流动的虚线连起最近 15 分钟有往来的会话", isOn: $lanes)
             Toggle("对话中显示「致 / 来自」某会话的信件", isOn: $cards)
             Toggle("信绳：分屏中同一封信的两张信件用绳子连起", isOn: $ropes).disabled(!cards)
         } header: {
             Text("会话之间的消息")
         } footer: {
-            Text("会话之间用 SendMessage 互发消息时显示。会话开在分屏中时，纸鸢在标签之间飞；信绳平时较淡，鼠标移到信件或绳子上时变得明显，按住绳子可以拖动。")
+            Text("会话之间用 SendMessage 互发消息时显示。信绳平时较淡，鼠标移到信件或绳子上时变得明显，按住绳子可以拖动。")
                 .font(.app(size: 11)).foregroundStyle(.secondary)
         }
     }
@@ -28,7 +24,6 @@ struct PeerSection: KLView {
 struct LookSection: KLView {
     @State private var appearance = AppAppearance.current
     @State private var look = Look.shared
-    @State private var kite = KiteOverlay.enabled
 
     var klBody: some View {
         Section {
@@ -57,8 +52,6 @@ struct LookSection: KLView {
                 }
             }
             .padding(.vertical, 2)
-            Toggle("主窗口顶部的纸鸢", isOn: $kite)
-                .klOnChange(of: kite) { _, value in KiteOverlay.enabled = value }
             VStack(alignment: .leading, spacing: 10) {
                 Text("主题色")
                 LookThemePicker(selection: $look.themeID, diameter: 28, columns: 8)

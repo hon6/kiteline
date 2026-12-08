@@ -46,6 +46,11 @@ DEFAULT_MOBILE = {
     "installTestSkill": True,     # 网页测试报告技能
     "installTodoSkill": True,     # 待办与关键信息技能
     "installStageSkill": True,    # 任务阶段技能（会话列表的「2/4 开发中」）
+    # 新手引导里问过「要不要给 agent 装技能」没有。全新安装（没有配置文件）是 False，上面四个技能也先关着，等用户在引导里自己勾选；
+    # 配置里没有这一项的是升级上来的老用户：保持原来的开关、不再追问（12-08 GitHub #8）
+    "skillsAsked": True,
+    "installBridgeMod": True,     # Claude Code 后台送达插件（关了走前台送达）
+    "installUsageMod": True,      # Claude Code 额度记录插件（关了看不到 Claude Code 的订阅额度）
     "installOpenCodePlugin": True,
     "shrinkAgentImages": False,   # 节省 token：agent 读到的大图先缩小到长边 1280 再给模型看（默认关）
     "compactWindow": 0,           # 节省 token：上下文到多少 token 自动整理（Claude Code 的 autoCompactWindow）；0 = 不设
@@ -180,9 +185,14 @@ class Config:
         self._lock = threading.RLock()
         restrict_dir()
         self._file = path("config.json")
+        fresh = not os.path.exists(self._file)
         raw = read_json(self._file, {})
         mobile = dict(DEFAULT_MOBILE)
         mobile.update({k: v for k, v in (raw.get("mobile") or {}).items() if k in DEFAULT_MOBILE})
+        if fresh:
+            # 全新安装：不替用户做主，四个技能先都不装，新手引导里让他自己勾选
+            mobile.update(skillsAsked=False, installAgentSkill=False, installTestSkill=False, installTodoSkill=False, installStageSkill=False,
+                          installBridgeMod=False, installUsageMod=False)
         watch = dict(DEFAULT_WATCH)
         watch.update({k: v for k, v in (mobile.get("watch") or {}).items() if k in DEFAULT_WATCH})
         mobile["watch"] = watch

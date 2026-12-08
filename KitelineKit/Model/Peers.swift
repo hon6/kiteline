@@ -45,25 +45,11 @@ struct PeersEvent: Decodable {
     var backfill: Bool?
 }
 
-/// 列表上正在飞的一只纸鸢（发出一条消息时放一次）
-struct PeerFlight: Identifiable, Hashable {
-    let id: String
-    let from: String?
-    let to: String?
-    let toLabel: String
-    let start: Date
-    static let duration: TimeInterval = 1.5
-}
-
 /// 用户可选的几样效果（设置 → 外观 → 会话之间的消息）；iPhone、Mac 各存各的
 enum PeerPrefs {
-    static let flightsKey = "peerFlights"
-    static let lanesKey = "peerLanes"
     static let cardsKey = "peerCards"
     /// 分屏里同一封信的两张卡片用绳子连起（见 Views/PeerRopes.swift）
     static let ropesKey = "peerRopes"
-    static var flights: Bool { UserDefaults.standard.object(forKey: flightsKey) as? Bool ?? true }
-    static var lanes: Bool { UserDefaults.standard.object(forKey: lanesKey) as? Bool ?? true }
     static var cards: Bool { UserDefaults.standard.object(forKey: cardsKey) as? Bool ?? true }
 }
 
@@ -72,44 +58,17 @@ enum PeerPrefs {
 final class PeerBoard: KLObservable {
     let _klRegistrar = KLRegistrar.make()
     @Tracked private(set) var links: [String: PeerLink] = [:]
-    @Tracked private(set) var flights: [PeerFlight] = []
-    /// 收信那一行闪一下（对方读到了）：会话 key → 什么时候
-    @Tracked private(set) var pulses: [String: Date] = [:]
     /// 发出那一步的工具调用 id → 正式的往来 id（对话里的卡片按工具调用找状态）
     private var aliases: [String: String] = [:]
 
-    /// 截图版逐帧看纸鸢：TARS_DEMO_FLIGHT=0～1，纸鸢停在这个位置、不飞走（正式 App 里没有）
-    var frozen: Double? {
-        #if SNAPSHOT
-        ProcessInfo.processInfo.environment["TARS_DEMO_FLIGHT"].flatMap(Double.init)
-        #else
-        nil
-        #endif
-    }
-
-    /// 电脑推来一批（backfill = 刚连上补齐的旧往来：只记，不放动画）
+    /// 电脑推来一批（backfill = 刚连上补齐的旧往来）。会话列表上的纸鸢、风筝线 12-08 已去掉（列表要流畅），这里只记账
     func receive(_ batch: [PeerLink], backfill: Bool) {
-        let now = Date().timeIntervalSince1970 * 1000
         for link in batch {
-            var known = links[link.id] != nil
             if let was = link.was {
-                if links.removeValue(forKey: was) != nil { known = true }
+                links.removeValue(forKey: was)
                 if was.hasPrefix("t:") { aliases[String(was.dropFirst(2))] = link.id }
             }
-            let before = links[link.id]
             links[link.id] = link
-            guard !backfill else { continue }
-            // 刚发出的（半分钟内）：放一只纸鸢；对方刚读到：收信那行闪一下
-            if !known, let sent = link.sentAt, now - sent < 30_000, PeerPrefs.flights {
-                fly(link)
-            }
-            if before?.readAt == nil, let read = link.readAt, now - read < 30_000, let to = link.to {
-                pulses[to] = Date()
-                Task { @MainActor [weak self] in
-                    try? await Task.sleep(seconds: 2)
-                    if let at = self?.pulses[to], Date().timeIntervalSince(at) >= 1.9 { self?.pulses[to] = nil }
-                }
-            }
         }
         prune()
     }
@@ -134,42 +93,10 @@ final class PeerBoard: KLObservable {
         return links.values.filter { $0.from == to && $0.to == from && $0.stamp > link.stamp }.min { $0.stamp < $1.stamp }
     }
 
-    /// 最近 window 毫秒内的往来按方向归并（谁发给谁一条）：风筝线一个方向一条，新的在前
-    func recentDirections(within window: Double, now: Double = Date().timeIntervalSince1970 * 1000) -> [PeerDirection] {
-        var out: [String: PeerDirection] = [:]
-        for link in links.values where now - link.stamp < window {
-            guard let from = link.from, let to = link.to, from != to else { continue }
-            var direction = out[from + ">" + to] ?? PeerDirection(from: from, to: to)
-            direction.last = max(direction.last, link.stamp)
-            direction.count += 1
-            out[from + ">" + to] = direction
-        }
-        return out.values.sorted { $0.last > $1.last }
-    }
-
-    private func fly(_ link: PeerLink) {
-        let flight = PeerFlight(id: link.id + "-" + UUID().uuidString.prefix(4), from: link.from, to: link.to,
-                                toLabel: link.toTitle ?? link.toName ?? L("其他会话"), start: Date())
-        flights.append(flight)
-        guard frozen == nil else { return }
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(seconds: PeerFlight.duration + 2.2)
-            self?.flights.removeAll { $0.id == flight.id }
-        }
-    }
-
     private func prune() {
         let cutoff = Date().timeIntervalSince1970 * 1000 - 2 * 86_400_000
         if links.count > 400 { links = links.filter { $0.value.stamp >= cutoff } }
     }
-}
-
-/// 一个方向上的往来：from 发给 to 的最近一次、一共几条
-struct PeerDirection: Hashable {
-    var from: String
-    var to: String
-    var last: Double = 0
-    var count = 0
 }
 
 extension AppModel {

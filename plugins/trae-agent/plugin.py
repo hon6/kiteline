@@ -73,9 +73,10 @@ def create(kl):
                 rows.append((int(parts[0]), " ".join(parts[6:]), started))
         found = []
         for pid, command, started in rows:
-            if "trae-cli" not in command or " interactive" not in command:
-                continue
-            if not re.search(r"(^|[/\\])trae-cli(\.exe)?[\"']?(\s|$)", command.split(" interactive")[0] + " "):
+            if "trae-cli" not in command.lower() or " interactive" not in command or " console-run " in command:
+                continue   # console-run：Kiteline 在 Windows 上开控制台窗口的包装进程，命令行里也带着 trae-cli interactive
+            # Windows 上 Kiteline 按 shutil.which 找到的路径起，扩展名是大写的 trae-cli.EXE（12-08 Win11）：不分大小写
+            if not re.search(r"(^|[/\\])trae-cli(\.exe)?[\"']?(\s|$)", command.split(" interactive")[0] + " ", re.I):
                 continue
             explicit = re.search(r"(?:-t|--trajectory-file)[ =](\S+)", command)
             cwd = process_cwd(pid)
@@ -83,20 +84,27 @@ def create(kl):
                           launcher_rank(pid, cwd, command)))
         # Windows 的虚拟环境启动器会套两层：trae-cli.exe → venv 的 python → 系统 python，三个进程的命令行里都有 trae-cli interactive（12-01 Win11 实测）。
         # 同样参数、同一秒起来的合成一个，留最里层、真正干活的那个（进程号大小不可靠，Windows 的进程号不按先后分配）
-        merged = {}
-        for row in found:
-            key = (row[4], int(row[3] or 0)) if os.name == "nt" else row[0]
-            if key not in merged or row[5] > merged[key][5]:
-                merged[key] = row
-        return [row[:4] for row in merged.values()]
+        # 几层不一定落在同一秒（12-08 Win11 一键安装的 uv 版）：同样参数、前后 3 秒内起来的都算同一个
+        merged = []
+        for row in sorted(found, key=lambda r: r[3] or 0):
+            same = next((i for i, kept in enumerate(merged) if os.name == "nt" and kept[4] == row[4]
+                         and abs((kept[3] or 0) - (row[3] or 0)) <= 3), None)
+            if same is None:
+                merged.append(row)
+            elif row[5] > merged[same][5]:
+                merged[same] = row
+        return [row[:4] for row in merged]
 
     def launcher_rank(pid, cwd, command):
-        """同一条命令的几层进程里谁是真正干活的：外层启动器的工作目录是临时目录、程序在 venv 的 Scripts 下（12-01 Win11 实测），排后面"""
+        """同一条命令的几层进程里谁是真正干活的：外层启动器的工作目录是临时目录、程序在 venv 的 Scripts 下（12-01 Win11 实测），排后面。
+        uv tool 装的（一键安装）是 .local\\bin\\trae-cli.exe 小启动器 → 工具 venv 的 Scripts\\python.exe → 真正的 python.exe，三层工作目录都是项目目录（12-08 Win11）：
+        先比是不是 python.exe，再比在不在 Scripts 下"""
         temp = os.path.normcase(os.path.abspath(os.environ.get("TEMP") or os.environ.get("TMP") or "\\nonexistent"))
         in_temp = bool(cwd) and os.path.normcase(os.path.abspath(cwd)).startswith(temp)
         exe = command.strip().split('"')[1] if command.strip().startswith('"') else (command.split() or [""])[0]
         in_scripts = os.path.basename(os.path.dirname(exe)).lower() == "scripts"
-        return (not in_temp, not in_scripts, pid)
+        is_python = os.path.basename(exe).lower().startswith("python")
+        return (not in_temp, is_python, not in_scripts, pid)
 
     def process_cwd(pid):
         if hasattr(kl, "process_cwd"):   # 中台的跨平台版（HOST_CAPS proc.cwd，Windows 读 PEB）

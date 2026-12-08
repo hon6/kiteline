@@ -480,8 +480,9 @@ public sealed partial class AppModel : ObservableObject
             chat.Retrying = false;
             chat.Failed = false;
             historyTries.Remove(key);
-            chat.Add(items);
+            // 要补缺口时先取齐再连同最新一页一次放上去：一页页插入会让对话连续重排、跳好几下（12-08）
             if (known is long have && (page.Bool("hasMore") ?? false)) await FillGap(key, items, have);
+            else chat.Add(items);
         }
         catch (Exception e)
         {
@@ -503,12 +504,14 @@ public sealed partial class AppModel : ObservableObject
     async Task FillGap(string key, List<ChatItem> latest, long known)
     {
         static List<long> Lines(IEnumerable<ChatItem> list) => list.Where(i => !i.Id.StartsWith('o') && i.Offset > 0).Select(i => i.Offset).ToList();
-        var first = Lines(latest);
-        if (first.Count == 0) return;
-        var cursor = first.Min();
-        if (cursor <= known) return;
-        var cursorTs = latest.Select(i => i.Ts).Where(t => t is not null).Min();
         var chat = Chat(key);
+        // 补到的先攒着，结束时和最新一页一起放上去（只重排一次）
+        var all = new List<ChatItem>(latest);
+        var first = Lines(latest);
+        if (first.Count == 0) { chat.Add(all); return; }
+        var cursor = first.Min();
+        if (cursor <= known) { chat.Add(all); return; }
+        var cursorTs = latest.Select(i => i.Ts).Where(t => t is not null).Min();
         for (var round = 0; round < 8; round++)
         {
             var query = new Dictionary<string, string> { ["key"] = key, ["limit"] = "200", ["before"] = cursor.ToString() };
@@ -517,15 +520,16 @@ public sealed partial class AppModel : ObservableObject
             try { page = await Api.Get("/api/history", query); }
             catch { break; }
             var items = page.Arr("items").Items().Select(ChatItem.Parse).OfType<ChatItem>().ToList();
-            chat.Add(items);
+            all.AddRange(items);
             var got = Lines(items);
-            if (got.Count == 0) return;   // 前面没有内容了（中间只隔着不显示的行）：本来就接得上
+            if (got.Count == 0) { chat.Add(all); return; }   // 前面没有内容了（中间只隔着不显示的行）：本来就接得上
             var oldest = got.Min();
             if (oldest >= cursor) break;
-            if (oldest <= known || !(page.Bool("hasMore") ?? false)) return;
+            if (oldest <= known || !(page.Bool("hasMore") ?? false)) { chat.Add(all); return; }
             cursor = oldest;
             cursorTs = items.Select(i => i.Ts).Where(t => t is not null).Min() ?? cursorTs;
         }
+        chat.Add(all);
         chat.DropBefore(cursor);
     }
 

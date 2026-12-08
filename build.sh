@@ -42,6 +42,9 @@ echo "==> 清理旧产物"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
+echo "==> 同步 watcher 分文件（remote/watch/ ↔ watcher/kiteline-watch.py，见 tools/watch_build.py）"
+python3 "$ROOT/tools/watch_build.py" || { echo "    watcher 分文件和单文件有冲突，先处理（提示见上）"; exit 1; }
+
 echo "==> 校验 watcher 版本一致性"
 PY_VER=$(grep -m1 -o 'WATCHER_VERSION = "[^"]*"' watcher/kiteline-watch.py | sed 's/.*"\(.*\)"/\1/')
 SWIFT_VER=$(grep -m1 -o 'watcherScriptVersion = "[^"]*"' Sources/AppVersion.swift | sed 's/.*"\(.*\)"/\1/')

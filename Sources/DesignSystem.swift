@@ -2,22 +2,22 @@ import AppKit
 import SwiftUI
 import KitelineKit
 
-// Kiteline 的界面基础件：液态玻璃（macOS 26+ 原生，低版本退回毛玻璃）、状态色、头像、菜单栏图标。
+// Kiteline 的界面基础件：卡片底（12-08 起不透明）、状态色、头像、菜单栏图标。
 
-// MARK: - 液态玻璃
+// MARK: - 卡片底（原液态玻璃）
 
 extension View {
-    /// 玻璃底：macOS 26 起用系统液态玻璃，之前的系统用毛玻璃材质
-    @ViewBuilder
+    /// 卡片底（名字沿用）：不透明
     func tarsGlass(cornerRadius: CGFloat = 16, tint: Color? = nil, interactive: Bool = false) -> some View {
-        if #available(macOS 26.0, *) {
-            let base: Glass = tint.map { Glass.regular.tint($0) } ?? .regular
-            self.glassEffect(interactive ? base.interactive() : base, in: .rect(cornerRadius: cornerRadius))
-        } else {
-            self.background(.regularMaterial, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .hairlineBorder(Color.white.opacity(0.12)))
+        // 12-08 起不透明（原来 macOS 26 用液态玻璃、老系统用材质，都要实时模糊后面的内容，占显卡）：窗口底色 + 可选的淡色调 + 细边
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        return self.background {
+            ZStack {
+                shape.fill(Color(nsColor: .windowBackgroundColor))
+                if let tint { shape.fill(tint.opacity(0.12)) }
+            }
         }
+        .overlay(shape.hairlineBorder(Color.primary.opacity(0.10)))
     }
 
     /// 玻璃按钮（prominent = 主操作，带强调色）；字跟着「设置 → 外观」走（见 LookButtonStyle）

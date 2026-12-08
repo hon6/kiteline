@@ -195,11 +195,54 @@ public static class ProjectSpaces
     public static string Current => Prefs.String("projectSpace") ?? "";
     public static event Action? Changed;
 
-    /// 顶上那排列着的项目（用户打开过的，点 × 移出；顺序固定，同浏览器标签，新的接在最后）
+    /// 顶上那排的先后（顺序固定，同浏览器标签，新出现的接在最后）。12-08 前这就是「列哪些」：打开过的都列，越攒越多
     public static List<string> Opened
     {
         get => Prefs.Node("projectStripOpened") is JsonArray a ? a.Select(x => x?.GetValue<string>()).OfType<string>().Distinct().ToList() : [];
         private set => Prefs.Set("projectStripOpened", new JsonArray(value.Select(v => (JsonNode?)JsonValue.Create(v)).ToArray()));
+    }
+
+    /// 点 × 关掉的项目 → 关的时候它正在跑的会话：这些还在也不再列，有新会话、或用户再打开这个项目时回来
+    static Dictionary<string, HashSet<string>> Closed =>
+        (Prefs.Node("projectStripClosed") as JsonObject)?.ToDictionary(kv => kv.Key,
+            kv => (kv.Value as JsonArray)?.Select(x => x?.GetValue<string>()).OfType<string>().ToHashSet() ?? []) ?? [];
+
+    static void SetClosed(Dictionary<string, HashSet<string>> closed) =>
+        Prefs.Set("projectStripClosed", new JsonObject(closed.Select(kv =>
+            KeyValuePair.Create(kv.Key, (JsonNode?)new JsonArray(kv.Value.Select(v => (JsonNode?)JsonValue.Create(v)).ToArray())))));
+
+    /// 顶上那排列哪些（12-08 反馈：项目太多，只列有没关闭的会话、或开着会话详情（标签）的项目，没打开的不显示）：
+    /// 再加上正看着的那个；点 × 关掉的不列。按记下的先后，没排过的按最近活动接在后面
+    public static List<string> Shown
+    {
+        get
+        {
+            var current = Current;
+            var closed = Closed;
+            var order = Opened;
+            var rank = order.Select((id, i) => (id, i)).ToDictionary(x => x.id, x => x.i);
+            var ids = ProjectList.Items.OrderByDescending(p => p.LastActive).Select(p => p.Id).Concat(order).Distinct();
+            return ids.Where(id => id == current && id.Length > 0 || Wanted(id, closed))
+                .Select((id, i) => (id, i)).OrderBy(x => rank.TryGetValue(x.id, out var r) ? r : int.MaxValue).ThenBy(x => x.i)
+                .Select(x => x.id).ToList();
+        }
+    }
+
+    static List<string> LiveKeys(string id) => ProjectList.Get(id) is { } p ? ProjectList.Live(p).Select(s => s.Key).ToList() : [];
+
+    static bool Wanted(string id, Dictionary<string, HashSet<string>> closed)
+    {
+        var live = LiveKeys(id);
+        if (live.Count == 0 && TabCount(id) == 0) return false;
+        return !(closed.TryGetValue(id, out var seen) && live.All(seen.Contains));
+    }
+
+    /// 列着的里还没排过位置的接到最后（之后位置不再变）
+    public static void Adopt(IEnumerable<string> shown)
+    {
+        var order = Opened;
+        var missing = shown.Where(id => !order.Contains(id)).ToList();
+        if (missing.Count > 0) Opened = [.. order, .. missing];
     }
 
     static JsonObject Store => Prefs.Node("projectSpaces") as JsonObject ?? new JsonObject();
@@ -232,23 +275,33 @@ public static class ProjectSpaces
         Changed?.Invoke();
     }
 
-    /// 放进顶上那排（已经在就不动）
+    /// 放进顶上那排（用户打开了这个项目：关过的不再挡着）
     public static void Open(string id)
     {
+        var closed = Closed;
         var opened = Opened;
-        if (opened.Contains(id)) return;
-        opened.Add(id);
-        Opened = opened;
+        if (opened.Contains(id) && !closed.ContainsKey(id)) return;
+        if (closed.Remove(id)) SetClosed(closed);
+        if (!opened.Contains(id)) { opened.Add(id); Opened = opened; }
         Changed?.Invoke();
     }
 
-    /// 点 ×：移出顶上那排；正看着它就回「全部」
+    /// 点 ×：移出顶上那排（项目的标签仍保留）；正看着它就切到右边那个（没有就左边，都没有回「全部」），同浏览器关标签
     public static void Remove(string id)
     {
+        var before = Shown;
+        var closed = Closed;
+        closed[id] = LiveKeys(id).ToHashSet();
+        SetClosed(closed);
         var opened = Opened;
         opened.Remove(id);
         Opened = opened;
-        if (Current == id) Switch("");
+        if (Current == id)
+        {
+            var at = Math.Max(0, before.IndexOf(id));
+            var rest = before.Where(x => x != id).ToList();
+            Switch(rest.Count == 0 ? "" : rest[Math.Min(at, rest.Count - 1)]);
+        }
         Changed?.Invoke();
     }
 

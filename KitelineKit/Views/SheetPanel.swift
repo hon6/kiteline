@@ -522,6 +522,8 @@ final class PanelController: NSObject, NSWindowDelegate {
     var orphaned = false
     /// 还没弹出来时要对着的会话（发起的视图在弹出前就被重建了，凭它找新的那块）
     var pendingKey: String?
+    /// 对着哪个会话（认同一处弹的重复面板用）
+    private var slotKey: String? { anchorKey ?? pendingKey }
     private weak var anchorView: NSView?
     private var hadAnchor = false
     private var shown = false
@@ -634,6 +636,8 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     func present(in window: NSWindow, anchor: PanelAnchor?) {
         guard !shown, !closed else { return }
+        // 同上（rescue）：旧的发起视图先拆了、这个新的才要弹——同一处、同一个会话没人管的那个收掉，用这个新的
+        for stale in Self.live where stale.orphaned && stale.site == site && stale.slotKey == slotKey { stale.retire() }
         shown = true
         Self.live.append(self)
         let target = anchor?.view.flatMap { $0.window === window ? $0 : nil }
@@ -675,6 +679,13 @@ final class PanelController: NSObject, NSWindowDelegate {
     /// 还没来得及弹出来（发起的视图刚弹就被系统重建）的，对着同一个会话的新区域弹出来
     func rescue() {
         guard !closed else { return }
+        // 发起的视图被系统重建时，常常是新的先建好、旧的后拆：新的那份没认出这个面板，又弹了一个叠在同一处
+        //（12-08 截图：目标面板点「开始」后还剩一个空白的——关掉的是新弹的，原来这个成了没人管的）。
+        // 同一处、同一个会话已经有新的发起视图管着一个了：这个收掉（新的那个焦点、Esc 都正常；面板里的状态两边都带不过去）
+        if Self.live.contains(where: { $0 !== self && !$0.closed && !$0.orphaned && $0.site == site && $0.slotKey == slotKey }) {
+            retire()
+            return
+        }
         if shown {
             if !anchorAlive { dismiss() }
         } else if let key = pendingKey, let anchor = PanelAnchor.find(key: key), let window = anchor.view?.window {
@@ -682,6 +693,13 @@ final class PanelController: NSObject, NSWindowDelegate {
         } else {
             dismiss()
         }
+    }
+
+    /// 被同一处新弹的面板顶替：悄悄收掉，不回调 onDismiss（发起那边还开着新的那个）
+    private func retire() {
+        Self.log("面板 \(site) 重复弹出，收掉没人管的旧面板")
+        onDismiss = nil
+        dismiss()
     }
 
     /// 同一处又要弹：面板已经开着，提到最前

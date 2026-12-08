@@ -11,11 +11,12 @@ using static Kiteline.Lang;
 
 namespace Kiteline.Views;
 
-/// 第一次打开的新手引导（同 Mac 版 Onboarding.swift，11-02 起：装好之后不知道怎么用、电脑上没有任何 Agent 的大有人在）。四步：
+/// 第一次打开的新手引导（同 Mac 版 Onboarding.swift，11-02 起：装好之后不知道怎么用、电脑上没有任何 Agent 的大有人在）。五步（12-08 加了「Agent 技能」）：
 /// 第一步 了解 Kiteline：它是编程 Agent 的辅助工具，检测本机装了哪些 Agent（/api/machine）；一个都没有时醒目提醒，列表外的可以填写提交（/api/feedback → 统计后台）
-/// 第二步 检查运行环境：就绪检查（同设置 → 权限）+ 开机 / 登录时自动启动
-/// 第三步 连接手机：下载 iPhone App 的二维码 + 配对二维码和配对码
-/// 第四步 虚拟屏幕：为什么要开、开关
+/// 第二步 Agent 技能：四个技能各一个开关（全新安装默认都不装，用户自己勾选，写明不装会怎样）
+/// 第三步 检查运行环境：就绪检查（同设置 → 权限）+ 开机 / 登录时自动启动
+/// 第四步 连接手机：下载 iPhone App 的二维码 + 配对二维码和配对码
+/// 第五步 虚拟屏幕：为什么要开、开关
 /// 第一次启动、还没配过手机时自动弹；设置 → 关于、主窗口欢迎页的「新手引导」随时能再打开
 public sealed class OnboardingWindow : Window
 {
@@ -28,7 +29,7 @@ public sealed class OnboardingWindow : Window
     public static bool PretendNone;
 
     int step;
-    readonly Grid bar = new() { ColumnDefinitions = new ColumnDefinitions("*,*,*,*") };
+    readonly Grid bar = new() { ColumnDefinitions = new ColumnDefinitions("*,*,*,*,*") };
     readonly ContentControl page = new();
     readonly ContentControl footer = new();
     readonly ScrollViewer scroll;
@@ -44,8 +45,9 @@ public sealed class OnboardingWindow : Window
         MinHeight = 64, MaxHeight = 140, FontSize = Look.Pt(13), Padding = new Thickness(10, 8),
     };
 
-    static string[] Ordinals => [L("第一步"), L("第二步"), L("第三步"), L("第四步")];
-    static string[] Titles => [L("了解 Kiteline"), L("检查运行环境"), L("连接手机"), L("虚拟屏幕")];
+    const int Steps = 5;
+    static string[] Ordinals => [L("第一步"), L("第二步"), L("第三步"), L("第四步"), L("第五步")];
+    static string[] Titles => [L("了解 Kiteline"), L("Agent 技能"), L("检查运行环境"), L("连接手机"), L("虚拟屏幕")];
 
     public static void Open(int step = 0)
     {
@@ -108,11 +110,19 @@ public sealed class OnboardingWindow : Window
         Lang.Changed += Relabel;
         Closed += (_, _) => { ticker?.Stop(); Lang.Changed -= Relabel; };
         Detect();
+        Prefetch();
+    }
+
+    /// 就绪检查第一次要几秒（Windows 查防火墙要起 PowerShell，12-08 Win11 实测 7 秒，之后主机缓存 1 分钟）：
+    /// 引导一打开就在后台先问一次，走到第三步「检查运行环境」时直接出结果，不用盯着骨架屏等
+    static async void Prefetch()
+    {
+        try { await AppModel.Shared.Api.Get("/api/readiness"); } catch { }
     }
 
     void Go(int index)
     {
-        step = Math.Clamp(index, 0, 3);
+        step = Math.Clamp(index, 0, Steps - 1);
         ticker?.Stop();
         ticker = null;
         DrawBar();
@@ -126,8 +136,9 @@ public sealed class OnboardingWindow : Window
         page.Content = (step switch
         {
             0 => AgentsStep(),
-            1 => EnvironmentStep(),
-            2 => PhoneStep(),
+            1 => SkillsStep(),
+            2 => EnvironmentStep(),
+            3 => PhoneStep(),
             _ => ScreenStep(),
         }).Margin(40, 18, 40, 24);
     }
@@ -136,7 +147,7 @@ public sealed class OnboardingWindow : Window
     void DrawBar()
     {
         bar.Children.Clear();
-        for (var i = 0; i < 4; i++)
+        for (var i = 0; i < Steps; i++)
         {
             var index = i;
             var current = i == step;
@@ -150,7 +161,7 @@ public sealed class OnboardingWindow : Window
             var label = Ui.VFill(1, Ui.Text(Ordinals[i], 10.5, color: "Text2"),
                 Ui.Text(Titles[i], 12.5, current ? FontWeight.SemiBold : FontWeight.Normal, current ? "Text" : "Text2").Trim());
             var cell = Ui.Box(Ui.H(9, dot, label.Shrink()), new Thickness(10, 7), current ? "AccentFill14" : null, 10, current ? "AccentEdge32" : "Separator", 0.5);
-            var tap = new Tap(cell, () => Go(index), 10).Margin(i == 0 ? 0 : 4, 0, i == 3 ? 0 : 4, 0);
+            var tap = new Tap(cell, () => Go(index), 10).Margin(i == 0 ? 0 : 4, 0, i == Steps - 1 ? 0 : 4, 0);
             Grid.SetColumn(tap, i);
             bar.Children.Add(tap);
         }
@@ -163,7 +174,7 @@ public sealed class OnboardingWindow : Window
             Ui.Text(L("可随时在「设置 → 关于」中再次打开新手引导"), 11, color: "Text3").Shrink(),
             new Spacer(),
             step > 0 ? new GlassButton(L("上一步"), null, () => Go(step - 1), height: 32) : null,
-            step < 3 ? new GlassButton(L("下一步"), null, () => Go(step + 1), prominent: true, height: 32)
+            step < Steps - 1 ? new GlassButton(L("下一步"), null, () => Go(step + 1), prominent: true, height: 32)
                 : new GlassButton(L("开始使用"), null, () => { Close(); TeamGuideWindow.ShowOnce(); }, prominent: true, height: 32));
     }
 
@@ -182,6 +193,9 @@ public sealed class OnboardingWindow : Window
         {
             var detail = await AppModel.Shared.Api.Get("/api/machine", new Dictionary<string, string> { ["source"] = "local" });
             if (detail?["agents"] is JsonArray list && list.Count > 0) found = list.Items().ToList();
+            // Claude Code 不是插件，只有装了 watcher 才报它：没装时补一行「未检测到」（同 Mac 版 AgentCheck）
+            if (found is not null && !found.Any(a => a.Str("id") == "claude-code"))
+                found.Insert(0, new JsonObject { ["id"] = "claude-code", ["name"] = "Claude Code", ["installed"] = false });
         }
         catch { }
         if (found is null && attempt < 20)
@@ -209,7 +223,9 @@ public sealed class OnboardingWindow : Window
 
         var list = new StackPanel { Spacing = 10 };
         list.Children.Add(Ui.H(8, Ui.Text(L("本机检测到的 Agent"), 13, FontWeight.SemiBold), new Spacer(),
-            checking ? new Spinner(12) : null, Form.Button(L("重新检测"), () => Detect())));
+            checking ? new Spinner(12) : null,
+            Installed.Any() ? Form.Button(L("一键安装 Agent"), () => AddSourceGuide.Open("agents", () => Detect())) : null,
+            Form.Button(L("重新检测"), () => Detect())));
         if (agents is null)
         {
             list.Children.Add(Ui.Text(L("正在检测…"), 12, color: "Text2"));
@@ -245,7 +261,9 @@ public sealed class OnboardingWindow : Window
                 Bullet(L("安装 VS Code，在「扩展」中搜索并安装 Claude Code 或 Codex")),
                 Bullet(L("或安装 Claude Code、Codex、OpenCode 等命令行工具")),
                 Bullet(L("安装完成并开始一个会话后，点击「重新检测」"))),
-            Ui.H(8, Form.Button(L("下载 VS Code"), () => SettingsWindow.OpenPath("https://code.visualstudio.com/download"), prominent: true),
+            // 12-08：接上一键安装面板（官方装法在终端里跑，装好引导登录），面板里装好、关掉后重新检测
+            Ui.H(8, Form.Button(L("一键安装 Agent"), () => AddSourceGuide.Open("agents", () => Detect()), prominent: true),
+                Form.Button(L("下载 VS Code"), () => SettingsWindow.OpenPath("https://code.visualstudio.com/download")),
                 Form.Button(L("重新检测"), () => Detect())));
         return Ui.Box(Ui.HTop(12, Ui.Sym("exclamationmark.triangle", 16, "Orange"), body.Shrink()), new Thickness(14), "OrangeFill13", 12, "OrangeEdge40", 0.5);
     }
@@ -288,7 +306,55 @@ public sealed class OnboardingWindow : Window
         if (step == 0) Draw();
     }
 
-    // MARK: 第二步 检查运行环境
+    // MARK: 第二步 Agent 技能（12-08 GitHub #8：不能不告知就往用户的 agent 里装东西，全新安装默认一项都不装，由用户自己勾选）
+
+    Control SkillsStep()
+    {
+        // 配置键、标题、做什么、不装会怎样（同 Mac 版 SkillsStep）
+        (string Key, string Title, string Detail, string Without)[] items =
+        [
+            // 这一个开关装三份：截图、会话终端、会话浏览器（agent_skill.skill_ids）
+            ("installAgentSkill", L("截图、终端与浏览器"), L("agent 回复时把截图一并发到手机；需要开终端、操作网页时，使用 Kiteline 的会话终端和浏览器，手机上可以看到实时画面。"), L("不安装：手机上收不到 agent 主动发来的截图，也看不到它开的终端和网页的实时画面。")),
+            ("installTestSkill", L("网页功能实测报告"), L("agent 做完网页功能后，在浏览器里实际操作一遍，把每一步的截图整理成测试报告发到手机。"), L("不安装：没有自动生成的测试报告。")),
+            ("installTodoSkill", L("待办与关键信息"), L("agent 把以后要做的事记进待办，把账号、密码这类关键信息单独发来，方便收藏。"), L("不安装：agent 不会主动记待办和发送关键信息；手机上仍可把 agent 的提问加入待办。")),
+            ("installStageSkill", L("任务阶段进展"), L("agent 规划步骤并在每一步报告，会话列表据此显示「2/4 开发中」。"), L("不安装：会话列表仍会按 agent 的操作自动推断阶段，只是没有它主动规划的步骤。")),
+            // 下面两个是 Claude Code 的插件（mod），原来一直装，12-08 起也由用户勾选（agent_skill.BRIDGE_MOD / USAGE_MOD）
+            ("installBridgeMod", L("后台送达（Claude Code 插件）"), L("手机发来的消息、中断、确认和回答直接交给 Claude Code 会话，不切换窗口、不占用键盘鼠标，你在电脑上做别的事不受打扰。"), L("不安装：送达时会切到 VS Code 或终端粘贴并提交，短暂占用前台窗口。")),
+            ("installUsageMod", L("订阅额度记录（Claude Code 插件）"), L("每次回复后记下 Claude Code 的 5 小时和每周额度用量，在状态栏和手机首页查看。"), L("不安装：看不到 Claude Code 的订阅额度。")),
+        ];
+        var stack = new StackPanel { Spacing = 0 };
+        stack.Children.Add(Header(L("要让 agent 学会使用 Kiteline 吗？"),
+            L("技能是放进各个 agent 技能目录（例如 ~/.claude/skills）里的几份说明文件，告诉 agent 可以调用 Kiteline 的命令；插件只装给 Claude Code，用于后台送达和记录额度。它们不会修改你的代码，也不会上传任何内容。你勾选哪几项，就只装哪几项；不勾选不会写入任何文件。以后可在「设置」中随时开启，关闭时会一并删除。")));
+        var list = new ContentControl { Content = Skeleton.Page(SkeletonKind.IconRows, L("正在读取…"), 4) };
+        stack.Children.Add(list.Margin(0, 14, 0, 0));
+        stack.Children.Add(Ui.Text(L("会话查看、回复消息、处理确认请求等基础功能不依赖这些技能，不勾选也能正常使用。OpenCode 的接入插件在「插件」页单独管理。"), 11.5, color: "Text2", lines: 0).Wrap().Margin(0, 14, 0, 0));
+        Dispatcher.UIThread.Post(async () =>
+        {
+            JsonNode? config = null;
+            try { config = await AppModel.Shared.Api.Get("/api/desktop/config"); }
+            catch { }
+            if (config is null)
+            {
+                // 读不到当前设置时不画开关（画出来的开关状态是猜的，用户以为没装其实装了、或反过来）
+                list.Content = Ui.Text(L("暂时读不到当前设置，可稍后在「设置 → Agent 集成」中选择。"), 12, color: "Text2", lines: 0).Wrap();
+                return;
+            }
+            var rows = new StackPanel { Spacing = 12 };
+            foreach (var item in items)
+            {
+                var key = item.Key;
+                rows.Children.Add(Ui.VFill(4,
+                    // 电脑端返回的配置一定带这几项（DEFAULT_MOBILE 补齐）；全新安装是 false
+                    Card.Make(Form.Toggle(item.Title, config.Truthy(key),
+                        on => _ = AppModel.Shared.Api.Post("/api/desktop/config", new JsonObject { [key] = on, ["skillsAsked"] = true }), item.Detail), 4),
+                    Ui.Text(item.Without, 11, color: "Text3", lines: 0).Wrap().Margin(4, 0, 0, 0)));
+            }
+            list.Content = rows;
+        });
+        return stack;
+    }
+
+    // MARK: 第三步 检查运行环境
 
     Control EnvironmentStep()
     {
@@ -306,6 +372,7 @@ public sealed class OnboardingWindow : Window
                 var reply = await AppModel.Shared.Api.Get("/api/readiness");
                 var list = new StackPanel();
                 foreach (var card in SettingsWindow.ReadinessCards(reply)) list.Children.Add(card);
+                if (OperatingSystem.IsWindows()) list.Children.Add(SettingsWindow.SecuritySoftwareCard());
                 cards.Content = list;
                 var status = await AppModel.Shared.Api.Get("/api/desktop/status");
                 autostart.Content = Card.Make(Form.Toggle(OperatingSystem.IsWindows() ? L("开机时自动启动 Kiteline") : L("登录时自动启动 Kiteline"), status.Truthy("autostart"),

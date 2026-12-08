@@ -67,6 +67,11 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
         return window
     }
 
+    /// 从一键安装面板（设置窗口）装完回来：停在第一步就重新检测，刚装好的 Agent 马上出现在列表里
+    func windowDidBecomeKey(_ notification: Notification) {
+        if model.step == .agents, !model.checking { model.detect() }
+    }
+
     func windowWillClose(_ notification: Notification) {
         DispatchQueue.main.async {
             if !MainWindowController.shared.isVisible && !SettingsWindowController.shared.isVisible { NSApp.setActivationPolicy(.accessory) }
@@ -90,7 +95,11 @@ enum AgentCheck {
     static func run(skip: Bool = false, completion: @escaping ([Found]?) -> Void) {
         guard !skip, AppState.shared.source(withId: "local")?.state.isLive == true else { completion(nil); return }
         AgentFaces.machine("local") { out in
-            guard let rows = out["agents"] as? [[String: Any]], !rows.isEmpty else { completion(nil); return }
+            guard var rows = out["agents"] as? [[String: Any]], !rows.isEmpty else { completion(nil); return }
+            // Claude Code 不是插件，只有装了 watcher 才报它：没装时补一行「未检测到」，最常用的这家不能在列表里缺席（12-08 Linux 空环境实测）
+            if !rows.contains(where: { $0["id"] as? String == "claude-code" }) {
+                rows.insert(["id": "claude-code", "name": "Claude Code", "installed": false], at: 0)
+            }
             completion(rows.compactMap { row in
                 guard let id = row["id"] as? String else { return nil }
                 let forms = (row["forms"] as? [String: String] ?? [:]).sorted { order($0.key) < order($1.key) }
@@ -116,21 +125,23 @@ enum AgentCheck {
 
 final class OnboardingModel: ObservableObject {
     enum Step: Int, CaseIterable, Identifiable {
-        case agents, permissions, phone, screen
+        case agents, skills, permissions, phone, screen
         var id: Int { rawValue }
 
         var ordinal: String {
             switch self {
             case .agents: return L("第一步")
-            case .permissions: return L("第二步")
-            case .phone: return L("第三步")
-            case .screen: return L("第四步")
+            case .skills: return L("第二步")
+            case .permissions: return L("第三步")
+            case .phone: return L("第四步")
+            case .screen: return L("第五步")
             }
         }
 
         var title: String {
             switch self {
             case .agents: return L("了解 Kiteline")
+            case .skills: return L("Agent 技能")
             case .permissions: return L("授予权限")
             case .phone: return L("连接手机")
             case .screen: return L("虚拟屏幕")
@@ -211,6 +222,7 @@ struct OnboardingFlow: KLView {
                 Group {
                     switch model.step {
                     case .agents: AgentsStep(model: model)
+                    case .skills: SkillsStep()
                     case .permissions: PermissionsStep()
                     case .phone: PhoneStep()
                     case .screen: ScreenStep()
@@ -353,6 +365,9 @@ private struct AgentsStep: KLView {
                     Text("本机检测到的 Agent").font(.app(size: 13, weight: .semibold))
                     Spacer()
                     if model.checking { ProgressView().controlSize(.small) }
+                    if !model.installed.isEmpty {
+                        Button("一键安装 Agent") { SourcesGuide.open(.agents) }.tarsButton().controlSize(.small)
+                    }
                     Button("重新检测") { model.detect() }.tarsButton().controlSize(.small).disabled(model.checking)
                 }
                 if let agents = model.agents {
@@ -403,8 +418,11 @@ private struct AgentsStep: KLView {
                     bullet(L("安装完成并开始一个会话后，点击「重新检测」"))
                 }
                 HStack(spacing: 8) {
-                    Button("下载 VS Code") { NSWorkspace.shared.open(URL(string: "https://code.visualstudio.com/download")!) }
+                    // 12-08：接上来源页的一键安装面板（官方装法在终端里跑，装好引导登录），新用户不用自己找安装方法
+                    Button("一键安装 Agent") { SourcesGuide.open(.agents) }
                         .tarsButton(prominent: true).controlSize(.small)
+                    Button("下载 VS Code") { NSWorkspace.shared.open(URL(string: "https://code.visualstudio.com/download")!) }
+                        .tarsButton().controlSize(.small)
                     Button("重新检测") { model.detect() }.tarsButton().controlSize(.small).disabled(model.checking)
                 }
                 .padding(.top, 2)
@@ -475,7 +493,73 @@ private struct AgentsStep: KLView {
     }
 }
 
-// MARK: 第二步 授予权限
+// MARK: 第二步 Agent 技能（12-08 GitHub #8：不能不告知就往用户的 agent 里装东西，全新安装默认一项都不装，由用户自己勾选）
+
+private struct SkillsStep: KLView {
+    /// 每一项：配置里的开关、标题、做什么、不装会怎样
+    private struct Item: Identifiable {
+        let id: String
+        let path: WritableKeyPath<AppConfig, Bool>
+        let title: String
+        let detail: String
+        let without: String
+    }
+
+    private var items: [Item] {
+        [
+            // 这一个开关装三份：截图、会话终端、会话浏览器（AgentSkill.skillIds）
+            Item(id: "shot", path: \.mobile.installAgentSkill, title: L("截图、终端与浏览器"),
+                 detail: L("agent 回复时把截图一并发到手机；需要开终端、操作网页时，使用 Kiteline 的会话终端和浏览器，手机上可以看到实时画面。"),
+                 without: L("不安装：手机上收不到 agent 主动发来的截图，也看不到它开的终端和网页的实时画面。")),
+            Item(id: "test", path: \.mobile.installTestSkill, title: L("网页功能实测报告"),
+                 detail: L("agent 做完网页功能后，在浏览器里实际操作一遍，把每一步的截图整理成测试报告发到手机。"),
+                 without: L("不安装：没有自动生成的测试报告。")),
+            Item(id: "todo", path: \.mobile.installTodoSkill, title: L("待办与关键信息"),
+                 detail: L("agent 把以后要做的事记进待办，把账号、密码这类关键信息单独发来，方便收藏。"),
+                 without: L("不安装：agent 不会主动记待办和发送关键信息；手机上仍可把 agent 的提问加入待办。")),
+            Item(id: "stage", path: \.mobile.installStageSkill, title: L("任务阶段进展"),
+                 detail: L("agent 规划步骤并在每一步报告，会话列表据此显示「2/4 开发中」。"),
+                 without: L("不安装：会话列表仍会按 agent 的操作自动推断阶段，只是没有它主动规划的步骤。")),
+            // 下面两个是 Claude Code 的插件（mod），原来一直装，12-08 起也由用户勾选（AgentSkill.bridgeMod / usageMod）
+            Item(id: "bridge", path: \.mobile.installBridgeMod, title: L("后台送达（Claude Code 插件）"),
+                 detail: L("手机发来的消息、中断、确认和回答直接交给 Claude Code 会话，不切换窗口、不占用键盘鼠标，你在电脑上做别的事不受打扰。"),
+                 without: L("不安装：送达时会切到 VS Code 或终端粘贴并提交，短暂占用前台窗口。")),
+            Item(id: "usage", path: \.mobile.installUsageMod, title: L("订阅额度记录（Claude Code 插件）"),
+                 detail: L("每次回复后记下 Claude Code 的 5 小时和每周额度用量，在状态栏和手机首页查看。"),
+                 without: L("不安装：看不到 Claude Code 的订阅额度。")),
+        ]
+    }
+
+    @State private var values: [String: Bool] = [:]
+
+    private func current(_ item: Item) -> Bool { AppState.shared.config[keyPath: item.path] }
+
+    private func set(_ item: Item, _ on: Bool) {
+        values[item.id] = on
+        AppState.shared.updatePreferences {
+            $0[keyPath: item.path] = on
+            $0.mobile.skillsAsked = true
+        }
+    }
+
+    var klBody: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            StepHeader(title: L("要让 agent 学会使用 Kiteline 吗？"),
+                       detail: L("技能是放进各个 agent 技能目录（例如 ~/.claude/skills）里的几份说明文件，告诉 agent 可以调用 Kiteline 的命令；插件只装给 Claude Code，用于后台送达和记录额度。它们不会修改你的代码，也不会上传任何内容。你勾选哪几项，就只装哪几项；不勾选不会写入任何文件。以后可在「设置」中随时开启，关闭时会一并删除。"))
+            ForEach(items) { item in
+                VStack(alignment: .leading, spacing: 4) {
+                    SwitchRow(title: item.title, detail: item.detail,
+                              isOn: Binding(get: { values[item.id] ?? current(item) }, set: { set(item, $0) }))
+                    Text(item.without).font(.app(size: 11)).foregroundStyle(.tertiary).padding(.leading, 4)
+                }
+            }
+            Text("会话查看、回复消息、处理确认请求等基础功能不依赖这些技能，不勾选也能正常使用。OpenCode 的接入插件在「插件」页单独管理。")
+                .font(.app(size: 11.5)).foregroundStyle(.secondary)
+        }
+    }
+}
+
+// MARK: 第三步 授予权限
 
 private struct PermissionsStep: KLView {
     @State private var launchAtLogin = KLLoginItem.enabled

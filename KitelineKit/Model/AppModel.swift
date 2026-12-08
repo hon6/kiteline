@@ -990,8 +990,17 @@ final class AppModel: KLObservable {
             chat.retrying = false
             chat.failed = false
             historyTries[key] = nil
-            chat.add(page.items)
-            if let known, page.hasMore == true { await fillGap(key, page.items, known: known) }
+            // 接不上手里已有的：先把中间缺的那段取齐，再和最新一页一次换上。原来先拼最新一页、再一页页往前补，
+            // 每补一页对话重排一次，进去时内容连跳好几下（12-08 用户真机：一直在干活、离开久了的会话最明显）
+            if let known, page.hasMore == true, let gap = await gapItems(key, page.items, known: known) {
+                chat.add(page.items + gap.items)
+                if let cursor = gap.dropBefore {
+                    NetLog.note("history_gap_drop", ["known": known, "cursor": cursor])
+                    chat.dropBefore(cursor)
+                }
+            } else {
+                chat.add(page.items)
+            }
             Offline.saveChat(key, Array(chat.items.values))
             if !older { Task { await reachPending(key) } }
         } catch {
@@ -1007,26 +1016,26 @@ final class AppModel: KLObservable {
     /// 最新一页和手里已有的接不上（离开久了、断线期间 Claude 又做了很多步）：往前补到接上为止。
     /// 以前只把最新一页拼在缓存后面，中间那段不显示、往上翻也翻不到（12-06 反馈：手机上缺了 20:26 到 01:52 的全部回复）。
     /// 最多补 8 页（每页 200 行）；还接不上就丢掉更早的旧内容，往上翻时从这里接着取，不留空档
-    private func fillGap(_ key: String, _ latest: [ChatItem], known: Int) async {
+    /// 返回 nil：最新一页本来就接得上；否则是补回来的行，dropBefore 不为空时补满 8 页还接不上、要丢掉这一行以前的旧内容
+    private func gapItems(_ key: String, _ latest: [ChatItem], known: Int) async -> (items: [ChatItem], dropBefore: Int?)? {
         let lines = latest.filter { !$0.id.hasPrefix("o") && $0.offset > 0 }
-        guard var cursor = lines.map(\.offset).min(), cursor > known else { return }
+        guard var cursor = lines.map(\.offset).min(), cursor > known else { return nil }
         var cursorTs = latest.compactMap(\.ts).min()
-        let chat = chat(key)
+        var items: [ChatItem] = []
         for _ in 0..<8 {
             var query = ["key": key, "limit": "200", "before": String(cursor)]
             if let cursorTs { query["beforeTs"] = String(Int64(cursorTs)) }
             guard let page = try? await api.get(HistoryPage.self, "/api/history", query) else { break }
-            chat.add(page.items)
+            items += page.items
             let got = page.items.filter { !$0.id.hasPrefix("o") && $0.offset > 0 }
             // 前面没有内容了（中间只隔着不显示的行）：本来就接得上
-            guard let oldest = got.map(\.offset).min() else { return }
+            guard let oldest = got.map(\.offset).min() else { return (items, nil) }
             guard oldest < cursor else { break }
-            if oldest <= known || page.hasMore != true { return }
+            if oldest <= known || page.hasMore != true { return (items, nil) }
             cursor = oldest
             cursorTs = page.items.compactMap(\.ts).min() ?? cursorTs
         }
-        NetLog.note("history_gap_drop", ["known": known, "cursor": cursor])
-        chat.dropBefore(cursor)
+        return (items, cursor)
     }
 
     /// 提前取好一个还没打开的会话的最新一页（Mac 空闲时把别的项目那套分屏提前建好，见 ProjectSpaces.schedulePrewarm）：

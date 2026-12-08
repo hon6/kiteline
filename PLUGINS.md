@@ -19,7 +19,7 @@ Why are some agents view-only? See the [plugin development guide](guide/plugin-d
 | **DeepSeek Harness** <br><sub>built-in plugin, opt-in</sub> | Desktop app | Full ✓ | Full ✓ | — <sup>4</sup> |
 |  | CLI | Full | Full | Full ✓ |
 | **Proma** <br><sub>built-in plugin</sub> | Desktop app | View only <sup>5</sup> | View only <sup>5</sup> | View only ✓ <sup>5</sup> |
-| **ACP** <br><sub>[plugin](plugins/acp)</sub> | CLI | View · Reply · Approve · Interrupt ✓ <sup>6</sup> | — <sup>7</sup> | View · Reply · Approve · Interrupt ✓ <sup>8</sup> |
+| **ACP** <br><sub>[plugin](plugins/acp)</sub> | CLI | View · Reply · Approve · Interrupt ✓ <sup>6</sup> | View · Reply · Approve · Interrupt ✓ <sup>7</sup> | View · Reply · Approve · Interrupt ✓ <sup>8</sup> |
 | **Antigravity** <br><sub>[plugin](plugins/antigravity)</sub> | CLI | Full ✓ <sup>9</sup> | Full ✓ <sup>10</sup> | Full ✓ <sup>9</sup> |
 |  | Desktop app | View only <sup>11</sup> | View only <sup>11</sup> | View only <sup>11</sup> |
 | **CodeBuddy / WorkBuddy** <br><sub>[plugin](plugins/codebuddy)</sub> | CLI | Full ✓ <sup>12</sup> | Full ✓ <sup>13</sup> | Full ✓ <sup>12</sup> |
@@ -45,33 +45,33 @@ Why are some agents view-only? See the [plugin development guide](guide/plugin-d
 4. DeepSeek Harness has no desktop app for Linux
 5. Proma offers no interface for remote control, so it's view-only; reply and approve in Proma on the computer
 6. Only tasks started from Kiteline
-7. Not tested on Windows yet, so it isn't listed in New Task
+7. Only tasks started from Kiteline (starting and replying tested on Windows 11 with Gemini CLI and a mock model)
 8. Only tasks started from Kiteline (the protocol was tested with OpenCode's ACP mode and a mock model)
 9. Replying and approving need the Antigravity CLI running in tmux, or picked when starting a task in Kiteline (runs in the background)
 10. The CLI can reply and confirm when it runs in a Windows terminal (no tmux needed)
 11. Desktop app and IDE sessions are view-only
 12. Replying and approving need CodeBuddy Code running in tmux, or picked when starting a task in Kiteline (runs in the background)
-13. 在命令行窗口（cmd、PowerShell、Windows Terminal）中运行的 CodeBuddy Code 可以从手机回复、确认、回答提问和中断
+13. CodeBuddy Code running in a console window (cmd, PowerShell, Windows Terminal) can be replied to, approved, answered and interrupted from your phone
 14. WorkBuddy desktop app: view tasks and full conversations; to send a message or start a task from your phone, Kiteline opens the task through its deep link, pastes and sends (briefly switching to WorkBuddy); confirm actions in WorkBuddy
 15. WorkBuddy desktop tasks are view-only (sending messages from your phone hasn't been tested on Windows yet)
 16. WorkBuddy desktop tasks are view-only (the Linux version hasn't been tested yet)
 17. Use Cursor's editor window (the Agents window isn't supported) and restart Cursor once after the plugin is installed; sending to an idle chat from your phone needs Kiteline 3.49.15 / desktop 1.0.20 or later
-18. 在 tmux 中运行，或在 Kiteline 新建任务时选择 Cursor 命令行（由 Kiteline 在后台运行）时，可回复、确认和中断
-19. 在命令行窗口（cmd、PowerShell、Windows Terminal）中运行时可回复、确认和中断
+18. Reply, approve and interrupt when it runs in tmux, or when Cursor CLI is picked in Kiteline New Task (Kiteline runs it in the background)
+19. Reply, approve and interrupt when it runs in a console window (cmd, PowerShell, Windows Terminal)
 20. Replying and approving need Grok Build running in tmux, or picked when starting a task in Kiteline (runs in the background)
-21. 在 Windows 终端里运行时可回复和确认（不用 tmux）
+21. Reply and approve when it runs in a Windows terminal (no tmux needed)
 22. Replying and approving need Hermes running in tmux, or picked when starting a task in Kiteline (runs in the background)
-23. 在命令行窗口（cmd、PowerShell、Windows Terminal）中运行的 Hermes 可以从手机回复、确认、回答提问和中断
+23. Hermes running in a console window (cmd, PowerShell, Windows Terminal) can be replied to, approved, answered and interrupted from your phone
 24. Replying and approving need Kimi Code running in tmux, or picked when starting a task in Kiteline (runs in the background)
-25. 桌面版的会话只能查看：它没有对外的操作接口
-26. 可以从手机发消息（Kiteline 会为 VS Code 装好配套扩展，重启 VS Code 后生效）；确认和中断在 Kimi 面板里只有鼠标按钮，请在电脑上操作
-27. 需要 Muse Code 在 tmux 中运行，或在 Kiteline 新建任务时选它（后台运行）
-28. 在命令行窗口（cmd、PowerShell、Windows Terminal）中运行的 Muse Code 可以从手机回复、确认、回答提问和中断
+25. Desktop app sessions are view-only: the app has no external control interface
+26. You can send messages from your phone (Kiteline installs a companion VS Code extension, active after restarting VS Code); approving and interrupting are mouse-only buttons in the Kimi panel, so do them on the computer
+27. Needs Muse Code running in tmux, or picked when starting a task in Kiteline (runs in the background)
+28. Muse Code running in a console window (cmd, PowerShell, Windows Terminal) can be replied to, approved, answered and interrupted from your phone
 29. Replying, answering and interrupting need omp running in tmux, or choosing it when creating a task in Kiteline (it runs in the background)
 30. Reply, answer questions and interrupt when it runs in a terminal window
 31. Replying and interrupting need pi running in tmux, or picked when starting a task in Kiteline (runs in the background)
 32. Reply and interrupt when it runs in a terminal window
 33. Replying and approving need Qwen Code running in tmux, or picked when starting a task in Kiteline (runs in the background)
 34. Sending tasks needs trae-agent running in tmux, or picked when starting a task in Kiteline (runs in the background)
-35. 在 Windows 终端里运行时可从手机发任务（不用 tmux）
+35. Send tasks from your phone when it runs in a Windows terminal (no tmux needed)
 36. Controllable from your phone with models added using an API key; models from your account sign-in are view-only; confirm turns started on your computer there

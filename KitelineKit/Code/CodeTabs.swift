@@ -236,7 +236,7 @@ struct CodeTabView: KLView {
         }
         .padding(.horizontal, 12)
         .frame(height: 28)
-        .background(.bar)
+        .background(Theme.barFill)
         .confirmationDialog(L("电脑上的「%@」在你打开之后被修改过（可能是 Claude 改的）", CodePaths.name(parts.arg)),
                             isPresented: Binding(get: { session.conflict }, set: { if !$0 { session.conflict = false } }), titleVisibility: .visible) {
             Button("用我的版本覆盖", role: .destructive) { Task { await session.save(from: entry.editor, id: id, force: true) } }
@@ -258,7 +258,7 @@ struct CodeTabView: KLView {
                                 wide: true, openFile: payload.mode == "commit" ? nil : { open(CodeTabKey.make(.file, session: parts.session, payload.path)) }) {
                         await reload()
                     }
-                    .background(.bar)
+                    .background(Theme.barFill)
                     Divider()
                     if payload.original != nil {
                         CodeWebView(controller: entry.editor)

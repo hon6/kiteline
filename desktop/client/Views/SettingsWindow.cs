@@ -201,11 +201,9 @@ public sealed class SettingsWindow : Window
         // 消息翻译（同 Mac 版 设置 → 通用 →「翻译」）：存在这台电脑的客户端偏好里
         form.Children.Add(TranslateUi.Section());
         form.Children.Add(Form.Section(L("会话之间的消息"), [
-            Form.Toggle(L("纸鸢传信：纸鸢从发信会话飞到收信会话"), PeerPrefs.Flights, on => PeerPrefs.Set(PeerPrefs.FlightsKey, on)),
-            Form.Toggle(L("风筝线：流动的虚线连起最近 15 分钟有往来的会话"), PeerPrefs.Lanes, on => PeerPrefs.Set(PeerPrefs.LanesKey, on)),
             Form.Toggle(L("对话中显示「致 / 来自」某会话的信件"), PeerPrefs.Cards, on => PeerPrefs.Set(PeerPrefs.CardsKey, on)),
             Form.Toggle(L("分屏中的信绳：同一封信的两张信件用绳子连起"), PeerPrefs.Ropes, on => PeerPrefs.Set(PeerPrefs.RopesKey, on)),
-        ], L("会话之间用 SendMessage 互发消息时显示。会话开在分屏中时，纸鸢在标签之间飞。")));
+        ], L("会话之间用 SendMessage 互发消息时显示。")));
 
         // 提醒：免打扰时段开了才出两个时间
         var quietTimes = new ContentControl();
@@ -254,8 +252,10 @@ public sealed class SettingsWindow : Window
             Form.Toggle(L("安装网页测试技能"), config["installTestSkill"] is null || config.Truthy("installTestSkill"), on => Set("installTestSkill", on)),
             Form.Toggle(L("安装待办与关键信息技能"), config["installTodoSkill"] is null || config.Truthy("installTodoSkill"), on => Set("installTodoSkill", on)),
             Form.Toggle(L("安装任务阶段技能"), config["installStageSkill"] is null || config.Truthy("installStageSkill"), on => Set("installStageSkill", on)),
+            Form.Toggle(L("安装后台送达插件（Claude Code）"), config["installBridgeMod"] is null || config.Truthy("installBridgeMod"), on => Set("installBridgeMod", on)),
+            Form.Toggle(L("安装额度记录插件（Claude Code）"), config["installUsageMod"] is null || config.Truthy("installUsageMod"), on => Set("installUsageMod", on)),
             Form.Row(L("其他编程 agent"), Form.Button(L("在「插件」中管理"), () => Select("plugins"))),
-        ], L("技能会装给这台电脑和远端电脑上的各个编程 agent（Claude Code、Codex、OpenCode、DeepSeek Harness 等）。截图技能使 agent 回复时尽量附带相关截图；网页测试技能使 agent 完成网页功能后在浏览器中实际操作一遍，并发来带截图的测试报告；待办与关键信息技能使 agent 把需要以后处理的事加入待办，并把账号、密码等关键信息单独发来，方便收藏；任务阶段技能使 agent 按任务的实际做法规划步骤，并在进入每一步时主动报告，会话列表据此显示「2/4 开发中」；Claude Code 进入下一步却没有报告时，Kiteline 会提醒它补报（未安装时按 agent 的操作自动识别）。各 agent 的接入、开关和兼容情况在「插件」页查看和管理。")));
+        ], L("技能会装给这台电脑和远端电脑上的各个编程 agent（Claude Code、Codex、OpenCode、DeepSeek Harness 等）。截图技能使 agent 回复时尽量附带相关截图；网页测试技能使 agent 完成网页功能后在浏览器中实际操作一遍，并发来带截图的测试报告；待办与关键信息技能使 agent 把需要以后处理的事加入待办，并把账号、密码等关键信息单独发来，方便收藏；任务阶段技能使 agent 按任务的实际做法规划步骤，并在进入每一步时主动报告，会话列表据此显示「2/4 开发中」；Claude Code 进入下一步却没有报告时，Kiteline 会提醒它补报（未安装时按 agent 的操作自动识别）。后台送达插件让手机发来的消息和确认直接交给 Claude Code 会话，不切换窗口（未安装时切到 VS Code 或终端送达）；额度记录插件在每次回复后记下 Claude Code 的 5 小时和每周额度（未安装时看不到）。各 agent 的接入、开关和兼容情况在「插件」页查看和管理。")));
         // 节省 token（同 Mac 版）：图片先缩小再给 Agent 看、上下文到多大自动整理；由各台电脑上的 watcher 装上 / 写进 Claude Code 的设置
         var compactChoices = new[] { (0, L("按 Claude Code 默认")), (200000, L("到 20 万 token 时")), (300000, L("到 30 万 token 时")), (400000, L("到 40 万 token 时")) };
         var compactBox = new ComboBox { Width = 200, ItemsSource = compactChoices.Select(c => c.Item2).ToList(),
@@ -561,7 +561,6 @@ public sealed class SettingsWindow : Window
         return Form.Section(L("外观"), [
             Form.Row(L("外观"), appearance),
             Form.Row(L("语言"), language),
-            Form.Toggle(L("主窗口顶部的纸鸢"), KiteOverlay.Enabled, v => KiteOverlay.Enabled = v),
             Form.Block(Ui.VFill(10, Ui.Text(L("主题色"), 13), themes)),
             Form.Row(L("自定义颜色"), custom),
             Form.Block(Ui.VFill(4, Ui.Text(L("字体"), 13), fonts)),
@@ -1213,8 +1212,33 @@ public sealed class SettingsWindow : Window
         var page = Form.Page();
         page.Children.Add(Ui.Text(L("以下各项完成后即可使用全部功能。"), 12, color: "Text2").Margin(0, 12, 0, 6));
         foreach (var card in ReadinessCards(reply)) page.Children.Add(card);
+        if (OperatingSystem.IsWindows()) page.Children.Add(SecuritySoftwareCard());
         return page;
     });
+
+    /// 安全软件提示（Windows：设置 → 权限、新手引导第三步共用）：说明 Kiteline 怎么代你操作 agent、要哪些权限，
+    /// 火绒 / 360 这类把「往别的程序的终端送字」当可疑行为拦下时，怎么放行、加信任区（12-08）
+    internal static Control SecuritySoftwareCard()
+    {
+        var install = System.IO.Path.GetDirectoryName(Environment.ProcessPath ?? "") ?? "";
+        var watcher = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ccpulse");
+        Control PathRow(string path) => Ui.H(8,
+            Ui.Text(path, 11.5, color: "Text2").Trim().Shrink(),
+            new Spacer(),
+            Form.Button(L("复制"), () => SessionMenu.Copy(path)),
+            Form.Button(L("打开"), () => OpenPath(path)));
+        var body = new StackPanel { Spacing = 6, Children =
+        {
+            Ui.H(8, Ui.Text(L("安全软件提示"), 13, FontWeight.SemiBold)),
+            Ui.Text(L("Kiteline 代你操作电脑上的 Agent，需要以下权限：读取 Agent 保存在本机的会话记录；把你在手机上发送的消息和确认操作送进 Agent 所在的终端或 VS Code；在本机开放一个仅供已配对设备连接的端口。"), 12, color: "Text2", lines: 0).Wrap(),
+            Ui.Text(L("Kiteline 不会重新启动或接管你的 Agent，也不改动它的登录状态和配置文件，你原来的使用方式不受影响。"), 12, color: "Text2", lines: 0).Wrap(),
+            Ui.Text(L("部分安全软件（如火绒、360）会把「向其他程序的终端输入文字」判定为可疑行为，进而拦截或隔离文件。遇到提示时请选择「允许」，或把以下两个文件夹加入安全软件的信任区："), 12, color: "Text2", lines: 0).Wrap(),
+            PathRow(install),
+            PathRow(watcher),
+            Ui.Text(L("被隔离后，手机上的消息可能无法送达会话。在安全软件的隔离区恢复文件并加入信任后，重新打开 Kiteline 即可。"), 11.5, color: "Text3", lines: 0).Wrap(),
+        } };
+        return Card.Make(Ui.HTop(12, Ui.Sym("checkmark.shield", 16, "Text2").Margin(0, 1, 0, 0), body.Grow()), 12, 12).Margin(0, 8, 0, 0);
+    }
 
     /// 就绪检查的一项一张卡片（设置 → 权限、新手引导第二步共用）：没就绪的带原因、修法和「一键安装」这类按钮
     internal static IEnumerable<Control> ReadinessCards(JsonNode? reply)
