@@ -12,6 +12,12 @@
 - **Smoother opening of sessions** (iPhone): When opening a session, the list's title bar and bottom tab bar used to linger for a moment and then vanish abruptly, most noticeably on older devices. The conversation now slides in from the right as a full page with its own title bar, covering the list's title bar and tab bar. Swiping from the left edge still goes back. The bottom tab bar no longer jumps when you open a session, and long conversations now appear in one step instead of jumping several times while loading.
 - **Corrected system requirements in setup instructions** (iPhone, iPad, WeChat Mini Program): "Install Kiteline on your computer" now says a Mac needs macOS 12 or later, and that macOS 12 and 13 should use the matching download. The remote access item in the to-do checklist no longer shows an untranslated status.
 
+## 3.49.74（2026-12-09）
+
+### Bug Fixes
+
+- **No more flickering conversations with auto-translate on** (Mac, iPhone, iPad): with "Automatically Translate Replies" turned on, opening a session with many English replies used to translate off-screen messages one by one, and the page jumped each time a translation finished, for several seconds. Now only messages that appear on screen are translated, and more are translated as you scroll up.
+
 ## 3.49.73（2026-12-09）
 
 ### Improvements

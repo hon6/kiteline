@@ -333,7 +333,7 @@ def create(kl):
         except OSError:
             pass
         try:   # Mac：没有 /proc
-            out = subprocess.run(["lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"], capture_output=True, text=True, timeout=5).stdout
+            out = subprocess.run([getattr(kl, "LSOF", "lsof"), "-a", "-p", str(pid), "-d", "cwd", "-Fn"], capture_output=True, text=True, timeout=5).stdout
             return next((l[1:] for l in out.splitlines() if l.startswith("n")), None)
         except (OSError, subprocess.SubprocessError):
             return None

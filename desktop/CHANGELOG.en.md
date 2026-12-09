@@ -1,5 +1,7 @@
 # Kiteline for Windows and Linux — Release Notes
 
+## 新版本（2026-12-09）
+
 ## 1.0.76（2026-12-09）
 
 ### Improvements

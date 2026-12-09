@@ -1,7 +1,7 @@
 {
  "id": "grok",
  "name": "Grok Build CLI",
- "version": "1.2.2",
+ "version": "1.2.3",
  "summary": "Grok Build 的终端版（命令 grok）：查看会话、状态和完整对话；在 tmux 中运行、或由 Kiteline 在后台运行时可回复、确认、回答提问和中断",
  "summaryEn": "Grok Build's terminal app (the grok command): view sessions, status and full conversations; reply, confirm, answer questions and interrupt when it runs in tmux or in the background through Kiteline",
  "needs": [

@@ -991,6 +991,10 @@ final class RowWindow {
         @Tracked var live = true
         /// 拖动改大小期间（见 park）：远处的行换成同样高的空白
         @Tracked var parked = false
+        /// 真的到过屏幕上（上下各留半屏，见 markSeen）。只会从 false 变 true。
+        /// 「自动翻译」看它，不看 onAppear：普通 VStack 里所有行一进页面都 onAppear，原来一打开含英文回复的会话，
+        /// 整段对话几十条从下往上逐条翻译、逐条变矮，页面跳好几秒（12-09 反馈「有几个会话会闪」）
+        @Tracked var seen = false
     }
 
     private var slots: [String: Slot] = [:]
@@ -1124,6 +1128,33 @@ final class RowWindow {
             y += size
             if let slot = slots[id], slot.live != live { slot.live = live }
         }
+        markSeenSoon()
+    }
+
+    private var seenScheduled = false
+
+    /// 隔一会儿再按当时的滚动位置记「到过屏幕上」的行：刚打开、刚加载时有几帧滚动位置还没贴到底（停在顶上），
+    /// 当场记会把最早那几条也算成看过
+    private func markSeenSoon() {
+        guard !seenScheduled else { return }
+        seenScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            self?.seenScheduled = false
+            self?.markSeen()
+        }
+    }
+
+    /// 可视区上下各多算半屏：重算要滚过半屏才触发，这样两次重算之间滚进屏幕的行都已经记上
+    private func markSeen() {
+        guard viewport > 0 else { return }
+        let from = top - viewport * 0.5, to = top + viewport * 1.5
+        var y = headerHeight
+        for id in order {
+            guard let height = heights[id] else { y += 120; continue }
+            if y + height >= from, y <= to, let slot = slots[id], !slot.seen { slot.seen = true }
+            y += height
+            if y > to { break }
+        }
     }
 }
 
@@ -1232,6 +1263,18 @@ private struct RowsStack<Content: View>: KLView {
     }
 }
 
+/// 这一行到过屏幕上没有（RowWindow.Slot.seen）。nil：不在对话页的窗口化列表里，照旧按 onAppear 算
+private struct RowSeenKey: EnvironmentKey {
+    static let defaultValue: Bool? = nil
+}
+
+extension EnvironmentValues {
+    var rowSeen: Bool? {
+        get { self[RowSeenKey.self] }
+        set { self[RowSeenKey.self] = newValue }
+    }
+}
+
 /// 对话里的一行：离可视区远时设成全透明（见 RowWindow）
 private struct WindowedRow: KLView {
     let window: RowWindow
@@ -1248,6 +1291,7 @@ private struct WindowedRow: KLView {
                 Color.clear.frame(height: height)
             } else {
                 ChatRowView(key: key, row: row)
+                    .environment(\.rowSeen, slot.seen)
                     .klOnGeometryChange(for: CGFloat.self) { $0.size.height } action: { window.measured(row.id, $0) }
             }
         case .opacity:
@@ -1261,6 +1305,7 @@ private struct WindowedRow: KLView {
 
     private var opacityRow: some View {
         ChatRowView(key: key, row: row)
+            .environment(\.rowSeen, slot.seen)
             .opacity(slot.live ? 1 : 0)
             .klOnGeometryChange(for: CGFloat.self) { $0.size.height } action: { window.measured(row.id, $0) }
             #if SNAPSHOT

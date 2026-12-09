@@ -1,7 +1,7 @@
 {
  "id": "oh-my-pi",
  "name": "oh-my-pi",
- "version": "1.0.1",
+ "version": "1.0.2",
  "summary": "pi 的开源分支（omp）：查看会话、状态和完整对话；在 tmux（Mac、Linux）、终端窗口（Windows）中运行，或由 Kiteline 在后台运行时，可回复、回答提问和中断",
  "summaryEn": "Open-source fork of pi (omp): view sessions, status and full conversations; reply, answer questions and interrupt when it runs in tmux (Mac, Linux), a terminal window (Windows) or in the background through Kiteline",
  "needs": [

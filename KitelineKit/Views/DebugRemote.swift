@@ -509,11 +509,12 @@ enum DebugRemote {
                 WorldBridge.current?.evaluate(String(line.dropFirst("worldjs".count)))
             } else if parts.first == "scroll", parts.count == 3, let index = Int(parts[1]), let delta = Double(parts[2]) {
                 let list = scrollViews(in: window)
-                guard list.indices.contains(index) else { return }
+                guard list.indices.contains(index) else { note("scroll：只有 \(list.count) 个滚动区"); return }
                 let scroll = list[index]
                 let lowest = -scroll.adjustedContentInset.top
                 let highest = max(lowest, scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height)
                 let y = min(max(scroll.contentOffset.y + delta, lowest), highest)
+                note("scroll \(index)/\(list.count)：内容高 \(Int(scroll.contentSize.height)) \(Int(scroll.contentOffset.y))→\(Int(y))")
                 scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: y), animated: true)
             } else {
                 NotificationCenter.default.post(name: command, object: line)

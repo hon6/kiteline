@@ -286,7 +286,7 @@ def create(kl):
                     pass
         except OSError:
             try:
-                out = subprocess.run(["lsof", "-p", str(pid), "-Fn"], capture_output=True, text=True, timeout=5).stdout
+                out = subprocess.run([getattr(kl, "LSOF", "lsof"), "-p", str(pid), "-Fn"], capture_output=True, text=True, timeout=5).stdout
                 paths = [l[1:] for l in out.splitlines() if l.startswith("n")]
             except (OSError, subprocess.SubprocessError):
                 paths = []

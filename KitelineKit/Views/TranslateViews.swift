@@ -320,11 +320,14 @@ private struct TranslateHost: KLViewModifier {
     let text: String
     let auto: Bool
     @State private var translator = Translator.shared
+    /// 对话页给的「真的到过屏幕上」（见 RowWindow.Slot.seen）；nil 时照 onAppear 算
+    @Environment(\.rowSeen) private var seen
 
     func klBody(content: Content) -> some View {
         content
-            .onAppear { if auto { translator.autoTranslate(id, text: text) } }
-            .klOnChange(of: translator.auto) { _, on in if auto && on { translator.autoTranslate(id, text: text) } }
+            .onAppear { if auto && seen != false { translator.autoTranslate(id, text: text) } }
+            .klOnChange(of: seen) { _, now in if auto && now == true { translator.autoTranslate(id, text: text) } }
+            .klOnChange(of: translator.auto) { _, on in if auto && on && seen != false { translator.autoTranslate(id, text: text) } }
             .sheetPanel(isPresented: Binding(get: { translator.askingFor?.id == id },
                                              set: { if !$0, translator.askingFor?.id == id { translator.askingFor = nil } })) {
                 TranslateSetupSheet { translator.confirmAsk() }
