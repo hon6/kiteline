@@ -18999,7 +18999,7 @@ AGENT_VERSIONS = {
     "cursor": ("2026.12.1", "2026.12.4", "cursor-agent"),
     "antigravity": ("1.5.0", "1.5.26", "agy"),
     "codebuddy": ("2.188.0", "2.190.0", "codebuddy"),
-    "hermes": ("0.19.0", "0.23.6", "hermes"),
+    "hermes": ("0.19.0", "1.0.0", "hermes"),
     "muse-code": ("1.4.25", "1.4.25", "muse"),
     "pi": ("0.73.0", "0.73.1", "pi"),
     "oh-my-pi": ("19.1.0", "19.4.9", "omp"),
@@ -26582,23 +26582,24 @@ def win_console_start(request):
     answers = [a for a in recipe.get("answers") or [] if isinstance(a, dict) and a.get("when")]
     settle = max(0.3, min(float(recipe.get("settle") or 1.2), 10.0))
     started = time.time()
-    deadline = started + HOSTED_READY_SECONDS
-    pressed, seen = {}, {}
-    text, changed = "", time.time()
-    try:
+    state = {"text": "", "changed": time.time(), "pressed": {}, "seen": {}}
+
+    def wait_ready(until):
+        """等到启动画面就绪返回 True；到 until 还没就绪返回 False；进程退出、停在要本人操作的画面时抛错"""
+        pressed, seen = state["pressed"], state["seen"]
         while True:
             if proc.poll() is not None:
-                raise RuntimeError("%s 启动后退出了（退出码 %s）%s" % (name, proc.returncode, HostedSessions._screen_note(text)))
-            if time.time() >= deadline:
-                raise RuntimeError("%s 在 %d 秒内没有启动完成。它的终端窗口已在这台电脑的任务栏上，请点开查看%s"
-                                   % (name, HOSTED_READY_SECONDS, HostedSessions._screen_note(text)))
+                raise RuntimeError("%s 启动后退出了（退出码 %s）%s" % (name, proc.returncode, HostedSessions._screen_note(state["text"])))
+            if time.time() >= until:
+                return False
             time.sleep(0.4)
             _SCREEN_CACHE.clear()
             now_text = term_screen(pane)
             now = time.time()
-            if now_text != text:
-                text, changed = now_text, now
-            quiet = now - changed
+            if now_text != state["text"]:
+                state["text"], state["changed"] = now_text, now
+            text = state["text"]
+            quiet = now - state["changed"]
             low = text.lower()
             for mark in marks + blocked + [str(a["when"]).lower() for a in answers]:
                 if mark in low:
@@ -26608,7 +26609,6 @@ def win_console_start(request):
 
             def steady(mark, need):
                 return mark in seen and (quiet > need or now - seen[mark] > need + 0.8)
-
             if any(steady(mark, 0.6) for mark in blocked):
                 raise RuntimeError("%s 停在了需要你本人操作的画面上（登录、首次设置等），请在这台电脑任务栏上它的终端窗口里处理后再试%s"
                                    % (name, HostedSessions._screen_note("\n".join(text.split("\n")[-12:]))))
@@ -26628,15 +26628,42 @@ def win_console_start(request):
             if acted:
                 continue
             if now - started > 1.5 and text.strip() and (any(steady(m, settle) for m in marks) if marks else quiet >= settle):
-                break
-        prompt = str(request.get("prompt") or "")
-        submit = bool(request.get("submit")) and bool(prompt)
-        if prompt:
+                return True
+
+    prompt = str(request.get("prompt") or "")
+    submit = bool(request.get("submit")) and bool(prompt)
+    reply = {"sessionId": resume or "", "hosted": "", "pid": pid, "resumed": bool(resume), "submitted": submit,
+             "pending": False, "agent": recipe.get("agent"), "console": True}
+    try:
+        # 同步最多等到 HOSTED_PREPARE_MAX（各端发 hosted_start 最多等 70 秒，得在那之前回）
+        ready = wait_ready(started + HOSTED_PREPARE_MAX)
+        if ready and prompt:
             console_send(pid, prompt, [], submit)
-        return {"sessionId": resume or "", "hosted": "", "pid": pid, "resumed": bool(resume), "submitted": submit,
-                "pending": False, "agent": recipe.get("agent"), "console": True}
-    finally:
+    except Exception:
+        CONSOLE.drop(pid)
+        raise
+    if ready:
         CONSOLE.drop(pid)   # 读屏用的助手进程别一直挂在这个控制台上（之后插件按 agent 自己的进程号另起）
+        return reply
+
+    # 慢机器冷启动（12-09 Win11 刚重启：Hermes 1.0 后台服务预热 40 秒 + Defender 扫描新文件，一分多钟才起来）：窗口还在、
+    # 也没停在要本人操作的画面，就和 Linux / Mac 托管会话一样先回「已建好、第一句排队」，后台接着等，起来了再发第一句
+    def later():
+        try:
+            if wait_ready(started + HOSTED_PREPARE_BACKGROUND):
+                if prompt:
+                    console_send(pid, prompt, [], submit)
+                log("Windows 控制台：%s 启动用了 %d 秒，%s" % (name, time.time() - started, "已补发第一句" if prompt else "已就绪"))
+            else:
+                log("Windows 控制台：%s 等了 %d 秒还没起来，第一句没有发出" % (name, HOSTED_PREPARE_BACKGROUND))
+        except Exception as exc:
+            log("Windows 控制台：%s 后台等启动时出错，第一句没有发出：%s" % (name, exc))
+        finally:
+            CONSOLE.drop(pid)
+    log("Windows 控制台：%s %d 秒内还没起来，先回「排队中」、后台接着等" % (name, HOSTED_PREPARE_MAX))
+    threading.Thread(target=later, name="console-late-start", daemon=True).start()
+    reply["pending"] = bool(prompt)
+    return reply
 
 
 class HostedSessions:

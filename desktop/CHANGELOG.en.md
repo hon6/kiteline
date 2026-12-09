@@ -1,5 +1,15 @@
 # Kiteline for Windows and Linux — Release Notes
 
+## 1.0.76（2026-12-09）
+
+### Improvements
+
+- **Hermes 1.0 support**: creating, continuing, closing and resuming sessions verified on Windows and Linux.
+
+### Bug Fixes
+
+- **No more start-up failures on Windows when an agent is slow to start**: right after the computer starts, or the first time an agent runs, some agents take over a minute to start. Kiteline used to report that the agent hadn't finished starting, even though the session came up shortly afterwards. Your first message is now shown as queued and is sent automatically once the agent is ready.
+
 ## 1.0.75（2026-12-08）
 
 ### New Features

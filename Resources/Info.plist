@@ -22,9 +22,9 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>3.49.72</string>
+    <string>3.49.73</string>
     <key>CFBundleVersion</key>
-    <string>80</string>
+    <string>81</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>LSMinimumSystemVersion</key>

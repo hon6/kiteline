@@ -12,6 +12,16 @@
 - **Smoother opening of sessions** (iPhone): When opening a session, the list's title bar and bottom tab bar used to linger for a moment and then vanish abruptly, most noticeably on older devices. The conversation now slides in from the right as a full page with its own title bar, covering the list's title bar and tab bar. Swiping from the left edge still goes back. The bottom tab bar no longer jumps when you open a session, and long conversations now appear in one step instead of jumping several times while loading.
 - **Corrected system requirements in setup instructions** (iPhone, iPad, WeChat Mini Program): "Install Kiteline on your computer" now says a Mac needs macOS 12 or later, and that macOS 12 and 13 should use the matching download. The remote access item in the to-do checklist no longer shows an untranslated status.
 
+## 3.49.73（2026-12-09）
+
+### Improvements
+
+- **Hermes 1.0 support**: creating, continuing, closing and resuming sessions verified on Mac, Windows and Linux.
+
+### Bug Fixes
+
+- **No more start-up failures on remote Windows computers when an agent is slow to start**: right after the computer starts, or the first time an agent runs, some agents take over a minute to start. Kiteline used to report that the agent hadn't finished starting, even though the session came up shortly afterwards. Your first message is now shown as queued and is sent automatically once the agent is ready.
+
 ## 3.49.72（2026-12-08）
 
 ### New Features
