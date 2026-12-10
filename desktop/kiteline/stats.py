@@ -212,11 +212,32 @@ class UsageStats:
                 "digest": bool(m.get("digestTime")),
                 "budget": bool(m.get("dailyBudget") or m.get("dailyCap")),
                 "watch": any((d.get("watch") or {}).get("installed") for d in devices),
+                **self._update_flags(app),
             },
             "hosts": [{"kind": "ssh" if s.kind == "ssh" else "local", "live": bool(s.live)} for s in sources],
             "agents": self.installed_agents,
             "devices": [self._device(d, d.get("id") in pushed) for d in devices],
             "sessions": [self._session(r) for r in records],
+        }
+
+    @staticmethod
+    def _update_flags(app):
+        """自动更新卡在哪（12-10 查 GitHub #10：带自动更新的 Windows 有不少一直停在旧版，后台看不出原因）：只报是 / 否"""
+        updater = getattr(app, "updater", None)
+        if updater is None:
+            return {}
+        try:
+            state = updater.state()
+        except Exception:  # noqa: BLE001
+            return {}
+        waiting = state.get("waitingFor") or ""
+        return {
+            "autoUpdate": bool(state.get("autoUpdate")),
+            "updateReady": state.get("phase") == "ready",            # 新版本已下好，等重启换上
+            "updateError": bool(state.get("error")),
+            "updWaitUser": state.get("phase") == "ready" and "有人在用" in waiting,
+            "updWaitSession": state.get("phase") == "ready" and "会话" in waiting,
+            "updWaitPhone": state.get("phase") == "ready" and "手机" in waiting,
         }
 
     def _device(self, d, pushed):

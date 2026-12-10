@@ -113,10 +113,28 @@ public sealed class SettingsWindow : Window
 
     static Kiteline.Net.Api Api => AppModel.Shared.Api;
 
-    static async void Post(string path, JsonObject body, Action<JsonNode?>? done = null)
+    internal static async void Post(string path, JsonObject body, Action<JsonNode?>? done = null)
     {
-        try { done?.Invoke(await Api.Post(path, body)); }
-        catch (Exception e) { AppModel.Shared.Flash(e.Message); }
+        // 是拨开关触发的：保存失败、或后台回来的值和拨的不一样，就把开关拨回去并说明（GitHub #10）
+        var toggle = MacSwitch.Firing;
+        var wanted = toggle?.IsOn;
+        try
+        {
+            var reply = await Api.Post(path, body);
+            if (path == "/api/desktop/config" && reply is JsonObject saved)
+            {
+                // 配置接口回的是改完后的整份设置：拨的几项逐个核对
+                foreach (var (key, value) in body)
+                    if (value is JsonValue v && v.TryGetValue<bool>(out var want) && saved[key] is JsonValue got && got.TryGetValue<bool>(out var have) && have != want)
+                        throw new InvalidOperationException(L("电脑端没有接受这项修改"));
+            }
+            done?.Invoke(reply);
+        }
+        catch (Exception e)
+        {
+            if (toggle is not null && wanted is bool w && toggle.IsOn == w) toggle.IsOn = !w;
+            AppModel.Shared.Flash(toggle is null ? e.Message : L("没有保存成功：%@", e.Message));
+        }
     }
 
     /// 先放一个转圈，数据回来再画

@@ -7595,5 +7595,7 @@
  "；安卓的 id 是序列号，用 adb -s": "; for Android the id is the serial number, use adb -s",
  "；已重新建立远程连接": "; the remote connection was re-established",
  "［只读］": "[Read-only]",
- "［用户锁定］": "［用户锁定］"
+ "［用户锁定］": "［用户锁定］",
+ "没有保存成功：%@": "Couldn’t save: %@",
+ "电脑端没有接受这项修改": "Kiteline on this computer didn’t accept this change."
 }

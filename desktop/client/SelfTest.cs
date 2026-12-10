@@ -444,6 +444,26 @@ static class SelfTest
                     if (tab.Length > 1 && Views.SettingsWindow.Current is Window sw) sw.Height = double.Parse(tab[1]);
                     break;
                 case "settingsshot": Pump(0.4); if (Views.SettingsWindow.Current is Window settings) Shot(settings, arg); break;
+                // 设置窗口、新手引导里的开关：switch:安装截图技能 = 用鼠标点一下这一行的开关（真走按下、松开）；switchstate:安装截图技能 = 打印它现在开着没有
+                case "switch" or "switchstate":
+                {
+                    // 最上面的窗口先找（设置窗口、新手引导……）
+                    var hit = Windows().Reverse().SelectMany(w => w.GetVisualDescendants().OfType<Views.MacSwitch>()).FirstOrDefault(s =>
+                        s.GetVisualParent()?.GetVisualDescendants().OfType<TextBlock>().Any(b => b.Text == arg) == true);
+                    if (hit is null || TopLevel.GetTopLevel(hit) is not Window sw2) { Console.WriteLine($"[capture] 没找到开关「{arg}」"); break; }
+                    if (name == "switch")
+                    {
+                        hit.BringIntoView();
+                        Pump(0.3);
+                        var at = hit.TranslatePoint(new Point(hit.Bounds.Width / 2, hit.Bounds.Height / 2), sw2) ?? default;
+                        sw2.MouseMove(at);
+                        sw2.MouseDown(at, Avalonia.Input.MouseButton.Left);
+                        sw2.MouseUp(at, Avalonia.Input.MouseButton.Left);
+                        Pump(0.6);
+                    }
+                    Console.WriteLine($"[capture] 开关「{arg}」：{(hit.IsOn ? "开" : "关")}{(name == "switch" && model.Toast is string tip ? "，提示：" + tip : "")}");
+                    break;
+                }
                 // 更新记录窗口：changelog 打开，changelogshot:<png> 截它
                 case "changelog": Views.ChangelogWindow.Open(); break;
                 // 新手引导：onboarding:<第几步，0～4（0 了解、1 技能、2 环境、3 手机、4 虚拟屏幕）>[:none]（none = 假装一个 Agent 都没检测到），onboardingshot:<png> 截它

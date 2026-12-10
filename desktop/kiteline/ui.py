@@ -89,6 +89,10 @@ def _device_suggest():
         return 2
     return max(1, min(6, int((total - 8192) // 2560)))
 
+class SettingsError(Exception):
+    """设置没改成（写不进配置文件、开机启动项被挡）：接口回 409 和这句话，客户端把开关拨回去并显示"""
+
+
 class Console:
     def __init__(self, app):
         self.app = app
@@ -183,9 +187,15 @@ class Console:
                 self.on_language()   # 托盘菜单里的「移到 / 移回」跟着换
             return Response.json(result)
         if request.path == "/api/desktop/settings" and request.method == "POST" and is_master:
-            return Response.json(self.settings(request.json or {}))
+            try:
+                return Response.json(self.settings(request.json or {}))
+            except SettingsError as exc:
+                return Response.error(str(exc), 409)
         if request.path == "/api/desktop/config" and is_master:
-            return Response.json(self.config(request.json if request.method == "POST" else None))
+            try:
+                return Response.json(self.config(request.json if request.method == "POST" else None))
+            except SettingsError as exc:
+                return Response.error(str(exc), 409)
         if request.path.startswith("/api/desktop/update") and is_master:
             return self.update(request)
         if request.path.startswith("/api/desktop/plugins") and is_master:
@@ -277,7 +287,12 @@ class Console:
                 def apply(data):
                     data["mobile"].update(changes)
                     data.update(top)
-                app.cfg.update(apply)
+                try:
+                    app.cfg.update(apply)
+                except OSError as exc:
+                    # 写不进 config.json（GitHub #10：多半是安全软件拦了）：说清楚，别让客户端以为存上了
+                    log.write("保存设置失败：%s" % exc)
+                    raise SettingsError("无法写入设置文件，可能被安全软件拦截，请把 Kiteline 加入信任区后重试") from exc
                 if changes.get("usageStats"):
                     app.stats.kick()
                 if {"installAgentSkill", "installTestSkill", "installTodoSkill", "installStageSkill", "installBridgeMod", "installUsageMod", "shrinkAgentImages", "compactWindow", "gitAuto"} & set(changes):
@@ -470,7 +485,16 @@ class Console:
             if self.on_language:
                 self.on_language()   # 托盘菜单跟着换
         if "autostart" in body:
-            autostart.set_enabled(bool(body["autostart"]))
+            want = bool(body["autostart"])
+            try:
+                autostart.set_enabled(want)
+            except OSError as exc:
+                log.write("修改开机自启失败：%s" % exc)
+                raise SettingsError("无法修改开机启动项，可能被安全软件拦截，请把 Kiteline 加入信任区后重试") from exc
+            if autostart.enabled() != want:
+                # 写完再读一遍：被安全软件悄悄挡掉、或别处还留着启动项时如实说明
+                log.write("修改开机自启后核对不一致：想要 %s" % want)
+                raise SettingsError("开机启动项没有改成功，可能被安全软件拦截，请把 Kiteline 加入信任区后重试")
         if "remoteEnabled" in body:
             on = bool(body["remoteEnabled"])
             self.app.cfg.update(lambda d: d["mobile"].update({"remoteEnabled": on}))

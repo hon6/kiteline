@@ -120,7 +120,7 @@ def _save(data):
         tmp = _state_path() + ".tmp"
         with open(tmp, "w", encoding="utf-8") as handle:
             json.dump(data, handle, ensure_ascii=False)
-        os.replace(tmp, _state_path())
+        config.replace(tmp, _state_path()) or os.replace(tmp, _state_path())   # Windows 被杀毒软件等占着时稍等重试（config.replace）
     except OSError as exc:
         log.write("虚拟屏幕：保存窗口位置失败：%s" % exc)
 

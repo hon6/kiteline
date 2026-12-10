@@ -999,14 +999,31 @@ _du_u.app.store.records = [type("R", (), {"activity": "busy"})()]
 check("空闲判断：有会话在运行", _du_u.idle_blocker() == "有会话正在运行")
 _du_u.ready_since = _uh_time.time() - 25 * 3600
 check("空闲判断：等了一天还在运行就不再等它", _du_u.idle_blocker() is None, str(_du_u.idle_blocker()))
+_du_u.app.store.records = [type("R", (), {"activity": "waiting"})()]
+check("空闲判断：等了一天，没人处理的确认框也不再拦（GitHub #10）", _du_u.idle_blocker() is None, str(_du_u.idle_blocker()))
+_du_ic.user_idle = lambda: 30
+check("空闲判断：等了一天也还要等人离开电脑", _du_u.idle_blocker() == "电脑有人在用", str(_du_u.idle_blocker()))
+_du_ic.user_idle = lambda: 900
+_du_u.app.store.records = []
+_du_u.ready_since = _uh_time.time()
 _du_u.app.devices.all = [{"client": "ios/1.9 (iPhone13,2; iOS 18.7.8)", "lastSeen": _uh_time.time() * 1000 - 60_000},
                          {"client": "mac/3.49 (Mac15,1)", "lastSeen": _uh_time.time() * 1000}]
 check("空闲判断：手机 5 分钟内来过（别的电脑不算）", _du_u.idle_blocker() == "手机正在查看")
+_du_u.ready_since = _uh_time.time() - 25 * 3600
+check("空闲判断：等了一天，手机在看也不再拦", _du_u.idle_blocker() is None, str(_du_u.idle_blocker()))
+_du_u.ready_since = _uh_time.time()
 _du_u.app.devices.all[0]["lastSeen"] = _uh_time.time() * 1000 - 400_000
 check("空闲判断：都满足就可以重启", _du_u.idle_blocker() is None)
 _du_u.app.cfg.update(lambda d: d["mobile"].update({"autoUpdate": False}))
 check("空闲判断：关了自动更新就不自动重启", _du_u.idle_blocker() == "自动更新已关闭")
 _du_ic.user_idle = _du_saved_idle
+
+print("== 统计上报带自动更新卡在哪（GitHub #10）")
+from kiteline import stats as _st  # noqa: E402
+_st_app = type("A", (), {"updater": type("U", (), {"state": lambda self: {"autoUpdate": True, "phase": "ready", "error": "", "waitingFor": "有会话在等待确认"}})()})()
+_st_flags = _st.UsageStats._update_flags(_st_app) if hasattr(_st, "UsageStats") else None
+check("统计：新版本下好在等会话", bool(_st_flags) and _st_flags["updateReady"] and _st_flags["updWaitSession"] and not _st_flags["updWaitPhone"] and _st_flags["autoUpdate"], str(_st_flags))
+check("统计：没有更新器时不报", (_st.UsageStats._update_flags(type("A", (), {})()) if hasattr(_st, "UsageStats") else None) == {})
 
 print("== 别的会话来信引起的那一轮答完不提醒（store）")
 from kiteline.store import Store as _Store  # noqa: E402

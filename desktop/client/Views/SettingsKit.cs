@@ -94,13 +94,19 @@ public sealed class MacSwitch : Control
 
     public bool IsOn { get => on; set { if (on == value) return; on = value; InvalidateVisual(); } }
 
+    /// 正在执行 changed 回调的那个开关（只在回调同步执行的那一刻有值）
+    public static MacSwitch? Firing { get; private set; }
+
     protected override void OnPointerReleased(PointerReleasedEventArgs e)
     {
         base.OnPointerReleased(e);
         if (!IsEnabled || e.InitialPressMouseButton != MouseButton.Left) return;
         on = !on;
         InvalidateVisual();
-        changed(on);
+        // 正在回调的开关：设置窗口保存失败时据此把它拨回去（GitHub #10：失败了开关还停在新位置，重开才发现没存上）
+        Firing = this;
+        try { changed(on); }
+        finally { Firing = null; }
         e.Handled = true;
     }
 

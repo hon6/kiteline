@@ -255,10 +255,14 @@ class Updater:
         from .idleclose import user_idle
         if user_idle() < float(os.environ.get("KITELINE_UPDATE_IDLE") or IDLE_NEEDED):
             return "电脑有人在用"
+        # 装好超过一天还没等到时机：不再等会话和手机（只等人离开电脑）。原来「有会话在等待确认」「手机在看」没有上限，
+        # 留着一个没人处理的确认框、或手机小组件常来刷新的电脑就一直换不上新版本（12-10 查 GitHub #10 时发现）；重启不影响会话
+        if time.time() - (self.ready_since or time.time()) >= BUSY_PATIENCE:
+            return None
         records = list(getattr(self.app.store, "records", []) or [])
         if any(r.activity == "waiting" for r in records):
             return "有会话在等待确认"
-        if any(r.activity == "busy" for r in records) and time.time() - (self.ready_since or time.time()) < BUSY_PATIENCE:
+        if any(r.activity == "busy" for r in records):
             return "有会话正在运行"
         recent = (time.time() - PHONE_RECENT) * 1000
         for device in self.app.devices.all:

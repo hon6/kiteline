@@ -346,7 +346,7 @@ public sealed class OnboardingWindow : Window
                 rows.Children.Add(Ui.VFill(4,
                     // 电脑端返回的配置一定带这几项（DEFAULT_MOBILE 补齐）；全新安装是 false
                     Card.Make(Form.Toggle(item.Title, config.Truthy(key),
-                        on => _ = AppModel.Shared.Api.Post("/api/desktop/config", new JsonObject { [key] = on, ["skillsAsked"] = true }), item.Detail), 4),
+                        on => SettingsWindow.Post("/api/desktop/config", new JsonObject { [key] = on, ["skillsAsked"] = true }), item.Detail), 4),
                     Ui.Text(item.Without, 11, color: "Text3", lines: 0).Wrap().Margin(4, 0, 0, 0)));
             }
             list.Content = rows;

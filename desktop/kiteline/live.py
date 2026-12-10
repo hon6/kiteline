@@ -313,6 +313,6 @@ class LiveActivities:
                 os.chmod(tmp, 0o600)
             except OSError:
                 pass
-            os.replace(tmp, _path())
+            config.replace(tmp, _path()) or os.replace(tmp, _path())   # Windows 被杀毒软件等占着时稍等重试（config.replace）
         except OSError as exc:
             log.write("实时活动登记没存上：%s" % exc)

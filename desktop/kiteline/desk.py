@@ -20,7 +20,7 @@ import threading
 import time
 import uuid
 
-from . import log
+from . import config, log
 from .config import config_dir
 
 SERVICE = "kiteline-desk"
@@ -81,7 +81,7 @@ def _write_file(data):
         json.dump(data, handle)
     if sys.platform != "win32":
         os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
+    config.replace(tmp, path) or os.replace(tmp, path)   # Windows 被杀毒软件等占着时稍等重试（config.replace）
 
 
 def _test_store():

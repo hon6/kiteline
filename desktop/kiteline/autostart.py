@@ -6,6 +6,28 @@ import sys
 from . import config
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+# 任务管理器「启动应用」里禁用 / 启用记在这里（Run 项还在，只是另标一下）：值的第一个字节是单数 = 已禁用（02 启用、03 禁用）
+APPROVED_KEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
+
+
+def _approved_disabled():
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, APPROVED_KEY) as key:
+            value = winreg.QueryValueEx(key, "Kiteline")[0]
+            return isinstance(value, bytes) and len(value) > 0 and value[0] % 2 == 1
+    except OSError:
+        return False
+
+
+def _clear_approved():
+    """开关时把任务管理器的禁用标记一并清掉：在 Kiteline 里打开就真的会自启（GitHub #10）"""
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, APPROVED_KEY, 0, winreg.KEY_SET_VALUE) as key:
+            winreg.DeleteValue(key, "Kiteline")
+    except OSError:
+        pass
 
 
 def _command():
@@ -41,7 +63,7 @@ def enabled():
         try:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
                 winreg.QueryValueEx(key, "Kiteline")
-                return True
+            return not _approved_disabled()   # 在任务管理器里禁用了的不算开着
         except OSError:
             return any(os.path.exists(p) for p in _legacy_windows_paths())
     service = os.path.expanduser("~/.config/systemd/user/kiteline.service")
@@ -60,8 +82,9 @@ def set_enabled(on):
             else:
                 try:
                     winreg.DeleteValue(key, "Kiteline")
-                except OSError:
-                    pass
+                except FileNotFoundError:
+                    pass   # 本来就没有（DeleteValue 别的错照常抛：被安全软件拦了要让设置页知道）
+        _clear_approved()
         return
     path = _linux_path()
     if on:

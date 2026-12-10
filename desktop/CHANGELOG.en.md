@@ -1,6 +1,13 @@
 # Kiteline for Windows and Linux — Release Notes
 
-## 新版本（2026-12-09）
+## 1.0.77（2026-12-10）
+
+### Bug Fixes
+
+- **Automatic updates no longer wait indefinitely** (Windows, Linux): After a new version is downloaded, Kiteline waits until the computer is idle to restart into it. Previously, a single session left waiting for confirmation, or a phone that checked in frequently, could keep it waiting forever, so some computers missed several versions. Now it waits at most one day; after that, it updates as soon as nobody is using the computer. Restarting doesn’t affect running sessions.
+- **Settings save reliably on Windows PCs with security software** (Windows): Security software such as Huorong or Windows Security, and cloud sync apps, briefly open the settings file while scanning or syncing. If a change happened at that moment, it wasn’t saved and the switch reverted the next time Settings was opened. Kiteline now waits a moment and retries automatically, so changes save far more reliably.
+- **More accurate Launch at Login status** (Windows): If you disable Kiteline under Startup apps in Task Manager, Settings now shows Launch at Login as off; turning it back on in Kiteline also re-enables it in Task Manager.
+- **Settings now tell you when a change isn’t saved** (Windows, Linux): Previously, if a change in Settings (such as Agent skills or Launch at Login) failed to save, the switch stayed in its new position and only reverted when you reopened Settings. Now every change is checked after saving; if it didn’t save, the switch returns to its previous state and the Settings window explains why. If the settings file or the startup item was blocked by security software such as Huorong or 360, you’ll be asked to add Kiteline to its trusted list and try again.
 
 ## 1.0.76（2026-12-09）
 

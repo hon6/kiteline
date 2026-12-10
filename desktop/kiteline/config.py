@@ -15,6 +15,7 @@ import os
 import secrets
 import sys
 import threading
+import time
 from datetime import datetime, timedelta
 
 IS_WINDOWS = sys.platform.startswith("win")
@@ -149,13 +150,46 @@ def make_token():
 def write_private(file_path, data):
     """原子写入；只有本用户能读（Windows 上用户目录本来就隔离）"""
     os.makedirs(os.path.dirname(file_path), exist_ok=True)
-    tmp = file_path + ".tmp"
+    tmp = "%s.%d-%d.tmp" % (file_path, os.getpid(), threading.get_ident())   # 几个线程同时写同一个文件时各用各的临时文件
     mode = "wb" if isinstance(data, (bytes, bytearray)) else "w"
-    with open(tmp, mode, **({} if mode == "wb" else {"encoding": "utf-8"})) as handle:
+    opts = {} if mode == "wb" else {"encoding": "utf-8"}
+    with open(tmp, mode, **opts) as handle:
         handle.write(data)
     if not IS_WINDOWS:
         os.chmod(tmp, 0o600)
-    os.replace(tmp, file_path)
+        os.replace(tmp, file_path)
+        return
+    if replace(tmp, file_path):
+        return
+    # 一直被拒绝：直接写进原文件（不是原子的，但比存不上好），再不行才报错
+    try:
+        with open(file_path, mode, **opts) as handle:
+            handle.write(data)
+        from . import log
+        log.write("替换 %s 一直被拒绝，已直接写入原文件" % os.path.basename(file_path))
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
+def replace(tmp, file_path):
+    """os.replace，Windows 上被拒绝时稍等重试（共约 3 秒）：目标文件或刚写好的临时文件被别的程序打开着
+    （杀毒软件扫描、云盘同步、索引服务……）时替换会报「拒绝访问」，哪怕对方只是在读。
+    GitHub #10：装了火绒的电脑上设置一项都存不上。做法同 npm（graceful-fs）、Git。成功回 True；一直被拒回 False（临时文件留给调用方处理）"""
+    if not IS_WINDOWS:
+        os.replace(tmp, file_path)
+        return True
+    delay = 0.05
+    for _ in range(12):
+        try:
+            os.replace(tmp, file_path)
+            return True
+        except PermissionError:
+            time.sleep(delay)
+            delay = min(delay * 1.6, 0.5)
+    return False
 
 
 def read_json(file_path, fallback):
@@ -224,10 +258,15 @@ class Config:
             return copy.deepcopy(self._data.get(key, default))
 
     def update(self, fn):
-        """fn(data) 原地改；改完存盘"""
+        """fn(data) 原地改；改完存盘。存盘失败就退回改之前，并把错误抛出去（不然内存里是新的、文件里是旧的，重启就变回去）"""
         with self._lock:
+            before = copy.deepcopy(self._data)
             fn(self._data)
-            self.save()
+            try:
+                self.save()
+            except OSError:
+                self._data = before
+                raise
 
     def save(self):
         with self._lock:

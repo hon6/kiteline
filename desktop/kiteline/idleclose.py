@@ -225,6 +225,6 @@ class IdleClose:
             try:
                 with open(tmp, "w", encoding="utf-8") as f:
                     json.dump(data, f)
-                os.replace(tmp, self.path)
+                config.replace(tmp, self.path) or os.replace(tmp, self.path)   # Windows 被杀毒软件等占着时稍等重试（config.replace）
             except OSError as exc:
                 log.write("保存会话打开记录失败：%s" % exc)

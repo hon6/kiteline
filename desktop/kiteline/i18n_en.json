@@ -7595,5 +7595,8 @@
  "；安卓的 id 是序列号，用 adb -s": "; for Android the id is the serial number, use adb -s",
  "；已重新建立远程连接": "; the remote connection was re-established",
  "［只读］": "[Read-only]",
- "［用户锁定］": "［用户锁定］"
+ "［用户锁定］": "［用户锁定］",
+ "无法写入设置文件，可能被安全软件拦截，请把 Kiteline 加入信任区后重试": "Couldn’t write the settings file. It may have been blocked by security software. Add Kiteline to its trusted list and try again.",
+ "无法修改开机启动项，可能被安全软件拦截，请把 Kiteline 加入信任区后重试": "Couldn’t change the startup item. It may have been blocked by security software. Add Kiteline to its trusted list and try again.",
+ "开机启动项没有改成功，可能被安全软件拦截，请把 Kiteline 加入信任区后重试": "The startup item wasn’t changed. It may have been blocked by security software. Add Kiteline to its trusted list and try again."
 }
