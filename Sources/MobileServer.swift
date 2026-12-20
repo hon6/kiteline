@@ -49,6 +49,8 @@ import KitelineKit
 ///
 /// 令牌可以放在请求头 X-CCP-Token、查询参数 t、或 Cookie ccp 里（EventSource 和 <img> 不能带头）。
 final class MobileServer {
+    private var fleetTimer: Timer?
+    private var fleetPushedAt = Date.distantPast
     private var server: HTTPServer?
     private var secureServer: HTTPServer?
     /// 微信小程序入口（加密隧道，见 MPGate.swift）：和 HTTPS 一起开，端口 = 手机服务端口 + 3
@@ -125,6 +127,7 @@ final class MobileServer {
     // MARK: - 生命周期
 
     func start() {
+        startFleetSync()
         // 明文 HTTP 只开本机（主窗口的对话页、本机工具要用）：手机上的 Kiteline 只走 HTTPS，
         // 网页版不再在局域网里走明文（扫码链接里的令牌会被同一 Wi-Fi 下的人看到；10-22 确认不用网页版）
         let host = "127.0.0.1"
@@ -295,7 +298,7 @@ final class MobileServer {
 
     /// 会话列表变化时调用（主线程）。内容没变就不推。
     func publishState() {
-        let payload = AppState.shared.mobileStatePayload()
+        let payload = Self.fingerprinted(AppState.shared.mobileStatePayload())
         guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]),
               let text = String(data: data, encoding: .utf8) else { return }
         guard text != lastStateJSON else { return }
@@ -307,6 +310,7 @@ final class MobileServer {
         LiveActivities.shared.update(sessions: payload["sessions"] as? [[String: Any]] ?? [])
         var full = payload
         full["stateSeq"] = stateSeq
+        full["digest"] = Self.digest(payload)
         guard let fullData = try? JSONSerialization.data(withJSONObject: full, options: [.sortedKeys]) else { return }
         let patch = previous.isEmpty ? nil : Self.statePatch(from: previous, to: payload, base: base, seq: stateSeq, fullSize: fullData.count)
         broadcastState(full: fullData, patch: patch)
@@ -323,7 +327,7 @@ final class MobileServer {
         let upsert = newList.filter { s in key(s).map { oldByKey[$0] != (s as NSDictionary) } ?? false }
         let remaining = Set(newKeys)
         let remove = oldKeys.filter { !remaining.contains($0) }
-        var patch: [String: Any] = ["base": base, "seq": seq]
+        var patch: [String: Any] = ["base": base, "seq": seq, "digest": digest(new)]
         if !upsert.isEmpty { patch["upsert"] = upsert }
         if !remove.isEmpty { patch["remove"] = remove }
         if newKeys != oldKeys { patch["order"] = newKeys }
@@ -335,6 +339,64 @@ final class MobileServer {
         let unset = old.keys.filter { $0 != "sessions" && new[$0] == nil }
         if !unset.isEmpty { patch["unset"] = Array(unset) }
         guard let data = try? JSONSerialization.data(withJSONObject: patch, options: [.sortedKeys]), data.count * 10 < fullSize * 6 else { return nil }
+        return data
+    }
+
+    // MARK: 指纹（12-15）：重连时只补差异
+
+    /// 每个会话加上 fp（整条内容按键排好的 JSON 取 SHA-256 前 16 位），会话以外的部分算一个 restFp。
+    /// 指纹只由电脑算、手机原样带回（两边 JSON 的写法不同，手机自己算对不上）；按整条内容算，任何字段变了都会变
+    static func fingerprinted(_ payload: [String: Any]) -> [String: Any] {
+        var out = payload
+        if let sessions = payload["sessions"] as? [[String: Any]] {
+            out["sessions"] = sessions.map { session -> [String: Any] in
+                var plain = session
+                plain.removeValue(forKey: "fp")
+                var marked = plain
+                marked["fp"] = fingerprint(plain)
+                return marked
+            }
+        }
+        var rest = payload
+        rest.removeValue(forKey: "sessions")
+        rest.removeValue(forKey: "restFp")
+        out["restFp"] = fingerprint(rest)
+        return out
+    }
+
+    static func fingerprint(_ object: Any) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else { return "" }
+        return hex16(data)
+    }
+
+    static func hex16(_ data: Data) -> String {
+        SHA256.hash(data: data).prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// 整份状态的摘要：restFp 和按顺序的各会话 fp 连起来再取一次哈希。随整份 / 增量 / 补差异一起发，
+    /// 手机合完自己算一遍（只用到这些指纹字符串，算法见 AppModel.stateDigest），对不上就重连要整份
+    static func digest(_ state: [String: Any]) -> String {
+        let fps = (state["sessions"] as? [[String: Any]] ?? []).map { $0["fp"] as? String ?? "" }
+        return hex16(Data(((state["restFp"] as? String ?? "") + "|" + fps.joined(separator: ",")).utf8))
+    }
+
+    /// 重连的手机带来手里那份的指纹（请求头 X-Kiteline-Have：restFp,会话fp,会话fp…）：只发它没有的会话、新顺序，
+    /// 会话以外的部分变了才整块带上（rest）。比整份小不了多少就返回 nil，照旧发整份
+    static func stateSync(_ state: [String: Any], have: String, seq: Int, fullSize: Int) -> Data? {
+        let parts = have.split(separator: ",").map(String.init)
+        guard let restFp = parts.first, !restFp.isEmpty else { return nil }
+        let known = Set(parts.dropFirst())
+        let sessions = state["sessions"] as? [[String: Any]] ?? []
+        var sync: [String: Any] = ["seq": seq, "digest": digest(state),
+                                   "order": sessions.compactMap { $0["key"] as? String }]
+        let upsert = sessions.filter { !known.contains($0["fp"] as? String ?? "") }
+        if !upsert.isEmpty { sync["upsert"] = upsert }
+        if restFp != state["restFp"] as? String {
+            var rest = state
+            rest.removeValue(forKey: "sessions")
+            sync["rest"] = rest
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: sync, options: [.sortedKeys]), data.count * 10 < fullSize * 8 else { return nil }
         return data
     }
 
@@ -359,6 +421,11 @@ final class MobileServer {
 
     /// 提醒：正开着 Kiteline 的设备只弹 App 里的横幅；在后台的设备收系统通知（同一条不会两样都来）
     func notify(kind: String, title: String, body: String, key: String) {
+        // 已经交给别的 agent 接着做的会话：原会话后来再出错、再停下都不提醒（见 Relay.handedAt）
+        if !key.isEmpty, Relay.shared.handedAt(key) != nil { return }
+        var title = title   // 标题写的是接手的会话自己的：换成原会话的
+        if title == AppState.shared.store.record(withKey: key)?.snapshot.displayTitle, let original = Relay.shared.originalTitle(key) { title = original }
+        let key = key.isEmpty ? key : (Relay.shared.head(of: key) ?? key)   // 接手的会话：提醒点开的是原会话那一行（见 Relay）
         // 隐藏的项目里的会话：什么提醒都不发（见 ProjectHide）
         if !key.isEmpty, AppState.shared.store.hiddenKeys.contains(key) { return }
         let inApp = inAppDevices()
@@ -518,7 +585,7 @@ final class MobileServer {
         lock.unlock()
         var english: Data?
         for (stream, lang) in all {
-            guard lang == "en", event != "peers", event != "term", event != "term_open", event != "term_meta", event != "browser_frame", event != "live" else { stream.send(original); continue }   // 终端输出、浏览器画面、正在生成的文字原样转（没有界面文字）
+            guard lang == "en", event != "peers", event != "term", event != "term_open", event != "term_meta", event != "browser_frame", event != "center_frame", event != "live" else { stream.send(original); continue }   // 终端输出、浏览器画面、正在生成的文字原样转（没有界面文字）
             if english == nil {
                 let body = event == "entries" ? ServerLang.localizeEvents(json: Data(json.utf8)) : ServerLang.localize(json: Data(json.utf8))
                 english = Data("event: \(event)\ndata: \(String(decoding: body, as: UTF8.self))\n\n".utf8)
@@ -693,16 +760,20 @@ final class MobileServer {
                 if request.path == "/api/send" || request.path == "/api/resume" { IdleClose.shared.touch([request.query["key"] ?? ""]) }
                 PeerComputers.shared.forward(request, to: target, respond: respond); return
             }
+            // 接力过的会话（见 Relay）：对原会话的操作转给链上现在接着干活的那个；记录、图片、撤回、接力本身按原会话处理
+            do {   // 新的一层作用域：下面用的 request 是改过 key 的
+            let request = Relay.shared.rewrite(request)
             switch (request.method, request.path) {
             case ("GET", "/api/state"):
                 // 各台机器的性能只在这里附上（刚连上时用）：之后的变化走 sys 事件，不进推送的 state
-                var payload = AppState.shared.mobileStatePayload()
+                var payload = Self.fingerprinted(AppState.shared.mobileStatePayload())   // 和推送的一样带指纹
                 payload["sys"] = AppState.shared.machineStats
                 respond(.json(payload))
             case ("GET", "/api/events"):
                 reply(.stream(headers: ["Content-Type": "text/event-stream; charset=utf-8",
                                         "X-Accel-Buffering": "no"]) { [weak self] stream in
-                    self?.attach(stream, deviceId: auth.deviceId, lang: ServerLang.of(request), patch: request.query["patch"] == "1")
+                    self?.attach(stream, deviceId: auth.deviceId, lang: ServerLang.of(request), patch: request.query["patch"] == "1",
+                                 have: request.headers["x-kiteline-have"])
                 })
             case ("GET", "/api/history"):
                 self.history(request, respond: respond)
@@ -719,7 +790,19 @@ final class MobileServer {
                 let body = request.jsonBody ?? [:]
                 let op = body["op"] as? String ?? "plan"
                 let cmd = op == "apply" ? "rewind" : (op == "undo" ? "rewind_undo" : "rewind_plan")
-                self.forwardAny(request, ["cmd": cmd, "offset": body["offset"] ?? "", "undo": body["undo"] ?? ""], respond: respond)
+                var target = request
+                var offset: Any = body["offset"] ?? ""
+                if let key = request.query["key"] {
+                    if Relay.shared.head(of: key) == key, let value = (offset as? Int) ?? Int("\(offset)") {
+                        // 接力过的会话：拼接后的偏移换回是哪一段、段里的偏移
+                        let (segKey, local) = Relay.shared.offsetTarget(key, value)
+                        target.query["key"] = segKey
+                        offset = local
+                    } else {
+                        target.query["key"] = Relay.shared.target(key)
+                    }
+                }
+                self.forwardAny(target, ["cmd": cmd, "offset": offset, "undo": body["undo"] ?? ""], respond: respond)
             case ("GET", "/api/peers"):
                 // 会话之间的消息往来（默认最近一天）：刚连上、协作图用；之后的走实时事件 peers
                 let since = Double(request.query["since"] ?? "") ?? (Date().timeIntervalSince1970 * 1000 - 86_400_000)
@@ -1103,6 +1186,11 @@ final class MobileServer {
                 var body = request.jsonBody ?? [:]
                 body["cmd"] = "browser"
                 self.sessionBrowser(request, body, respond: respond)
+            case ("GET", "/api/center"):
+                // 调度中心：各台电脑上 agent 开着的浏览器、模拟器、调度日志（见 watcher 的 center_status）
+                self.centerStatus(request, respond: respond)
+            case ("POST", "/api/center"):
+                self.centerAction(request, request.jsonBody ?? [:], respond: respond)
             case ("GET", "/api/download"):
                 self.download(request, respond: respond)
             case ("GET", "/api/stream"):
@@ -1381,16 +1469,20 @@ final class MobileServer {
             case (_, let path) where path.hasPrefix("/api/desk/"):
                 // 工单模式：对话、工单、客服设置（见 Desk）
                 Desk.shared.handle(request, respond: respond)
+            case (_, "/api/relay"):
+                // 换个 Agent 接力：GET 查接力链，POST {agent} 把会话交给另一家 agent 接着做（见 Relay）
+                Relay.shared.handle(request, respond: respond)
             case (_, "/api/limit-resume"):
                 // 额度用完后的接续：自动继续的开关、单个会话（?key=）取消 / 现在继续 / 移交给另一家 agent（见 LimitResume）
                 LimitResume.shared.handle(request, respond: respond)
             default:
                 respond(.error("接口不存在", status: 404))
             }
+            }
         }
     }
 
-    private func attach(_ stream: HTTPStream, deviceId: String?, lang: String, patch: Bool) {
+    private func attach(_ stream: HTTPStream, deviceId: String?, lang: String, patch: Bool, have: String? = nil) {
         let id = ObjectIdentifier(stream)
         lock.lock()
         streams[id] = stream
@@ -1424,9 +1516,18 @@ final class MobileServer {
             self.lock.unlock()
             var payload = self.lastState
             payload["stateSeq"] = self.stateSeq
+            payload["digest"] = Self.digest(self.lastState)
             if var data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) {
+                // 手机带着上次那份的指纹重连（要增量的才认）：只补差异；补不了（太多、格式不对）照旧整份
+                var event = "state"
+                if patch, let have, !have.isEmpty,
+                   let sync = Self.stateSync(self.lastState, have: have, seq: self.stateSeq, fullSize: data.count) {
+                    Log.write("手机重连只补差异：\(sync.count) 字节（整份 \(data.count)）")
+                    event = "statesync"
+                    data = sync
+                }
                 if lang == "en" { data = ServerLang.localize(json: data) }
-                stream.send(Data("event: state\ndata: ".utf8) + data + Data("\n\n".utf8))
+                stream.send(Data("event: \(event)\ndata: ".utf8) + data + Data("\n\n".utf8))
             }
             // 再补上各台机器现在的性能（不然要等下一次 sys，最多 5 秒）
             for (id, stats) in AppState.shared.machineStats {
@@ -1766,6 +1867,9 @@ final class MobileServer {
     }
 
     private func history(_ request: HTTPRequest, respond: @escaping (HTTPResponse) -> Void) {
+        if let key = request.query["key"], request.query["agent"] == nil, Relay.shared.head(of: key) == key {
+            relayHistory(request, head: key, respond: respond); return
+        }
         guard let target = resolveAny(request) else {
             respond(.error("会话不存在，或其所在机器离线", status: 404)); return
         }
@@ -1789,6 +1893,31 @@ final class MobileServer {
         }
     }
 
+    /// 接力过的会话：几段记录接成一条（见 Relay.history）
+    private func relayHistory(_ request: HTTPRequest, head: String, respond: @escaping (HTTPResponse) -> Void) {
+        let fetch: Relay.Fetch = { [weak self] key, before, beforeTs, limit, done in
+            guard let target = self?.resolveAny(key: key) else { done(.failure(RemoteError("会话不存在，或其所在机器离线"))); return }
+            var payload: [String: Any] = ["cmd": "history", "sessionId": target.sessionId, "limit": limit]
+            if let before { payload["before"] = before }
+            if let beforeTs { payload["beforeTs"] = beforeTs }
+            target.connection.request(payload, timeout: 30) { result in
+                switch result {
+                case .success(let response):
+                    done(.success((response["items"] as? [[String: Any]] ?? [], response["hasMore"] as? Bool ?? false)))
+                case .failure(let error):
+                    done(.failure(error))
+                }
+            }
+        }
+        Relay.shared.history(head, before: request.query["before"].flatMap { Int($0) }, beforeTs: request.query["beforeTs"].flatMap { Int64($0) },
+                             limit: Int(request.query["limit"] ?? "") ?? 60, fetch: fetch) { result in
+            switch result {
+            case .success(let page): respond(.json(["ok": true, "items": page.items, "hasMore": page.hasMore]))
+            case .failure(let error): respond(.error(error.description, status: 502))
+            }
+        }
+    }
+
     /// 游客链接取会话最近的记录（同 /api/history，见 GuestLinks）：取不到回 nil；第二个值 = 前面还有更早的
     func historyItems(key: String, limit: Int, completion: @escaping ([[String: Any]]?, Bool) -> Void) {
         guard let target = resolveAny(key: key) else { completion(nil, false); return }
@@ -1802,7 +1931,7 @@ final class MobileServer {
     }
 
     private func media(_ request: HTTPRequest, respond: @escaping (HTTPResponse) -> Void) {
-        guard let ref = request.query["ref"], let key = request.query["key"] else {
+        guard var ref = request.query["ref"], let key = request.query["key"] else {
             respond(.error("缺少参数", status: 400)); return
         }
         // 取过的图先看缓存：会话已结束、机器正在重连时也照样能看。缓存里的 SVG 不用：客户端都显示不了，新版 watcher 会换成 PNG 给
@@ -1810,7 +1939,14 @@ final class MobileServer {
         if let (data, mime) = MediaCache.load(cacheKey), mime != "image/svg+xml" {
             respond(Thumbnail.reply(data, mime: mime, request: request, cacheKey: cacheKey)); return
         }
-        guard let target = resolveAny(request) else {
+        var mediaRequest = request
+        if Relay.shared.head(of: key) == key {   // 接力过的会话：按引用里的偏移找是哪一段的图
+            let (segKey, segRef) = Relay.shared.mediaTarget(key, ref)
+            mediaRequest.query["key"] = segKey
+            mediaRequest.query["ref"] = segRef
+        }
+        ref = mediaRequest.query["ref"] ?? ref
+        guard let target = resolveAny(mediaRequest) else {
             Log.write("无法获取图片：会话不存在或机器离线（\(key)，\(ref.prefix(80))）")
             respond(.error("会话不存在，或其所在机器离线", status: 404)); return
         }
@@ -2280,6 +2416,219 @@ final class MobileServer {
         }
     }
 
+    // MARK: 调度中心（12-11）
+
+    /// 调度中心里一项的编号：center|<来源>|<b:会话 id 或 d:设备 key>
+    static func centerID(_ sourceId: String, _ target: String) -> String { "center|\(sourceId)|\(target)" }
+
+    private func centerTarget(_ id: String) -> (connection: SourceConnection, target: String)? {
+        guard id.hasPrefix("center|"), let bar = id.lastIndex(of: "|") else { return nil }
+        let sourceId = String(id[id.index(id.startIndex, offsetBy: 7)..<bar])
+        let target = String(id[id.index(after: bar)...])
+        guard let connection = AppState.shared.source(withId: sourceId), connection.state.isLive else { return nil }
+        return (connection, target)
+    }
+
+    // MARK: 设备清单（各台电脑上有什么浏览器、模拟器）
+
+    /// 每 3 分钟问一遍在线的电脑各自的清单，汇总后发回给每一台：agent 在任何一台上 `device fleet` 都能看到
+    /// 别的电脑上有什么（版本、忙闲、还能不能再开），不会明明别处有安卓模拟器还在这台另装
+    func startFleetSync() {
+        DispatchQueue.main.async {
+            guard self.fleetTimer == nil else { return }
+            self.fleetTimer = Timer.scheduledTimer(withTimeInterval: 180, repeats: true) { [weak self] _ in self?.fleetRefresh() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 45) { [weak self] in self?.fleetRefresh() }
+        }
+    }
+
+    private func fleetRefresh() {
+        let sources = AppState.shared.liveSources
+        guard !sources.isEmpty else { return }
+        let group = DispatchGroup()
+        let merge = NSLock()
+        var rows: [(SourceConnection, [String: Any])] = []
+        for source in sources {
+            group.enter()
+            source.request(["cmd": "center", "op": "inventory"], timeout: 40) { result in
+                if case .success(let reply) = result, reply["simulators"] != nil {
+                    merge.lock(); rows.append((source, reply)); merge.unlock()
+                }
+                group.leave()
+            }
+        }
+        group.notify(queue: .main) { self.fleetPush(rows) }
+    }
+
+    private func fleetPush(_ rows: [(SourceConnection, [String: Any])]) {
+        guard !rows.isEmpty else { return }
+        fleetPushedAt = Date()
+        let computers = rows.map { source, inventory -> [String: Any] in
+            var computer = inventory
+            computer.removeValue(forKey: "ok")
+            computer["id"] = source.config.id
+            computer["name"] = source.config.displayName
+            if let host = source.config.sshHost, !host.isEmpty { computer["host"] = host }
+            return computer
+        }
+        for (source, _) in rows {
+            let marked = computers.map { computer -> [String: Any] in
+                var computer = computer
+                computer["here"] = (computer["id"] as? String) == source.config.id
+                return computer
+            }
+            source.request(["cmd": "center", "op": "fleet", "computers": marked], timeout: 20) { _ in }
+        }
+    }
+
+    /// 逐台问在线的电脑（老版本的 watcher 不认这个请求：跳过），把会话标题、项目补上，合成一份
+    private func centerStatus(_ request: HTTPRequest, respond: @escaping (HTTPResponse) -> Void) {
+        let since = Double(request.query["since"] ?? "") ?? 0
+        let sources = AppState.shared.liveSources
+        let group = DispatchGroup()
+        let merge = NSLock()
+        var replies: [(SourceConnection, [String: Any])] = []
+        for source in sources {
+            group.enter()
+            source.request(["cmd": "center", "op": "status", "since": since], timeout: 12) { result in
+                if case .success(let reply) = result, reply["browsers"] != nil {
+                    merge.lock(); replies.append((source, reply)); merge.unlock()
+                }
+                group.leave()
+            }
+        }
+        group.notify(queue: .main) {
+            let records = AppState.shared.store.records
+            func session(_ sessionId: String) -> [String: Any]? {
+                guard !sessionId.isEmpty, let record = records.first(where: { $0.snapshot.sessionId == sessionId }) else { return nil }
+                return ["key": record.key, "title": record.snapshot.displayTitle, "cwd": record.snapshot.cwd, "agent": record.snapshot.agentID]
+            }
+            var computers: [[String: Any]] = [], browsers: [[String: Any]] = [], devices: [[String: Any]] = [], log: [[String: Any]] = []
+            var orphans: [[String: Any]] = [], storage: [[String: Any]] = [], storageDays = 0
+            for (source, reply) in replies.sorted(by: { ($0.0.config.kind == .local ? 0 : 1, $0.0.config.displayName) < ($1.0.config.kind == .local ? 0 : 1, $1.0.config.displayName) }) {
+                let sid = source.config.id, name = source.config.displayName
+                var computer: [String: Any] = ["id": sid, "name": name, "local": source.config.kind == .local]
+                for field in ["browser", "device", "totalMB", "freeMB", "diskTotalMB", "diskFreeMB", "inventory"] { if let value = reply[field] { computer[field] = value } }
+                if let host = source.config.sshHost, !host.isEmpty { computer["host"] = host }
+                computers.append(computer)
+                for var row in reply["browsers"] as? [[String: Any]] ?? [] {
+                    let sessionId = row["sessionId"] as? String ?? ""
+                    row["id"] = Self.centerID(sid, "b:" + sessionId)
+                    row["computer"] = name; row["computerId"] = sid
+                    row["frameKey"] = BrowserRelay.shared.key(source: source, sessionId: sessionId)
+                    if let info = session(sessionId) {
+                        row["session"] = info
+                        // 会话在别的电脑上：指令是那台整理的（这台没有对话记录）
+                        if (row["last"] as? String ?? "").isEmpty, let key = info["key"] as? String,
+                           let snap = AppState.shared.store.record(withKey: key)?.snapshot.browser?.payload {
+                            if let last = snap["last"] { row["last"] = last }
+                            if let count = snap["actions"] { row["actions"] = count }
+                        }
+                    }
+                    browsers.append(row)
+                }
+                for var row in reply["devices"] as? [[String: Any]] ?? [] {
+                    row["id"] = Self.centerID(sid, "d:" + (row["key"] as? String ?? ""))
+                    row["computer"] = name; row["computerId"] = sid
+                    if let info = session(row["holder"] as? String ?? "") { row["session"] = info }
+                    devices.append(row)
+                }
+                // 遗留的浏览器进程、各会话的浏览器数据（名字是会话 id）
+                for var row in reply["orphans"] as? [[String: Any]] ?? [] {
+                    row["computer"] = name; row["computerId"] = sid
+                    if let info = session(row["name"] as? String ?? "") { row["session"] = info }
+                    orphans.append(row)
+                }
+                for var row in reply["storage"] as? [[String: Any]] ?? [] {
+                    row["computer"] = name; row["computerId"] = sid
+                    if let info = session(row["sessionId"] as? String ?? "") { row["session"] = info }
+                    storage.append(row)
+                }
+                storageDays = max(storageDays, reply["storageDays"] as? Int ?? 0)
+                for var row in reply["log"] as? [[String: Any]] ?? [] {
+                    row["computer"] = name; row["computerId"] = sid
+                    if let info = session(row["sessionId"] as? String ?? "") { row["title"] = info["title"] }
+                    log.append(row)
+                }
+            }
+            func stamp(_ row: [String: Any], _ field: String) -> Double { (row[field] as? Double) ?? Double(row[field] as? Int ?? 0) }
+            browsers.sort { stamp($0, "started") < stamp($1, "started") }
+            devices.sort { stamp($0, "started") < stamp($1, "started") }
+            log.sort { stamp($0, "t") < stamp($1, "t") }
+            // 清单顺手发给每台电脑（agent 在那台上 device fleet 看得到别的电脑有什么）；平时由 startFleetSync 的定时器发
+            if Date().timeIntervalSince(self.fleetPushedAt) > 60 {
+                self.fleetPush(replies.compactMap { pair in (pair.1["inventory"] as? [String: Any]).map { (pair.0, $0) } })
+            }
+            respond(.json(["ok": true, "computers": computers, "browsers": browsers, "devices": devices, "log": log,
+                           "orphans": orphans, "storage": storage, "storageDays": storageDays]))
+        }
+    }
+
+    /// 看画面、接管、关掉：转给那一项所在电脑的 watcher（cmd=center，按 target 找，不按「会话小窗现在显示哪个」）
+    private func centerAction(_ request: HTTPRequest, _ payload: [String: Any], respond: @escaping (HTTPResponse) -> Void) {
+        // 对一台电脑整体的操作（一键关闭 close_all、结束遗留进程 kill、删浏览器数据 clean）：带 computer，不带 id
+        if let computerId = payload["computer"] as? String {
+            guard let connection = AppState.shared.source(withId: computerId), connection.state.isLive else {
+                respond(.error("这台电脑不在线", status: 404)); return
+            }
+            var body = payload
+            body.removeValue(forKey: "computer")
+            body.removeValue(forKey: "target")
+            body["cmd"] = "center"
+            connection.request(body, timeout: 90) { result in
+                switch result {
+                case .success(var response):
+                    response.removeValue(forKey: "event")
+                    response.removeValue(forKey: "id")
+                    respond(.json(response))
+                case .failure(let error):
+                    respond(.error(error.description, status: 502))
+                }
+            }
+            return
+        }
+        guard let (connection, target) = centerTarget(payload["id"] as? String ?? request.query["id"] ?? "") else {
+            respond(.error("这台电脑不在线", status: 404)); return
+        }
+        var body = payload
+        body.removeValue(forKey: "id")
+        body["cmd"] = "center"
+        body["target"] = target
+        let op = body["op"] as? String ?? ""
+        if op == "control", body["device"] == nil { body["device"] = request.headers["x-device-name"] ?? "" }
+        // 浏览器开在这台、会话在别的电脑上：指令列表在会话那台；接管 / 交还也告诉它（agent 在那边等留言）
+        var elsewhere: (SourceConnection, String)?
+        if target.hasPrefix("b:") {
+            let sessionId = String(target.dropFirst(2))
+            if let record = AppState.shared.store.records.first(where: { $0.snapshot.sessionId == sessionId }),
+               record.sourceId != connection.config.id, let other = AppState.shared.source(withId: record.sourceId), other.state.isLive {
+                elsewhere = (other, sessionId)
+            }
+        }
+        if let (other, sessionId) = elsewhere, op == "control" {
+            var copy = body
+            copy["cmd"] = "browser"; copy["sessionId"] = sessionId; copy.removeValue(forKey: "target")
+            other.request(copy, timeout: 10) { _ in }
+        }
+        let target2 = elsewhere
+        let ask: SourceConnection = (op == "actions" ? target2?.0 : nil) ?? connection
+        var send = body
+        if op == "actions", let (_, sessionId) = target2 { send["cmd"] = "browser"; send["sessionId"] = sessionId; send.removeValue(forKey: "target") }
+        ask.request(send, timeout: op == "watch" ? 20 : 10) { result in
+            switch result {
+            case .success(var response):
+                response.removeValue(forKey: "event")
+                response.removeValue(forKey: "id")
+                guard op == "watch", let (other, sessionId) = target2 else { respond(.json(response)); return }
+                other.request(["cmd": "browser", "op": "actions", "sessionId": sessionId], timeout: 10) { remote in
+                    if case .success(let more) = remote, let rows = more["actions"] { response["actions"] = rows }
+                    respond(.json(response))
+                }
+            case .failure(let error):
+                respond(.error(error.description, status: 502))
+            }
+        }
+    }
+
     /// 会话的工作目录：在跑的取快照里的，结束的去那台机器查对话记录
     /// fallback：还没有这个会话时用的目录（新会话标签里先开的终端：会话编号预先定好，会话还没开出来）
     private func withSessionCwd(_ request: HTTPRequest, fallback: String? = nil, respond: @escaping (HTTPResponse) -> Void,
@@ -2348,6 +2697,7 @@ final class MobileServer {
                 meta["sourceName"] = sourceName
                 meta["sourceKind"] = target.connection.config.kind.rawValue
                 meta["live"] = AppState.shared.store.record(withKey: target.key) != nil
+                if let title = Relay.shared.originalTitle(target.key) { meta["title"] = title }   // 接手的会话显示原会话的标题
                 respond(.json(["ok": true, "session": meta]))
             case .failure(let error):
                 respond(.error(error.description, status: 404))
@@ -2443,6 +2793,14 @@ final class MobileServer {
         let reply = (try? JSONSerialization.jsonObject(with: response.body)) as? [String: Any]
         let message = reply?["error"] as? String ?? reply?["message"] as? String ?? ""
         notifyRoute(kind: "error", title: "消息未能送达", body: message.isEmpty ? "恢复会话未成功" : message, route: "")
+    }
+
+    /// 交接回：把这段话发给 key 自己（不按接力链改发；还开着就直接发，关了就恢复它）。见 Relay.back
+    func relayResume(key: String, text: String, respond: @escaping (HTTPResponse) -> Void) {
+        let body = (try? JSONSerialization.data(withJSONObject: ["text": text, "submit": true])) ?? Data()
+        let request = HTTPRequest(method: "POST", path: "/api/resume", query: ["key": key], headers: [:], body: body, remoteAddress: "")
+        IdleClose.shared.touch([key])
+        capGuard(request, respond: respond) { self.resume(request, respond: respond) }
     }
 
     private func resumeNow(_ request: HTTPRequest, respond: @escaping (HTTPResponse) -> Void, release: @escaping () -> Void) {

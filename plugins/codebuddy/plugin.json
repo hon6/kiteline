@@ -1,7 +1,7 @@
 {
  "id": "codebuddy",
  "name": "CodeBuddy / WorkBuddy",
- "version": "1.1.5",
+ "version": "1.1.6",
  "summary": "腾讯的编程 agent（CodeBuddy Code 命令行、WorkBuddy 桌面版）：查看会话、状态和完整对话；WorkBuddy 桌面版可从手机发消息、新建任务（Mac）；命令行在 tmux 中、Windows 命令行窗口中运行，或由 Kiteline 在后台运行时可回复、确认、回答提问和中断",
  "summaryEn": "Tencent's coding agent (CodeBuddy Code CLI and the WorkBuddy desktop app): view sessions, status and full conversations; send messages to and create WorkBuddy desktop tasks from your phone (Mac); reply, confirm, answer questions and interrupt when the CLI runs in tmux, in a Windows terminal window, or in the background through Kiteline",
  "needs": [
@@ -95,8 +95,8 @@
  ],
  "speaker": "CodeBuddy",
  "caps": [],
- "notes": "新建任务时，如果 WorkBuddy 没有打开，Agent 列表里会单独列出 WorkBuddy 并说明「打开后即可新建」，也可以改选 CodeBuddy 在后台运行。已在 Mac 上用 CodeBuddy 2.190 实测新建、确认、回复、关闭和恢复。",
- "notesEn": "When starting a new task while WorkBuddy isn't open, the agent list now shows WorkBuddy with a note that you can start tasks once it's open, or choose CodeBuddy to run in the background instead. Tested with CodeBuddy 2.190 on Mac: starting, confirming, replying, closing and resuming.",
+ "notes": "修复：在 macOS 27 上，WorkBuddy 退出后读不出它的任务记录。",
+ "notesEn": "Fixed: on macOS 27, WorkBuddy's task records could not be read after WorkBuddy quit.",
  "gaps": [
   {
    "kind": "untested",

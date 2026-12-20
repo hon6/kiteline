@@ -241,11 +241,22 @@ struct DeskPage: KLView {
 
     private var narrowHeader: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("工单").font(.ui(.title).weight(.bold))
-                Spacer()
-                DeskStatusLine(compact: true)
+            #if os(iOS) && !KITELINE_MAC
+            if UIDevice.current.userInterfaceIdiom == .phone {
+                // iPhone 底部 Tab 栏里：和会话、项目、待办收藏页一样的顶栏——左边头像（点了拉出「我」）+ 大标题，高 44（12-09）
+                HStack(spacing: 10) {
+                    TabTitle(title: L("工单"))
+                    Spacer(minLength: 0)
+                    DeskStatusLine(compact: true)
+                }
+                .frame(height: 44)
+                .environment(\.coveredByPush, false)
+            } else {
+                deskTitleRow
             }
+            #else
+            deskTitleRow
+            #endif
             #if KITELINE_MAC
             DeskSegment(tab: $tab, showSettings: false)
             #else
@@ -255,7 +266,23 @@ struct DeskPage: KLView {
                           selection: Binding(get: { tab == "settings" ? "convs" : tab }, set: { tab = $0 }))
             #endif
         }
-        .padding(.horizontal, 16).padding(.top, 6).padding(.bottom, 8)
+        .padding(.horizontal, 16).padding(.top, iPhoneTabTitle ? 0 : 6).padding(.bottom, 8)
+    }
+
+    private var iPhoneTabTitle: Bool {
+        #if os(iOS) && !KITELINE_MAC
+        UIDevice.current.userInterfaceIdiom == .phone
+        #else
+        false
+        #endif
+    }
+
+    private var deskTitleRow: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text("工单").font(.ui(.title).weight(.bold))
+            Spacer()
+            DeskStatusLine(compact: true)
+        }
     }
 
     private var offlineBar: some View {

@@ -854,10 +854,22 @@ struct TodoCard: KLView {
 
 /// 系统提示（用量到上限、子任务回报、上下文已压缩……），居中小字；带详情的轻点查看
 struct EventRow: KLView {
+    @EnvModel private var model
+    var key: String = ""
     let item: ChatItem
     @State private var showDetail = false
 
     var klBody: some View {
+        VStack(spacing: 0) {
+            pill
+            // 会话正停在这条错误上：下面一个「换个 Agent 接力」（见 RelayViews.swift）
+            if !key.isEmpty, let session = model.relayOffer(key, item: item) {
+                RelayButton(session: session).padding(.bottom, 10)
+            }
+        }
+    }
+
+    private var pill: some View {
         HStack(spacing: 4) {
             // 目标的那几行（设定、每轮检查、达成……）前面带个小图标，达成的写上用了几轮、多久
             if let goal = item.goal { Image(systemName: GoalText.eventSymbol(goal)).imageScale(.small) }

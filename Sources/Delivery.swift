@@ -757,7 +757,8 @@ enum Delivery {
 
     /// 动作单里认得的程序（插件写 app 名，这里换成 bundle id）；schemes = open 这一步只许打开它自己注册的深链接协议
     static let uiApps: [String: (bundleId: String, name: String, schemes: [String])] = [
-        "cursor": ("com.todesktop.230313mzl4w4u92", "Cursor", []),
+        // 11-30 起 Cursor 改名 Grok Build（bundle id、进程名没变）
+        "cursor": ("com.todesktop.230313mzl4w4u92", "Grok Build (Cursor)", []),
         // Kimi Code 插件：VS Code 里 Kimi 面板的输入框在网页里，要真按 ⌘V 粘贴、回车发送
         "vscode": ("com.microsoft.VSCode", "VS Code", []),
         "workbuddy": ("com.tencent.workbuddy.mac", "WorkBuddy", ["workbuddy"]),
@@ -806,8 +807,10 @@ enum Delivery {
                         fail("\(target.name) 没有在运行"); return
                     }
                     let folder = action["folder"] as? String ?? ""
+                    // title：插件报的窗口标题里那一段（多根工作区标题是「Untitled (Workspace)」，没有目录名），按目录找不到时再按它找
+                    let titles = (action["title"] as? String).map { [$0] } ?? []
                     // 同一个程序可能开着好几个进程（VS Code 用 --user-data-dir 另开的一份等）：哪个进程里有这个项目的窗口就切哪个
-                    guard let app = running.first(where: { raiseWindow(of: $0, cwd: folder, remote: false) }) else {
+                    guard let app = running.first(where: { raiseWindow(of: $0, cwd: folder, remote: false, titles: titles) }) else {
                         fail("未找到 \(target.name) 中打开「\((folder as NSString).lastPathComponent)」的窗口"); return
                     }
                     front.target = app
@@ -982,7 +985,10 @@ enum Delivery {
                             guard let input, let pasted else {
                                 done(Outcome(ok: true, submitted: true, message: "已提交"), slash ? 0.9 : 0.4); return
                             }
-                            poll(slash && !retried ? 2.0 : 1.5, until: { submittedFrom(input, pasted: pasted, prompt: prompt) }) { cleared in
+                            // 等 2.5 秒；VS Code 一直在前台的再多等 2.5 秒：辅助功能树读得晚时太早判没提交会多按一下回车，
+                            // 多按的回车落在刚弹出的确认框上就替用户选了（12-12 注入读延迟复现，同 Windows / Linux 版）
+                            pollPatient(2.5, until: { submittedFrom(input, pasted: pasted, prompt: prompt) }) { cleared, late in
+                                if late { Log.write("回车后过了 2.5 秒才读到输入框清空（VS Code 一直在前台），不补按") }
                                 if cleared { done(Outcome(ok: true, submitted: true, message: "已提交"), 0.4); return }
                                 let front = frontAppName()
                                 guard !retried else {
@@ -998,12 +1004,21 @@ enum Delivery {
                 }
                 // 粘贴后核对：输入框里的字变了才算粘上（前台被别的程序抢走时，⌘V 落在那个程序里，输入框还是空的）。
                 // 落空的叫回 VS Code、光标放回输入框再粘一次；还不行就报没发出去（这时输入框是空的，手机上可以放心重发）
-                func pasteChecked(into input: AXUIElement?, retried: Bool = false) {
-                    guard let input, let editor, let before = ClaudeInput.text(of: input) else {
+                // original = 第一次粘之前输入框里的字：再粘那一下也拿它比（第一次其实粘上了、只是读得晚的，再粘前读到变了就不粘，不然是两遍）
+                func pasteChecked(into input: AXUIElement?, retried: Bool = false, original: String? = nil) {
+                    guard let input, let editor, let before = original ?? ClaudeInput.text(of: input) else {
                         pasteText(prompt); submitPasted(into: input); return
                     }
+                    let changed = { ClaudeInput.text(of: input).map { $0 != before } ?? true }
+                    if retried, changed() {
+                        Log.write("叫回 VS Code 后读到第一次已粘上，不再粘")
+                        submitPasted(into: input, pasted: ClaudeInput.text(of: input)); return
+                    }
                     pasteText(prompt)
-                    poll(1.2, until: { ClaudeInput.text(of: input).map { $0 != before } ?? true }) { landed in
+                    // 等 2.5 秒；VS Code 一直在前台的再多等 2.5 秒（粘之前光标已放进输入框，⌘V 落在了里面，只是读得晚）：
+                    // 太早判落空会再粘一次，同一句话发两遍（12-12 Windows 远程桌面实测、注入读延迟复现，同 Windows / Linux 版）
+                    pollPatient(retried ? 1.2 : 2.5, until: changed) { landed, late in
+                        if late { Log.write("粘贴后过了 2.5 秒才读到输入框变化（VS Code 一直在前台），不再粘") }
                         if landed { submitPasted(into: input, pasted: ClaudeInput.text(of: input)); return }
                         let front = frontAppName()
                         guard !retried else {
@@ -1021,7 +1036,7 @@ enum Delivery {
                                 if let place = ClaudeInput.focusLeft(input, app: editor) {
                                     done(Outcome(ok: false, submitted: false, message: focusElsewhere(record, place: place)), 0.4); return
                                 }
-                                pasteChecked(into: input, retried: true)
+                                pasteChecked(into: input, retried: true, original: before)
                             }
                         }
                     }
@@ -1279,7 +1294,9 @@ enum Delivery {
     /// 按窗口标题找会话所在窗口。VS Code 默认标题形如「文件 — 根目录名」，
     /// Remote-SSH 窗口的根目录名后面带「[SSH: 主机]」。会话 cwd 可能是工作区根的子目录，
     /// 所以从最深的一级目录往上逐级匹配。
-    static func raiseWindow(of app: NSRunningApplication, cwd: String, remote: Bool, host: String? = nil, port: Int? = nil) -> Bool {
+    /// titles：按目录名都没找到时，再找标题里有这一段的窗口（插件报的工作区名，见 runUIActions 的 focus）
+    static func raiseWindow(of app: NSRunningApplication, cwd: String, remote: Bool, host: String? = nil, port: Int? = nil,
+                            titles extra: [String] = []) -> Bool {
         let axApp = AXUIElementCreateApplication(app.processIdentifier)
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &value) == .success,
@@ -1289,7 +1306,7 @@ enum Delivery {
             AXUIElementCopyAttributeValue(window, kAXTitleAttribute as CFString, &title)
             return title as? String ?? ""
         }
-        let folders = cwd.split(separator: "/").map(String.init).reversed()
+        let folders = Array(cwd.split(separator: "/").map(String.init).reversed()) + extra
         for folder in folders where !folder.isEmpty {
             for (window, title) in zip(windows, titles) where windowTitle(title, matches: folder, remote: remote, host: host, port: port) {
                 AXUIElementPerformAction(window, kAXRaiseAction as CFString)
@@ -1439,6 +1456,14 @@ enum Delivery {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { step() }
         }
         step()
+    }
+
+    /// 同 poll；到时间还不成立、但 VS Code 一直在前台的（多半是辅助功能树读得晚），再等同样长一次。late = 第二段才成立
+    static func pollPatient(_ timeout: Double, until check: @escaping () -> Bool, then: @escaping (_ ok: Bool, _ late: Bool) -> Void) {
+        poll(timeout, until: check) { ok in
+            guard !ok, editorIsFrontmost() else { then(ok, false); return }
+            poll(timeout, until: check) { ok in then(ok, ok) }
+        }
     }
 
     /// VS Code 刚把窗口切到前面，又被别的程序挤到后台（比如刚启动的程序抢了前台）：叫回来一次，0.6 秒后再往下走。

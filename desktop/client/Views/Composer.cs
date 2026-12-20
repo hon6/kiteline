@@ -154,8 +154,20 @@ public sealed class Composer : StackPanel
     }
 
     /// 输入框下面那排：权限模式、模型、上下文……；最右边「⌃」展开 / 收起常用语
+    /// 上一次画这排时用到的东西（见 UpdateChips）
+    string? chipsSignature;
+
     void UpdateChips()
     {
+        // 在跑的会话：这排用到的东西没变就不重画。会话状态每一两秒就来一次（更新时间、在做什么），以前每次都整排重建，
+        // 6 列同时有输出时占界面线程一成（12-14 取样）；重建还会把横着滚过的这排滚回开头
+        var signature = session is { CanReply: true } s0 && group is null && deskConv is null
+            ? string.Join("|", s0.Caps, s0.Agent, s0.Usage?.Model, s0.Usage?.Percent, s0.Goal?.Running, s0.Goal?.State, s0.Speaker, s0.Subagents,
+                PermissionMode.Current(key)?.Name, PermissionMode.Current(key)?.Symbol, ModelLabel.Parts(key),
+                chat.Todos.Count, chat.Todos.Count(t => t.Str("status") == "completed"), QuickAvailable, chat.QuickRepliesShown, Lang.Current)
+            : null;
+        if (signature is not null && signature == chipsSignature && chipRow.Children.Count > 0) return;
+        chipsSignature = signature;
         chipRow.Children.Clear();
         if (!(session?.CanReply ?? false) && group is null && deskConv is null && !Closed && !QuickAvailable) { chipRow.IsVisible = false; return; }
         chipRow.IsVisible = true;

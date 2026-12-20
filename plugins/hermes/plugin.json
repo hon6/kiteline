@@ -1,7 +1,7 @@
 {
  "id": "hermes",
  "name": "Hermes",
- "version": "1.1.10",
+ "version": "1.1.11",
  "summary": "Nous Research 的开源 agent：查看会话、状态和完整对话；在 tmux 中运行、或由 Kiteline 在后台运行时可回复、确认、回答提问和中断",
  "summaryEn": "Nous Research's open-source agent: view sessions, status and full conversations; reply, confirm, answer questions and interrupt when it runs in tmux or in the background through Kiteline",
  "needs": [
@@ -69,7 +69,7 @@
  ],
  "speaker": "Hermes",
  "caps": [],
- "notes": "适配 Hermes 新版启动方式：新建后能正常认出会话；新装后第一次启动问是否共享使用统计时，只在默认选项为「不共享」时自动确认。修复：电脑上运行命令行里带有 Hermes 字样的其他程序（例如下载 Hermes 源码的 git）时，可能误报「插件出错」。已在 Mac、Linux 上实测新建、回复、关闭和恢复。",
- "notesEn": "Works with the newer Hermes launcher, so new sessions are recognized again. On first launch after installing, its question about sharing usage statistics is answered automatically only when the default is not to share. Fix: other programs whose command line mentions Hermes (such as git downloading its source) could trigger a false \"plugin error\" alert. Tested on Mac and Linux: starting, replying, closing and resuming.",
+ "notes": "在 macOS 27 上，Hermes 没有运行时也能读出它的会话记录。",
+ "notesEn": "On macOS 27, Hermes session records can be read even when Hermes isn't running.",
  "gaps": []
 }

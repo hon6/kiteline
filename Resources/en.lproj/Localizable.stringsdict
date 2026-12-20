@@ -256,6 +256,17 @@
 <key>other</key><string>%lld new files</string>
 </dict>
 </dict>
+<key>%lld 个标签页</key>
+<dict>
+<key>NSStringLocalizedFormatKey</key><string>%#@n@</string>
+<key>n</key>
+<dict>
+<key>NSStringFormatSpecTypeKey</key><string>NSStringPluralRuleType</string>
+<key>NSStringFormatValueTypeKey</key><string>lld</string>
+<key>one</key><string>%lld tab</string>
+<key>other</key><string>%lld tabs</string>
+</dict>
+</dict>
 <key>%lld 个模型</key>
 <dict>
 <key>NSStringLocalizedFormatKey</key><string>%#@n@</string>
@@ -265,6 +276,28 @@
 <key>NSStringFormatValueTypeKey</key><string>lld</string>
 <key>one</key><string>%lld model</string>
 <key>other</key><string>%lld models</string>
+</dict>
+</dict>
+<key>%lld 个浏览器</key>
+<dict>
+<key>NSStringLocalizedFormatKey</key><string>%#@n@</string>
+<key>n</key>
+<dict>
+<key>NSStringFormatSpecTypeKey</key><string>NSStringPluralRuleType</string>
+<key>NSStringFormatValueTypeKey</key><string>lld</string>
+<key>one</key><string>%lld browser</string>
+<key>other</key><string>%lld browsers</string>
+</dict>
+</dict>
+<key>%lld 个浏览器和模拟器</key>
+<dict>
+<key>NSStringLocalizedFormatKey</key><string>%#@n@</string>
+<key>n</key>
+<dict>
+<key>NSStringFormatSpecTypeKey</key><string>NSStringPluralRuleType</string>
+<key>NSStringFormatValueTypeKey</key><string>lld</string>
+<key>one</key><string>%lld browser or simulator</string>
+<key>other</key><string>%lld browsers and simulators</string>
 </dict>
 </dict>
 <key>%lld 个窗口可关闭</key>
@@ -300,6 +333,17 @@
 <key>other</key><string>%lld windows could not be closed. VS Code may be waiting for confirmation; please check in VS Code</string>
 </dict>
 </dict>
+<key>%lld 个遗留进程没有回收</key>
+<dict>
+<key>NSStringLocalizedFormatKey</key><string>%#@n@</string>
+<key>n</key>
+<dict>
+<key>NSStringFormatSpecTypeKey</key><string>NSStringPluralRuleType</string>
+<key>NSStringFormatValueTypeKey</key><string>lld</string>
+<key>one</key><string>%lld leftover process not reclaimed</string>
+<key>other</key><string>%lld leftover processes not reclaimed</string>
+</dict>
+</dict>
 <key>%lld 个项目</key>
 <dict>
 <key>NSStringLocalizedFormatKey</key><string>%#@n@</string>
@@ -331,6 +375,17 @@
 <key>NSStringFormatValueTypeKey</key><string>lld</string>
 <key>one</key><string>%lld phone</string>
 <key>other</key><string>%lld phones</string>
+</dict>
+</dict>
+<key>%lld 台模拟器</key>
+<dict>
+<key>NSStringLocalizedFormatKey</key><string>%#@n@</string>
+<key>n</key>
+<dict>
+<key>NSStringFormatSpecTypeKey</key><string>NSStringPluralRuleType</string>
+<key>NSStringFormatValueTypeKey</key><string>lld</string>
+<key>one</key><string>%lld simulator</string>
+<key>other</key><string>%lld simulators</string>
 </dict>
 </dict>
 <key>%lld 台设备</key>
@@ -518,6 +573,17 @@
 <key>NSStringFormatValueTypeKey</key><string>lld</string>
 <key>one</key><string>%lld result</string>
 <key>other</key><string>%lld results</string>
+</dict>
+</dict>
+<key>%lld 条记录</key>
+<dict>
+<key>NSStringLocalizedFormatKey</key><string>%#@n@</string>
+<key>n</key>
+<dict>
+<key>NSStringFormatSpecTypeKey</key><string>NSStringPluralRuleType</string>
+<key>NSStringFormatValueTypeKey</key><string>lld</string>
+<key>one</key><string>%lld entry</string>
+<key>other</key><string>%lld entries</string>
 </dict>
 </dict>
 <key>%lld 核</key>
@@ -729,6 +795,17 @@
 <key>other</key><string>%lld Days Free Trial</string>
 </dict>
 </dict>
+<key>共 %lld 条记录</key>
+<dict>
+<key>NSStringLocalizedFormatKey</key><string>%#@n@</string>
+<key>n</key>
+<dict>
+<key>NSStringFormatSpecTypeKey</key><string>NSStringPluralRuleType</string>
+<key>NSStringFormatValueTypeKey</key><string>lld</string>
+<key>one</key><string>%lld entry in total</string>
+<key>other</key><string>%lld entries in total</string>
+</dict>
+</dict>
 <key>共 %lld 项任务，在任务板里查看进度</key>
 <dict>
 <key>NSStringLocalizedFormatKey</key><string>%#@n@</string>
@@ -859,6 +936,17 @@
 <key>NSStringFormatValueTypeKey</key><string>lld</string>
 <key>one</key><string>%lld more item</string>
 <key>other</key><string>%lld more items</string>
+</dict>
+</dict>
+<key>同机型 %lld 台</key>
+<dict>
+<key>NSStringLocalizedFormatKey</key><string>%#@n@</string>
+<key>n</key>
+<dict>
+<key>NSStringFormatSpecTypeKey</key><string>NSStringPluralRuleType</string>
+<key>NSStringFormatValueTypeKey</key><string>lld</string>
+<key>one</key><string>%lld of this model</string>
+<key>other</key><string>%lld of this model</string>
 </dict>
 </dict>
 <key>含 %lld 张截图，一并交给处理会话</key>
@@ -1299,6 +1387,17 @@
 <key>NSStringFormatValueTypeKey</key><string>lld</string>
 <key>one</key><string>New Tab Group with %lld Current Tab</string>
 <key>other</key><string>New Tab Group with %lld Current Tabs</string>
+</dict>
+</dict>
+<key>用过 %lld 次</key>
+<dict>
+<key>NSStringLocalizedFormatKey</key><string>%#@n@</string>
+<key>n</key>
+<dict>
+<key>NSStringFormatSpecTypeKey</key><string>NSStringPluralRuleType</string>
+<key>NSStringFormatValueTypeKey</key><string>lld</string>
+<key>one</key><string>used %lld time</string>
+<key>other</key><string>used %lld times</string>
 </dict>
 </dict>
 <key>留空时使用「快捷短语」（%lld 条）。手表屏幕较小，可单独设置简短回复：最多 8 条，每条不超过 40 字。也可在手表上直接语音回复。</key>

@@ -218,7 +218,7 @@ def landed(text, since, record, source):
 
 
 # 动作单里认得的程序（插件写的 app 名 → 给用户看的名字）；各平台怎么认窗口见 delivery_win / delivery_bridge 的 run_ui
-UI_APPS = {"cursor": "Cursor", "vscode": "VS Code"}   # vscode：Kimi Code 插件往 VS Code 的 Kimi 面板发消息
+UI_APPS = {"cursor": "Grok Build (Cursor)", "vscode": "VS Code"}   # vscode：Kimi Code 插件往 VS Code 的 Kimi 面板发消息
 UI_UNSUPPORTED = "当前版本的 Kiteline 不支持这一步，请更新 Kiteline"
 
 
@@ -358,7 +358,7 @@ def send(text, attachments, record, source, submit, siblings, allow_waiting=Fals
     snap = record.snap
     if DRY_RUN:
         last_delivered = (record.key, prompt, submit)
-        log.write("[dry-run] 投递到 %s（submit=%s）：%s" % (snap.get("name"), "true" if submit else "false", prompt[:120]))
+        log.write("[dry-run] 投递到 %s（submit=%s）：%s" % (snap.get("name"), "true" if submit else "false", prompt[:400]))   # 400：Windows 的临时目录路径长，120 会把交接文件路径截断（接口测试要从这里认路径）
         return Outcome(True, submit, "dry-run")
     if via_agent(snap):
         # 图片按图片给（Codex、OpenCode 都收本地图片路径），不拼进文字；文件只能写成路径交给它自己读

@@ -21,10 +21,13 @@ final class AppState {
     private(set) var machineStats: [String: [String: Any]] = [:]
 
     private init() {
-        let config = AppConfig.load()
+        var config = AppConfig.load()
+        // 升级到带修改时间的版本：改过的开关先记一个时间并存下（见 SkillSettings.migrate），不然每次启动都算「刚改的」
+        if SkillSettings.migrate(&config.mobile) { config.save() }
         self.config = config
         self.store = SessionStore(config: config)
         self.mobile = MobileServer(config: config.mobile)
+        AgentSkill.times = config.mobile.skillTimes
         AgentSkill.enabled = config.mobile.installAgentSkill
         AgentSkill.testEnabled = config.mobile.installTestSkill
         AgentSkill.todoEnabled = config.mobile.installTodoSkill
@@ -136,15 +139,29 @@ final class AppState {
         return other == mine || ["Kiteline", "TARS"].contains(other)
     }
 
+    /// 照某台电脑上存的技能设置改本机的（只改比我们记的不旧的项，连同修改时间）；改完 AgentSkill 会再带给其他连着的电脑
+    func adoptSkillSettings(_ items: [String: Any], from source: SourceConnection) {
+        DispatchQueue.main.async {
+            var probe = self.config.mobile
+            let changed = SkillSettings.adopt(items, into: &probe)
+            guard !changed.isEmpty else { return }
+            Log.write("[\(source.config.displayName)] 技能设置按那台电脑上更晚改的同步：" + changed.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " "))
+            self.updatePreferences { _ = SkillSettings.adopt(items, into: &$0.mobile) }
+        }
+    }
+
     func shutdown() {
         sources.values.forEach { $0.stop() }
         sources.removeAll()
         mobile.stop()
     }
 
-    func apply(newConfig: AppConfig) {
+    func apply(newConfig incoming: AppConfig) {
+        var newConfig = incoming
+        SkillSettings.stamp(old: config.mobile, new: &newConfig.mobile)   // 技能开关记下修改时间（几台电脑端以最后改的为准）
         config = newConfig
         config.save()
+        AgentSkill.times = newConfig.mobile.skillTimes
         AgentSkill.enabled = newConfig.mobile.installAgentSkill
         AgentSkill.testEnabled = newConfig.mobile.installTestSkill
         AgentSkill.todoEnabled = newConfig.mobile.installTodoSkill
@@ -225,9 +242,11 @@ final class AppState {
     func updatePreferences(_ mutate: (inout AppConfig) -> Void) {
         var next = config
         mutate(&next)
+        SkillSettings.stamp(old: config.mobile, new: &next.mobile)   // 技能开关记下修改时间（几台电脑端以最后改的为准）
         config = next
         config.save()
         store.config = next
+        AgentSkill.times = next.mobile.skillTimes
         AgentSkill.enabled = next.mobile.installAgentSkill
         AgentSkill.testEnabled = next.mobile.installTestSkill
         AgentSkill.todoEnabled = next.mobile.installTodoSkill
@@ -441,7 +460,8 @@ final class AppState {
             if let value = snap.branch, !value.isEmpty { item["branch"] = value }
             if let value = snap.worktree, !value.isEmpty { item["worktree"] = value }
             if let value = snap.activityText { item["activityText"] = value }
-            if let stage = snap.liveStage { item["stage"] = stage.payload }   // 任务做到第几步（忙、等确认时才有）
+            // 任务做到第几步（忙、等确认时才有）；任务阶段技能关着时只有「正在调哪个工具」，单独放 doing（老版本的手机、小程序不认识就不显示）
+            if let stage = snap.liveStage { if stage.doing { item["doing"] = stage.doingPayload } else { item["stage"] = stage.payload } }
             if let goal = snap.goal, goal.valid { item["goal"] = goal.payload }   // 目标（/goal）：在做的、结束不久的
             // 排队等 Claude 读的消息（输入框上方的排队列表）；没有这个字段 = 改不了（老 mod），客户端只看本地记下的
             if let queue = snap.queue { item["queue"] = queue.map { ["id": $0.id, "text": $0.text] } }
@@ -472,6 +492,7 @@ final class AppState {
             }
             if let value = snap.blockingDescription, snap.act == .waiting { item["blocking"] = value }
             if let value = snap.pendingTool { item["pendingTool"] = value }
+            if let value = snap.askHidden, snap.act == .waiting { item["askHidden"] = value }
             if let value = snap.transcriptUpdatedAt ?? snap.statusUpdatedAt ?? snap.updatedAt { item["updatedAt"] = value }
             if let value = snap.startedAt { item["startedAt"] = value }
             // 新消息怎么算（各端）：最后一次在任何一端看过的时间；最近一轮是别的会话来信引起的（会话之间的往来，不算给你的新消息）
@@ -506,7 +527,7 @@ final class AppState {
             "quietActive": config.mobile.inQuietHours(),
             "sources": sourceList,
             "alerts": EditorAlerts.shared.payload,
-            "sessions": sessions,
+            "sessions": Relay.shared.merge(sessions),   // 接力过的会话只留原会话那一行（见 Relay）
             "agents": PluginStore.shared.agentCards,
             "faces": AgentFaces.shared.payload,
             // 这版电脑端能做的（手机按它决定给不给入口）：files = 收手机发来的文件（PDF、Excel……）、按路径取回文件
@@ -515,8 +536,12 @@ final class AppState {
             // hostedSetup = 远端电脑上后台运行 Claude Code：按设备检测出口、开关，把会话转到后台（/api/hosted/*）
             // translate = 能代手机翻译消息（/api/translate）；translateLocal = 能只在电脑本机翻（macOS 26 起的系统翻译）
             // renameSource = 手机能给设备起别名（/api/sources/rename，记在设备所在的电脑上）
+            // center = 有调度中心（/api/center：agent 开的浏览器、模拟器、调度日志；12-11 先只有 Mac 有，Windows / Linux 做好后再加）
+            // platform：这台电脑是哪一端（macos / windows / linux）。Mac 以前不带（手机把「没带」当 Mac），12-11 起明确写上，
+            // 手机按它和 features 决定展示哪些功能
+            "platform": "macos",
             // editorWindows = 能列出、关掉没有会话在运行的 VS Code 窗口（/api/editor/windows，hosted.closeEditor 是自动关的开关）
-            "features": ["files", "groups", "groupMedia", "groupRoles", "groupBoard", "groupTemplates", "groupPrompts", "limitResume", "groupSteer", "hostUpdate", "share", "dirs", "hostedSetup", "translate", "brag", "renameSource", "restart", "editorWindows", "favoriteEdit", "newSessionOnce", "fileCards", "folder", "gitEnable"]
+            "features": ["files", "groups", "groupMedia", "groupRoles", "groupBoard", "groupTemplates", "groupPrompts", "limitResume", "groupSteer", "hostUpdate", "share", "dirs", "hostedSetup", "translate", "brag", "renameSource", "restart", "editorWindows", "favoriteEdit", "newSessionOnce", "fileCards", "folder", "gitEnable", "center", "relay", "relay2", "relayBack", "relayFork"]
                 + (HostTranslate.localAvailable ? ["translateLocal"] : []),
             "hosted": ["tipOff": config.mobile.hostedTipOff, "closeEditor": config.mobile.hostedCloseEditor],
         ]
@@ -633,6 +658,10 @@ extension AppState: SourceConnectionDelegate {
             var stats = event.raw
             stats.removeValue(forKey: "event")
             DispatchQueue.main.async { self.updateMachineStats(source.config.id, stats) }
+        case "skill_settings":
+            // 那台电脑上存的技能设置比我们新（别的电脑端改得更晚）：照它改（见 SkillSettings）
+            guard source.config.kind != .kiteline, let items = event.raw["items"] as? [String: Any] else { return }
+            adoptSkillSettings(items, from: source)
         case "plugin_error", "plugin_retired":
             // Agent 插件出错：弹窗问要不要发报告；外部插件被 watcher 停用了，本机的文件退回上一版本（别的电脑的插件由那台自己管）
             guard source.config.kind != .kiteline else { return }
@@ -651,6 +680,14 @@ extension AppState: SourceConnectionDelegate {
         case "browser_state":
             // 本机 watcher 开着的浏览器：远端会话（浏览器开在这台电脑上）的小窗靠它补地址、标题
             if source.config.kind == .local { BrowserRelay.shared.update(event.raw) }
+        case "device_frame":
+            // 调度中心在看的模拟器画面（按设备发，不经会话）：编号换成调度中心里那一项的
+            guard let deviceKey = event.raw["key"] as? String else { return }
+            var payload = event.raw
+            payload.removeValue(forKey: "event")
+            // target 有值（不在调度中的浏览器 x:<进程号>）就直接用，没有的是模拟器 d:<设备 key>
+            payload["key"] = MobileServer.centerID(source.config.id, event.raw["target"] as? String ?? "d:" + deviceKey)
+            DispatchQueue.main.async { self.mobile.publish(event: "center_frame", payload: payload) }
         case "browser_frame", "browser_ask":
             // 会话浏览器：画面（有人在看时才有）原样转给手机和主窗口；agent 请用户接管时按「需要确认」提醒。
             // 远端会话的画面是本机 watcher 推的：按会话 id 找到它的 key
@@ -682,18 +719,27 @@ extension AppState: SourceConnectionDelegate {
             payload.removeValue(forKey: "event")
             payload.removeValue(forKey: "sessionId")
             payload["key"] = "\(source.config.id)#\(sessionId)"
-            DispatchQueue.main.async { self.mobile.publish(event: "live", payload: payload) }
+            DispatchQueue.main.async {
+                if Relay.shared.handedAt("\(source.config.id)#\(sessionId)") != nil { return }   // 已经交给别的 agent 接着做：原会话后来冒出的不再显示
+                self.mobile.publish(event: "live", payload: payload)
+                Relay.shared.mirror("live", key: "\(source.config.id)#\(sessionId)", payload: payload)   // 接手的会话：按原会话再发一份
+            }
         case "entries", "reset":
             // 对话增量直接转给手机，键与会话列表里的 key 一致
             guard let sessionId = event.raw["sessionId"] as? String else { return }
             let key = "\(source.config.id)#\(sessionId)"
             DispatchQueue.main.async {
                 if event.kind == "entries" {
-                    let items = event.raw["items"] as? [[String: Any]] ?? []
-                    self.mobile.publish(event: "entries", payload: ["key": key, "items": items])
+                    // 交出去以后原会话冒出的不再显示（见 Relay.handedAt）
+                    let items = Relay.shared.afterHandoff(key, event.raw["items"] as? [[String: Any]] ?? [])
+                    if items.isEmpty { return }
+                    let own = Relay.shared.ownItems(key, items)
+                    if !own.isEmpty { self.mobile.publish(event: "entries", payload: ["key": key, "items": own]) }
+                    Relay.shared.mirror("entries", key: key, payload: ["key": key, "items": items])   // 接手的会话：按原会话再发一份
                     self.agentItems(key: key, items: items)
                 } else {
                     self.mobile.publish(event: "reset", payload: ["key": key])
+                    Relay.shared.mirror("reset", key: key, payload: ["key": key])
                 }
             }
         default:

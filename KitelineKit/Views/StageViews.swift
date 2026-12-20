@@ -20,8 +20,15 @@ struct StageInfo: Decodable, Hashable {
     /// 任务分了几部分（几个端、几个模块）时：正在做哪部分、各部分做到第几步；step 这些说的是正在做的那部分
     var part: String?
     var parts: [StagePart] = []
+    /// 电脑上把任务阶段技能关了：不是阶段、只知道正在调哪个工具（由会话的 doing 字段拼的，见 DoingInfo；不从 stage 里解）。
+    /// label 是工具名，空 = 没在调工具（显示「运行中」）
+    var doing = false
 
     private enum CodingKeys: String, CodingKey { case step, total, label, steps, since, turnAt, note, auto, marks, part, parts }
+
+    init(doing info: DoingInfo) {
+        (label, since, turnAt, doing) = (info.tool, info.since, info.turnAt, true)
+    }
 
     init(step: Int, total: Int, label: String, steps: [String], since: Double? = nil, turnAt: Double? = nil, note: String? = nil,
          auto: Bool = true, marks: [[Double]] = [], part: String? = nil, parts: [StagePart] = []) {
@@ -45,12 +52,12 @@ struct StageInfo: Decodable, Hashable {
         if parts.count < 2 { parts = []; part = nil }
     }
 
-    var valid: Bool { total >= 2 && (1...total).contains(step) && !label.isEmpty }
+    var valid: Bool { doing || (total >= 2 && (1...total).contains(step) && !label.isEmpty) }
 
     /// 「2/4 开发中」；分了部分的「iPhone · 2/4 开发中」
     var short: String { (part.map { "\($0) · " } ?? "") + compact }
     /// 不带部分的「2/4 开发中」（标题栏这种放不下的地方）
-    var compact: String { "\(step)/\(total) \(L(label))" }
+    var compact: String { doing ? StageBadge.doingText(label) : "\(step)/\(total) \(L(label))" }
 
     /// 各部分的完成情况（列表小标识前的圆点）
     var dots: [StageDot] { parts.map { $0.done ? .done : $0.name == part ? .current : .pending } }
@@ -81,6 +88,22 @@ struct StageInfo: Decodable, Hashable {
     }
 }
 
+/// 正在调哪个工具（电脑上任务阶段技能关着、会话忙时才给，会话数据里的 doing 字段）。字段缺了、类型不对都不让整份数据解析失败
+struct DoingInfo: Decodable, Hashable {
+    var tool = ""
+    var since: Double?
+    var turnAt: Double?
+
+    private enum CodingKeys: String, CodingKey { case tool, since, turnAt }
+
+    init(from decoder: Decoder) throws {
+        guard let c = try? decoder.container(keyedBy: CodingKeys.self) else { return }
+        tool = (try? c.decode(String.self, forKey: .tool)) ?? ""
+        since = try? c.decode(Double.self, forKey: .since)
+        turnAt = try? c.decode(Double.self, forKey: .turnAt)
+    }
+}
+
 /// 任务的一部分（一个端、一个模块）：做到第几步（0 = 还没开始）、做完没有
 struct StagePart: Decodable, Hashable {
     var name: String
@@ -104,6 +127,7 @@ extension SessionInfo {
     /// 正在做（忙、等确认）且像样的阶段才显示
     var liveStage: StageInfo? {
         guard isBusy || isWaiting, let stage, stage.valid else { return nil }
+        if stage.doing, !isBusy { return nil }   // 「正在调哪个工具」只在忙时显示（等确认时那个工具还没开始跑）
         return stage
     }
 }
@@ -137,26 +161,41 @@ public struct StageBadge: KLView {
     let part: String?
     let dots: [StageDot]
     let size: CGFloat
+    /// 只知道在调哪个工具（电脑上任务阶段技能关着）：label 是工具名，画成「Bash ing」；空的画「运行中」
+    let doing: Bool
 
-    public init(step: Int, total: Int, label: String, part: String? = nil, dots: [StageDot] = [], size: CGFloat = 11) {
+    public init(step: Int, total: Int, label: String, part: String? = nil, dots: [StageDot] = [], size: CGFloat = 11, doing: Bool = false) {
         self.step = step
         self.total = total
         self.label = label
         self.part = part
         self.dots = dots
         self.size = size
+        self.doing = doing
     }
 
     init(_ stage: StageInfo, size: CGFloat = 11) {
-        self.init(step: stage.step, total: stage.total, label: stage.label, part: stage.part, dots: stage.dots, size: size)
+        self.init(step: stage.step, total: stage.total, label: stage.label, part: stage.part, dots: stage.dots, size: size, doing: stage.doing)
     }
+
+    /// 「Bash ing」（工具名 + ing = 正在做）；没在调工具「运行中」
+    public static func doingText(_ tool: String) -> String { tool.isEmpty ? L("运行中") : "\(tool) ing" }
 
     public var klBody: some View {
         HStack(spacing: size * 0.3) {
-            if dots.count >= 2 { StageDots(dots: dots, size: size).padding(.trailing, size * 0.1) }
-            if let part { Text(part).font(.app(size: size, weight: .semibold)) }
-            Text("\(step)/\(total)").font(.app(size: size, weight: .bold).monospacedDigit())
-            Text(L(label)).font(.app(size: size, weight: .medium))
+            if doing {
+                if label.isEmpty {
+                    Text(L("运行中")).font(.app(size: size, weight: .medium))
+                } else {
+                    Text(label).font(.app(size: size, weight: .bold))
+                    Text(verbatim: "ing").font(.app(size: size, weight: .medium))
+                }
+            } else {
+                if dots.count >= 2 { StageDots(dots: dots, size: size).padding(.trailing, size * 0.1) }
+                if let part { Text(part).font(.app(size: size, weight: .semibold)) }
+                Text("\(step)/\(total)").font(.app(size: size, weight: .bold).monospacedDigit())
+                Text(L(label)).font(.app(size: size, weight: .medium))
+            }
         }
         .lineLimit(1)
         .fixedSize()
@@ -166,7 +205,8 @@ public struct StageBadge: KLView {
         .background(Theme.claude.opacity(0.12), in: Capsule(style: .circular))
         .overlay(Capsule(style: .circular).hairlineBorder(Theme.claude.opacity(0.45)))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel((part.map { "\($0)，" } ?? "") + L("第 %@ 步，共 %@ 步：%@", "\(step)", "\(total)", L(label)))
+        .accessibilityLabel(doing ? (label.isEmpty ? L("运行中") : L("正在调用 %@", label))
+                            : (part.map { "\($0)，" } ?? "") + L("第 %@ 步，共 %@ 步：%@", "\(step)", "\(total)", L(label)))
     }
 }
 

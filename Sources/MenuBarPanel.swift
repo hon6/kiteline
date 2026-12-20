@@ -118,7 +118,7 @@ struct MiniSessionRow: KLView {
 
     var klBody: some View {
         HStack(spacing: 10) {
-            SessionAvatar(key: item.id, title: item.title, activity: item.activity, size: 30)
+            SessionAvatar(key: item.id, title: item.title, activity: item.activity, size: 30, failed: item.failed)
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 4) {
                     AgentGlyph(item.agent, size: 11).foregroundStyle(.secondary).help(Agents.info(item.agent).name)
@@ -126,7 +126,7 @@ struct MiniSessionRow: KLView {
                 }
                 HStack(spacing: 4) {
                     if let goal = item.goal { GoalBadge(state: goal.state, round: goal.round, size: 10) }
-                    if let stage = item.stage { StageBadge(step: stage.step, total: stage.total, label: stage.label, part: stage.part, dots: stage.dots, size: 10) }
+                    if let stage = item.stage { StageBadge(step: stage.step, total: stage.total, label: stage.label, part: stage.part, dots: stage.dots, size: 10, doing: stage.doing) }
                     Text(item.line.isEmpty ? item.folder : item.line)
                         .font(.app(size: 11))
                         .foregroundStyle(item.activity == .waiting ? Color.tarsOrange : (item.activity == .busy ? Color.tarsBrand : Color.secondary))

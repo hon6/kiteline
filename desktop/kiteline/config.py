@@ -64,6 +64,7 @@ DEFAULT_MOBILE = {
     "storageAuto": True,           # 存储清理：自动清超过 N 天没用的缓存（图片缓存、会话浏览器数据、收件图片，见 storage.py）
     "storageDays": 14,
     "gitAuto": True,               # 使用 Git 控制版本（12-05 反馈：默认开、可关）：没有 Git 的项目自动建本地仓库并提交初始快照（watcher 的 GitAuto）
+    "skillTimes": {},   # 技能、插件、节省 token 各项开关的修改时间（毫秒）：几台电脑端连同一台电脑时以最后改的为准（见 agent_skill.stamp）
     "httpsEnabled": True,
     "httpsPort": 0,
     "mpEnabled": True,             # 微信小程序入口（加密隧道，见 mpgate.py）

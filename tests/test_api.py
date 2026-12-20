@@ -129,7 +129,9 @@ by_title = {s["title"]: s for s in state.get("sessions", [])}
 check("四个合成会话都在", all(t in by_title for t in ("选择登录方案", "清理构建目录", "首页卡片间距", "订单导出功能")),
       str(list(by_title)))
 ask, perm, busy = by_title.get("选择登录方案", {}), by_title.get("清理构建目录", {}), by_title.get("首页卡片间距", {})
-check("等待状态与原因", ask.get("activity") == "waiting" and perm.get("blocking") == "请求权限确认")
+# 等批命令时原因写成要做什么（12-11 起：不再是笼统的「请求权限确认」），列表、卡片、推送一看就知道是哪条命令
+check("等待状态与原因", ask.get("activity") == "waiting" and perm.get("activity") == "waiting"
+      and perm.get("blocking", "").startswith("Bash") and "rm -rf build" in perm.get("blocking", ""), (ask.get("activity"), perm.get("blocking")))
 check("运行中带当前工具摘要", busy.get("activity") == "busy" and busy.get("activityText", "").startswith("Bash"))
 
 print("== 历史与图片")
@@ -1214,9 +1216,10 @@ request("/api/mark", "POST", {"key": ask["key"], "marked": False})
 print("== 状态增量推送（patch=1 的连接只收变了的部分）")
 
 
-def open_events(query=""):
+def open_events(query="", have=None):
     sock = socket.create_connection(("127.0.0.1", int(HTTP_PORT)), timeout=15)
-    sock.sendall(("GET /api/events%s HTTP/1.1\r\nHost: x\r\nX-CCP-Token: %s\r\nAccept: text/event-stream\r\n\r\n" % (query, TOKEN)).encode())
+    extra = "X-Kiteline-Have: %s\r\n" % have if have else ""
+    sock.sendall(("GET /api/events%s HTTP/1.1\r\nHost: x\r\nX-CCP-Token: %s\r\nAccept: text/event-stream\r\n%s\r\n" % (query, TOKEN, extra)).encode())
     return {"sock": sock, "buf": b""}
 
 
@@ -1272,7 +1275,29 @@ def merge_state(state, patch):
 def same_as_server(merged):
     _, now_state, _ = request("/api/state")
     now_state.pop("sys", None)
-    return {k: v for k, v in merged.items() if k != "stateSeq"} == now_state
+    return {k: v for k, v in merged.items() if k not in ("stateSeq", "digest")} == now_state
+
+
+def state_digest(state):
+    """同电脑端的 digest：restFp + "|" + 各会话 fp，SHA-256 前 16 位"""
+    text = (state.get("restFp") or "") + "|" + ",".join(s.get("fp") or "" for s in state.get("sessions") or [])
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def merge_sync(raw, sync):
+    mine = {s["key"]: s for s in raw.get("sessions") or []}
+    fresh = {s["key"]: s for s in sync.get("upsert") or []}
+    if any(k not in fresh and k not in mine for k in sync["order"]):
+        return None
+    state = dict(sync.get("rest") or raw)
+    state["sessions"] = [fresh.get(k) or mine[k] for k in sync["order"]]
+    state["stateSeq"] = sync["seq"]
+    state.pop("digest", None)
+    return state
+
+
+def have_of(state):
+    return ",".join([state["restFp"]] + [s["fp"] for s in state.get("sessions") or []])
 
 
 patch_conn, full_conn = open_events("?patch=1"), open_events()
@@ -1282,10 +1307,36 @@ check("连上先收整份状态，带序号", isinstance((patch_state or {}).get
       str(patch_state)[:200])
 request("/api/quick-replies", "POST", {"items": ["增量测试"]})
 event, patch = next_event(patch_conn, {"state", "statepatch"})
-check("改了设置：patch=1 的连接收 statepatch，只带变了的字段", event == "statepatch" and set(patch.get("set", {})) == {"quickReplies"}
+check("改了设置：patch=1 的连接收 statepatch，只带变了的字段", event == "statepatch" and set(patch.get("set", {})) - {"restFp"} == {"quickReplies"}
       and "upsert" not in patch and patch.get("base") == patch_state["stateSeq"], "%s %s" % (event, str(patch)[:300]))
 merged = merge_state(patch_state, patch) if event == "statepatch" else None
 check("合进上一份后和 /api/state 一模一样", merged is not None and same_as_server(merged))
+check("每个会话带指纹、增量带的摘要和合完的一致（12-15）", merged is not None and all(len(x.get("fp") or "") == 16 for x in merged.get("sessions") or [])
+      and patch.get("digest") == state_digest(merged), str(patch.get("digest")))
+# 重连带上手里那份的指纹：只补差异（statesync）
+sync_conn = open_events("?patch=1", have_of(merged or patch_state))
+event, sync = next_event(sync_conn, {"state", "statesync"})
+synced = merge_sync(merged or patch_state, sync) if event == "statesync" else None
+check("带指纹重连：没变化时只收 statesync、不带会话", event == "statesync" and not sync.get("upsert") and "rest" not in sync, "%s %s" % (event, str(sync)[:200]))
+check("补差异合完和 /api/state 一致、摘要对得上", synced is not None and same_as_server(synced) and sync.get("digest") == state_digest(synced))
+sync_conn["sock"].close()
+stale = dict(merged or patch_state)
+stale["sessions"] = [dict(x, fp="0" * 16) if i == 0 else x for i, x in enumerate(stale.get("sessions") or [])]
+sync_conn = open_events("?patch=1", have_of(stale) if stale.get("sessions") else "")
+event, sync = next_event(sync_conn, {"state", "statesync"})
+if stale.get("sessions"):
+    synced = merge_sync(stale, sync) if event == "statesync" else None
+    check("带指纹重连：手里有一条旧了，只补这一条", event == "statesync" and [x["key"] for x in sync.get("upsert") or []] == [stale["sessions"][0]["key"]]
+          and synced is not None and same_as_server(synced), "%s %s" % (event, str(sync)[:200]))
+sync_conn["sock"].close()
+sync_conn = open_events("?patch=1", "garbage")
+event, _ = next_event(sync_conn, {"state", "statesync"})
+check("指纹全对不上：照旧收整份", event == "state", str(event))
+sync_conn["sock"].close()
+sync_conn = open_events("", have_of(merged or patch_state))
+event, _ = next_event(sync_conn, {"state", "statesync"})
+check("没要增量（老客户端）带了指纹也照旧收整份", event == "state", str(event))
+sync_conn["sock"].close()
 event, full_next = next_event(full_conn, {"state", "statepatch"})
 check("没要增量的连接照旧收整份 state", event == "state" and full_next.get("quickReplies") == ["增量测试"], str(event))
 # 会话本身变了（记录里多了一句话）：只带这一个会话
@@ -2367,14 +2418,170 @@ if "limitResume" in FEATURES_NOW():
     status, body, _ = request("/api/limit-resume?key=%s" % q(limit["key"]), "POST", {"action": "handoff", "agent": "claude-code"})
     check("移交给同一家 agent：拒绝", status == 400, str(body))
     status, body, _ = request("/api/limit-resume?key=%s" % q(limit["key"]), "POST", {"action": "handoff", "agent": "codex"})
-    handed = log_tail().split("[dry-run] 额度移交")[-1]
+    handed = log_tail().split("[dry-run] 接力")[-1]
     check("移交给另一家 agent：同一台电脑同一个项目后台开它，提示词让它先读交接文件、查 git 状态和测试", status == 200 and body.get("item", {}).get("state") == "handoff"
-          and "交给 codex" in handed and "{handoff}" in handed and "git status" in handed, str(body) + handed[:300])
+          and ":codex" in handed and "{handoff}" in handed and "git status" in handed, str(body) + handed[:300])
     status, body, _ = request("/api/limit-resume?key=%s" % q(limit["key"]), "POST", {"action": "now"})
     time.sleep(1)
     check("现在就继续：往会话里发「继续」", status == 200 and body.get("item", {}).get("state") == "sent" and "：继续" in log_tail().split("周报生成")[-1], log_tail()[-300:])
     status, body, _ = request("/api/limit-resume?key=nope", "POST", {"action": "now"})
     check("没停在额度上的会话：报错", status == 400, str(body))
+
+if "relay" in FEATURES_NOW() and limit.get("key"):
+    print("== 换个 Agent 接力")
+    import subprocess
+    import uuid as uuidlib
+    fake = os.path.dirname(DATA_DIR)
+    relay_sid = str(uuidlib.uuid4())
+    relay_cwd = "/Users/demo/projects/weekly"
+    def relay_ts(ago):
+        return time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - ago))
+    with open(os.path.join(os.path.dirname(lim_path), relay_sid + ".jsonl"), "w", encoding="utf-8") as handle:
+        for row in [{"type": "ai-title", "aiTitle": "接手一项做到一半的工作", "sessionId": relay_sid},
+                    {"type": "user", "timestamp": relay_ts(60), "message": {"role": "user", "content": [{"type": "text", "text":
+                        "接手一项做到一半的工作：上一个 agent（Claude Code）在这个项目里做到一半停下了。交接文件 /tmp/x.md 里是用户说过的话和它的回复。"}]}},
+                    {"type": "assistant", "timestamp": relay_ts(30), "message": {"role": "assistant", "model": "gpt-5", "id": "msg_relay1",
+                        "content": [{"type": "text", "text": "读过交接记录了，周报已经整理好，放在 weekly.md。"}]}}]:
+            handle.write(json.dumps(dict(row, cwd=relay_cwd), ensure_ascii=False) + "\n")
+    holder = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    with open(os.path.join(fake, "pids"), "a") as handle:
+        handle.write("%d\n" % holder.pid)
+    with open(os.path.join(fake, "sessions", "%d.json" % holder.pid), "w") as handle:
+        json.dump({"pid": holder.pid, "sessionId": relay_sid, "cwd": relay_cwd, "name": "relay-demo", "status": "idle", "entrypoint": "claude-vscode",
+                   "kind": "interactive", "startedAt": int(time.time() * 1000), "updatedAt": int(time.time() * 1000),
+                   "statusUpdatedAt": int(time.time() * 1000)}, handle)
+    relay_key = None
+    for _ in range(40):
+        _, st, _ = request("/api/state")
+        relay_key = next((x["key"] for x in st["sessions"] if x.get("sessionId") == relay_sid), None)
+        if relay_key:
+            break
+        time.sleep(0.5)
+    check("接手的会话出现在列表里（接力前）", bool(relay_key), "")
+    status, body, _ = request("/api/relay?key=%s" % q(limit["key"]), "POST", {"agent": "claude-code"})
+    check("接力给同一家 agent：拒绝", status == 400, str(body))
+    status, body, _ = request("/api/relay?key=%s" % q(limit["key"]), "POST", {"agent": "claude-code", "sourceId": "ssh:no-such-host"})
+    check("跨电脑接力：接手的电脑不在线时报错（同一家 agent 也允许选）", status == 400 and "离线" in (body.get("error") or ""), str(body))
+    check("电脑端声明支持跨电脑接力（relay2）", "relay2" in FEATURES_NOW())
+    status, body, _ = request("/api/relay?key=%s" % q(limit["key"]), "POST", {"agent": "codex", "testKey": relay_key})
+    check("接力给另一家 agent：成功，记下接手的会话", status == 200 and body.get("to") == relay_key and body.get("key") == limit["key"], str(body))
+    _, st, _ = request("/api/state")
+    rows = [x for x in st["sessions"] if x["key"] in (limit["key"], relay_key)]
+    row = rows[0] if rows else {}
+    check("会话列表只留原会话那一行：标题是原会话的，内容取接手的，带 relay",
+          len(rows) == 1 and row.get("key") == limit["key"] and row.get("title") == "周报生成" and row.get("sessionId") == relay_sid
+          and (row.get("relay") or {}).get("agents") == ["claude-code", "codex"] and not row.get("errorKind"), str(rows)[:400])
+    status, body, _ = request("/api/history?key=%s" % q(limit["key"]))
+    items = body.get("items") or []
+    divider = [i for i in items if i.get("relay")]
+    texts = [i.get("text") or "" for i in items]
+    b_items = [i for i in items if "周报已经整理好" in (i.get("text") or "")]
+    a_items = [i for i in items if "把这周的周报整理一下" in (i.get("text") or "")]
+    check("对话记录接成一条：原会话的、分隔行「以下由 … 接着做」、接手会话的回复都在",
+          status == 200 and len(divider) == 1 and divider[0].get("relay", {}).get("agent") == "codex" and "接着做" in divider[0].get("text", "")
+          and b_items and a_items, str(items)[:500])
+    check("接手会话的行偏移加了段基数，原会话的不变（各端按偏移翻页、排序）",
+          b_items and int(b_items[0]["id"].split(".")[0]) >= (1 << 40) and a_items and int(a_items[0]["id"].split(".")[0]) < (1 << 40), str(b_items + a_items)[:300])
+    check("分隔行的时间早于接手会话的第一条（各端按时间排序）", divider and b_items and divider[0].get("ts", 0) < b_items[0].get("ts", 0), str(divider)[:200])
+    check("交接提示那句不显示成用户的话", not any(i.get("t") == "user" and "接手一项做到一半" in (i.get("text") or "") for i in items), str(texts)[:300])
+    status, page1, _ = request("/api/history?key=%s&limit=1" % q(limit["key"]))
+    p1 = page1.get("items") or []
+    check("只要一条：只给接手会话最新的一条，还有更早的", status == 200 and len(p1) == 1 and page1.get("hasMore") is True, str(page1)[:300])
+    if p1:
+        oldest = int(p1[0]["id"].split(".")[0])
+        status, page2, _ = request("/api/history?key=%s&before=%d&beforeTs=%d" % (q(limit["key"]), oldest, int(p1[0].get("ts") or 0)))
+        p2 = page2.get("items") or []
+        check("往前翻：翻过接手会话的开头，接着给分隔行和原会话的记录",
+              status == 200 and any(i.get("relay") for i in p2) and any("把这周的周报整理一下" in (i.get("text") or "") for i in p2)
+              and not any(i["id"] == p1[0]["id"] for i in p2), str(p2)[:400])
+    status, body, _ = request("/api/send?key=%s" % q(limit["key"]), "POST", {"text": "接着把测试也跑一下"})
+    time.sleep(1)
+    sent = log_tail().split("[dry-run] 投递到")[-1]
+    check("在原会话里发消息：送到接手的会话", status == 200 and sent.startswith(" relay-demo") and "接着把测试也跑一下" in sent, sent[:200])
+    # 「最近的会话」、会话信息：接手的会话用原会话的标题（12-18 反馈：关掉以后列表里全是「接手未完成的任务」，找不到会话）
+    _, past, _ = request("/api/sessions")
+    chain_rows = [x for x in past.get("sessions") or [] if x["key"] in (limit["key"], relay_key)]
+    check("最近的会话：一条链只有一行，原会话的 key 和标题", len(chain_rows) == 1 and chain_rows[0]["key"] == limit["key"]
+          and chain_rows[0].get("title") == "周报生成" and "接手一项" not in (chain_rows[0].get("firstPrompt") or ""), str(chain_rows)[:400])
+    for k in (limit["key"], relay_key):
+        _, meta, _ = request("/api/session-meta?key=%s" % q(k))
+        check("会话信息里的标题是原会话的", (meta.get("session") or {}).get("title") == "周报生成", str(meta)[:300])
+    _, found, _ = request("/api/search?q=%s" % q("周报已经整理好"))
+    hit = [x for x in found.get("results") or [] if x["key"] == relay_key]
+    check("搜索结果里接手的会话也用原标题", hit and hit[0].get("title") == "周报生成", str(found)[:300])
+    # 交出去以后原会话自己又冒出东西（12-17 实测：原电脑上登录失效的进程还在，定时任务每 20 分钟报一次「登录已失效」）：不再显示
+    time.sleep(1.2)
+    with open(lim_path, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"type": "user", "timestamp": relay_ts(0), "cwd": relay_cwd, "message": {"role": "user", "content": "定时任务又触发了一次"}},
+                                ensure_ascii=False) + "\n")
+    time.sleep(2.5)
+    status, body, _ = request("/api/history?key=%s" % q(limit["key"]))
+    check("交出去以后原会话新冒出的不显示", status == 200 and body.get("items")
+          and not any("定时任务又触发了一次" in (i.get("text") or "") for i in body.get("items") or []), str(body)[-300:])
+    status, body, _ = request("/api/relay?key=%s" % q(limit["key"]))
+    check("查接力链：原会话、现在接着干活的会话", status == 200 and body.get("key") == limit["key"] and body.get("current") == relay_key, str(body)[:300])
+
+    print("== 带着会话内容另开一个会话")
+    status, body, _ = request("/api/relay?key=%s" % q(limit["key"]), "POST", {"fork": True, "agent": "codex"})
+    asked = log_tail().split("[dry-run] 带内容新开会话")[-1]
+    check("带内容新开：成功，在同一个项目里用选的 agent，提示词带原标题、让它先等安排", status == 200 and body.get("cwd") == "/Users/demo/projects/weekly"
+          and "codex" in asked and "「周报生成」" in asked and "等用户安排" in asked, (str(body) + asked)[:500])
+    _, chain_now, _ = request("/api/relay?key=%s" % q(limit["key"]))
+    check("带内容新开不进接力链，原会话不动", len((chain_now.get("chain") or {}).get("segs") or []) == 1, str(chain_now)[:300])
+
+    print("== 交接回原会话")
+    _, st, _ = request("/api/state")
+    row = next((x for x in st["sessions"] if x["key"] == limit["key"]), {})
+    backs = (row.get("relay") or {}).get("back") or []
+    check("列表里带着能交接回哪个会话", len(backs) == 1 and backs[0].get("key") == limit["key"] and backs[0].get("agent") == "claude-code"
+          and "Claude Code" in backs[0].get("label", ""), str(row.get("relay")))
+    check("电脑端声明支持交接回（relayBack）", "relayBack" in FEATURES_NOW())
+    status, body, _ = request("/api/relay?key=%s" % q(limit["key"]), "POST", {"backTo": relay_key})
+    check("交接回现在正在干的那个：拒绝", status == 400, str(body))
+    status, body, _ = request("/api/relay?key=%s" % q(limit["key"]), "POST", {"backTo": limit["key"]})
+    check("交接回原会话：成功", status == 200 and body.get("to") == limit["key"], str(body))
+    sent = log_tail().split("[dry-run] 投递到")[-1]
+    found = re.search(r"交接文件 (\S+\.md) 里", sent)
+    check("发给原会话自己（不是又发给接手的），带交接文件", "现在交接回给你" in sent and not sent.startswith(" relay-demo") and bool(found), sent[:300])
+    note = open(found.group(1), encoding="utf-8").read() if found and os.path.exists(found.group(1)) else ""
+    check("交接文件里是中间那段：有接手会话的回复，没有原会话自己的话、没有交接提示那句",
+          "周报已经整理好" in note and "把这周的周报整理一下" not in note and "接手一项做到一半" not in note, note[:2500].replace("\n", "⏎"))
+    time.sleep(1.2)
+    with open(lim_path, "a", encoding="utf-8") as handle:
+        for row in [{"type": "user", "message": {"role": "user", "content": "接手一项做到一半的工作：你之前做到一半，现在交接回给你。"}},
+                    {"type": "assistant", "message": {"role": "assistant", "model": "claude-opus-5-5", "id": "msg_back1",
+                     "content": [{"type": "text", "text": "看过中间的记录了，我接着核对周报里的数字。"}]}}]:
+            handle.write(json.dumps(dict(row, timestamp=relay_ts(-1), cwd=relay_cwd), ensure_ascii=False) + "\n")
+    time.sleep(2.5)
+    status, body, _ = request("/api/history?key=%s" % q(limit["key"]))
+    items = body.get("items") or []
+    order = sorted(items, key=lambda i: (i.get("ts") or 0, int(str(i["id"]).split(".")[0]) if str(i["id"])[0].isdigit() else 0))
+    line = ["|" if i.get("relay") else (i.get("text") or "") for i in order if i.get("relay") or i.get("t") in ("user", "text")]
+    spots = [next((n for n, t in enumerate(line) if w in t), -1) for w in ("把这周的周报整理一下", "周报已经整理好", "我接着核对周报")]
+    bars = [n for n, t in enumerate(line) if t == "|"]
+    check("对话接成三段：原会话 | 接手的 | 交回来以后的，中间两条分隔行", len(bars) == 2 and -1 < spots[0] < bars[0] < spots[1] < bars[1] < spots[2], str(line)[:500])
+    check("同一句不出现两遍，夹在中间冒出来的照样不显示", len({i["id"] for i in items}) == len(items) and sum("我接着核对周报" in t for t in line) == 1
+          and sum("把这周的周报整理一下" in t for t in line) == 1 and not any("定时任务又触发了一次" in t for t in line), str(line)[:500])
+    seen, before, before_ts, pages = [], None, None, 0   # 一条一条往前翻：翻得到头、不重复、不卡住
+    while pages < 40:
+        pages += 1
+        _, page, _ = request("/api/history?key=%s&limit=1%s" % (q(limit["key"]), "&before=%d&beforeTs=%d" % (before, before_ts) if before is not None else ""))
+        got = [i for i in page.get("items") or [] if str(i["id"])[0].isdigit()]
+        seen += [i["id"] for i in got]
+        if not page.get("hasMore") or not got:
+            break
+        low = min(got, key=lambda i: int(i["id"].split(".")[0]))
+        before, before_ts = int(low["id"].split(".")[0]), int(low.get("ts") or 0)
+    check("交回来以后一页一页翻到头：和一次取全一样，没有重复",
+          len(set(seen)) == len(seen) and set(seen) == {i["id"] for i in items if str(i["id"])[0].isdigit()}, "%d 页 %s / %d" % (pages, seen, len(items)))
+    _, st, _ = request("/api/state")
+    rows = [x for x in st["sessions"] if x["key"] in (limit["key"], relay_key)]
+    check("列表还是一行：现在是原会话在干，能再交接回接手的那个", len(rows) == 1 and rows[0]["sessionId"] != relay_sid and rows[0]["title"] == "周报生成"
+          and [b["key"] for b in rows[0]["relay"]["back"]] == [relay_key], str(rows)[:500])
+    status, body, _ = request("/api/send?key=%s" % q(limit["key"]), "POST", {"text": "再看一眼格式"})
+    time.sleep(1)
+    sent = log_tail().split("[dry-run] 投递到")[-1]
+    check("交回来以后发消息：发给原会话", status == 200 and not sent.startswith(" relay-demo") and "再看一眼格式" in sent, sent[:200])
 
 print("\n接口：%d 项通过，%d 项失败%s" % (PASS[0], len(FAIL), "，%d 项不适用（跳过）" % len(SKIP) if SKIP else ""))
 sys.exit(1 if FAIL else 0)

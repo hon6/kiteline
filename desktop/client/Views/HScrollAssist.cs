@@ -194,10 +194,21 @@ public sealed class HScrollAssist
     }
 
     /// 还有内容的那边让内容渐渐淡出（不管什么底色都对），箭头落在淡出的地方看得清
+    /// 上次给遮罩用的（左、右、宽）：没变就不换。Refresh 挂在 LayoutUpdated 上，窗口里任何地方排一次版都会叫到，
+    /// 以前每次都新建画刷换上，又引起一次重画（12-14 6 列取样占界面线程约 5%）
+    (bool, bool, double, IBrush?)? faded;
+
     void Fade(bool fadeLeft, bool fadeRight)
     {
         if (presenter is not { } target) return;
         var width = target.Bounds.Width;
+        if (faded == (fadeLeft, fadeRight, width, target.OpacityMask)) return;
+        try { FadeCore(target, fadeLeft, fadeRight, width); }
+        finally { faded = (fadeLeft, fadeRight, width, target.OpacityMask); }
+    }
+
+    static void FadeCore(ScrollContentPresenter target, bool fadeLeft, bool fadeRight, double width)
+    {
         if ((!fadeLeft && !fadeRight) || width < 1) { target.OpacityMask = null; return; }
         var edge = Math.Min(0.4, 34 / width);
         var solid = Math.Min(0.45, 14 / width);

@@ -1,8 +1,7 @@
 """额度用完后的接续（同 Mac 版 LimitResume.swift）：
 会话因为订阅额度用完停下（watcher 认出的 error.kind = limit，带恢复时间 resetAt），
   · 默认到恢复时间过一分钟自动发「继续」（设置里能关；每个会话能单独取消 / 改成现在就继续）；
-  · 或者移交给另一家 agent：在同一台电脑、同一个项目里后台开它，watcher 先把原会话里用户说的话和 agent 的回复写成交接文件，
-    新 agent 先读交接文件、检查目录、git 状态和测试，再接着做。
+  · 或者交给另一家 agent 接力（relay.py）：在同一台电脑、同一个项目里后台开它，对话接在原会话里往下走。
 不碰任何 agent 的凭证和登录：只是到点往会话里发一句话、或者开一个新会话。"""
 
 import json
@@ -14,10 +13,6 @@ from . import config, delivery, log
 AFTER_RESET_MS = 60 * 1000   # 恢复时间过一分钟再发：服务端的额度窗口不一定准点放开
 STALE_MS = 30 * 60 * 1000    # 第一次看到时已经过了恢复时间半小时以上的，不自动继续
 CONTINUE_TEXT = "继续"
-HANDOFF_PROMPT = ("接手一项做到一半的工作：上一个 agent（%s）在这个项目里做到一半，额度用完停下了。"
-                  "交接文件 {handoff} 里是用户说过的话和它的回复（用户看得到的那些）。"
-                  "先读交接文件，再检查目录现状、git status 和测试，确认已经做到哪一步、哪些改动是它留下的；"
-                  "然后接着把用户的要求做完。不要撤掉或覆盖已有的改动，拿不准的先问用户。")
 
 
 class LimitResume:
@@ -59,6 +54,9 @@ class LimitResume:
         """看一遍：新停在额度上的排上（开着自动继续时），到点的发「继续」，已经不停在额度上的（你说过话了、会话关了）撤掉"""
         now = time.time() * 1000
         due, changed = [], False
+        relay = getattr(self.app, "relay", None)
+        if relay:
+            relay.scan()   # 接力时没回会话编号的：认领新出现的会话
         with self.app.store.lock:
             records = {r.key: r for r in self.app.store.records}
         with self._lock:
@@ -70,6 +68,11 @@ class LimitResume:
                     changed = True
             for key, record in records.items():
                 reset = self._limit(record)
+                if reset is not None and relay and relay.superseded(key):
+                    reset = None   # 已经交给别家 agent 接力了：恢复后不再叫它起来，免得两个 agent 同时改
+                    if key in self.items:
+                        self.items.pop(key)
+                        changed = True
                 if reset is None or key in self.items:
                     continue
                 # 第一次看到时恢复时间早就过了（电脑刚开机、Kiteline 刚启动看到的旧错误）：不自动发，免得一开机把一堆旧会话都叫起来
@@ -143,37 +146,13 @@ class LimitResume:
             self._continue(key, record)
             return 200, {"ok": True, "item": dict(item, key=key)}
         if action == "handoff":
+            # 交给别家 agent：走接力（relay.py），对话接在原会话里往下走
             agent = str(body.get("agent") or "")
-            problem = self._handoff(record, agent)
-            if problem:
-                return 400, {"ok": False, "error": problem}
+            status, result = self.app.relay.start(key, agent, body.get("testKey") if delivery.DRY_RUN else None)
+            if status != 200:
+                return status, result
             with self._lock:
                 item["state"], item["to"] = "handoff", agent
             self._save()
             return 200, {"ok": True, "item": dict(item, key=key)}
         return 400, {"ok": False, "error": "不认识的操作"}
-
-    def _handoff(self, record, agent):
-        """在同一台电脑、同一个项目里后台开另一家 agent，watcher 先写好交接文件。返回出错原因"""
-        from .app import agent_failure, launch_hosted
-        source = self.app.store.source(record.source_id)
-        cwd = record.snap.get("cwd") or ""
-        sid = record.snap.get("sessionId") or record.key.split("#", 1)[-1]
-        mine = record.snap.get("agent") or "claude-code"
-        if not agent or agent == mine:
-            return "请选择另一家 agent"
-        if not source or not cwd:
-            return "找不到会话所在的电脑或项目"
-        if "handoff" not in (getattr(source, "features", None) or ()) and not delivery.DRY_RUN:
-            return "该电脑上的 Kiteline 组件版本较旧，请更新后重试"
-        name = record.snap.get("agentName") or {"claude-code": "Claude Code"}.get(mine, mine)
-        prompt = HANDOFF_PROMPT % name
-        extra = {"handoffFrom": sid, "handoffAgent": mine}
-        if delivery.DRY_RUN:
-            log.write("[dry-run] 额度移交：%s:%s 交给 %s（交接自 %s）：%s" % (getattr(source, "name", ""), cwd, agent, sid, prompt))
-            return None
-        result, reason = launch_hosted(cwd, prompt, True, None, source, None if agent == "claude-code" else agent, extra=extra)
-        if not result:
-            return agent_failure(reason) or "未能在后台启动"
-        log.write("额度接续：「%s」移交给 %s（%s）" % (record.snap.get("name"), agent, result.get("sessionId")))
-        return None

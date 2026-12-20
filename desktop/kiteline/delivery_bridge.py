@@ -227,10 +227,20 @@ def send_vscode(prompt, record, submit, siblings, check_waiting=True):
             def landed():
                 now = atspi_linux.input_text()
                 return now is None or now != before
-            if not delivery.poll(1.2, landed):
+            # 等 2.5 秒、再粘前再读一次：辅助功能树跟得慢时，太早判落空会再粘一次，同一句话发两遍（12-12 Windows 实测出，同 Windows 版）
+            settled = delivery.poll(2.5, landed)
+            # VS Code 一直在前台：粘贴是配套扩展在它里面做的，只是读得晚，再等一会儿不急着再粘（同 Windows 版）
+            if not settled and (front.is_front() if hold.holding else window.call("state").get("focused")):
+                settled = delivery.poll(2.5, landed)
+                if settled:
+                    log.write("粘贴后过了 2.5 秒才读到输入框变化（VS Code 一直在前台），不再粘")
+            if not settled:
                 log.write("粘贴后输入框没变，再粘一次")
                 window.call("focus")
-                window.call("paste", text=prompt)
+                if landed():
+                    log.write("叫回 VS Code 后读到第一次已粘上，不再粘")
+                else:
+                    window.call("paste", text=prompt)
                 if not delivery.poll(1.2, landed):
                     log.write("重新粘贴后输入框仍没变，不发")
                     return Outcome(False, False, delivery.PASTE_MISSED)
@@ -259,7 +269,14 @@ def send_vscode(prompt, record, submit, siblings, check_waiting=True):
         if pasted is not None:
             def cleared():
                 return delivery.submitted_from(atspi_linux.input_text(), pasted, prompt)
-            if not delivery.poll(2.0 if slash else 1.5, cleared):
+            # 等 2.5 秒：读得晚时太早判没提交会多按一下回车（12-12 注入延迟测出），多按的回车落在刚弹出的确认框上就替用户选了
+            done = delivery.poll(2.5, cleared)
+            # VS Code 一直在前台：多半是读得晚，再等一会儿再决定补不补按（同粘贴核对）
+            if not done and (front.is_front() if hold.holding else window.call("state").get("focused")):
+                done = delivery.poll(2.5, cleared)
+                if done:
+                    log.write("回车后过了 2.5 秒才读到输入框清空（VS Code 一直在前台），不补按")
+            if not done:
                 log.write("回车后输入框里仍是这段话，补按一次")
                 found = problem(_take_keyboard(window, hold), record, siblings)
                 if found:
@@ -372,15 +389,22 @@ def run_ui(actions, plugin_step):
                 if not shown or not classes:
                     return delivery.ui_problem(actions, delivery.UI_UNSUPPORTED, filled)
                 folder = (action.get("folder") or "").rstrip("/")
-                names = [os.path.basename(folder)] if folder else []
+                # 先按目录名找；找不到再按插件报的工作区名（多根工作区标题里没有目录名，见 Mac 版 runUIActions）。
+                # 和 Windows / Mac 一样目录名优先，免得同名工作区窗口抢在真正打开这个目录的窗口前面
+                tries = [[os.path.basename(folder)]] if folder else [[]]
+                if folder and action.get("title"):
+                    tries.append([action["title"]])
+                found = []
+                for names in tries:
+                    def ours(klass, title, names=names):
+                        return any(c in classes for c in klass) and (not names or shellext.title_matches(title, names))
 
-                def ours(klass, title):
-                    return any(c in classes for c in klass) and (not names or shellext.title_matches(title, names))
-
-                if shellext.loaded():
-                    found = [wid for wid, klass, title in listing() if ours(klass, title)]
-                else:
-                    found = x11focus.find(ours)
+                    if shellext.loaded():
+                        found = [wid for wid, klass, title in listing() if ours(klass, title)]
+                    else:
+                        found = x11focus.find(ours)
+                    if found:
+                        break
                 if not found:
                     return delivery.ui_problem(actions, "未找到 %s 中打开「%s」的窗口" % (shown, os.path.basename(folder) or folder), filled)
                 target, previous = found[-1], current()

@@ -46,6 +46,8 @@ enum RichTone: String {
 
 enum RichBuilder {
     private static let cache = NSCache<NSString, NSAttributedString>()
+    /// 清掉排好的富文本（释放内存时）：再显示时重新排
+    static func purge() { cache.removeAllObjects() }
 
     /// 能拼进一段富文本的块：段落、标题、列表、只含这些的引用
     static func isProse(_ block: MarkdownBlock) -> Bool {

@@ -211,7 +211,9 @@ enum ClaudeInput {
     /// 输入框里现在的文字（空白统一过；空着时读到的是占位文字）。读不出 = nil。
     /// 粘贴后、回车后拿它核对：10-31 投递时前台被别的程序抢走，⌘V 粘进了那个程序，回车按在空输入框上，却报了「已提交」
     static func text(of input: AXUIElement) -> String? {
-        (attribute(input, kAXValueAttribute) as? String).map(normalized)
+        let value = (attribute(input, kAXValueAttribute) as? String).map(normalized)
+        if let lagged = TestReadLag.shared { return lagged.report(value) }
+        return value
     }
 
     /// 把光标放回输入框（粘贴落空、重粘之前），之后由调用方 focusLeft 核对
@@ -436,5 +438,39 @@ enum ClaudeInput {
             if let hit = search(child, depth: depth + 1, limit: limit, match: match) { return hit }
         }
         return nil
+    }
+}
+
+/// 测试实例的故障注入：输入框里的字变了以后，要过 KITELINE_TEST_AX_LAG 秒才读得到新值（之前读到的仍是旧值），
+/// 模拟辅助功能树跟得慢，复现「其实粘上了、只是读得晚」被当成落空而粘两遍（12-12，同电脑端 laggy.py）。
+/// 只在隔离的测试实例里生效（AppConfig.isolated），正式运行的 App 不走这里
+private final class TestReadLag {
+    static let shared: TestReadLag? = {
+        guard AppConfig.isolated, let text = ProcessInfo.processInfo.environment["KITELINE_TEST_AX_LAG"],
+              let lag = Double(text), lag > 0 else { return nil }
+        Log.write("测试：读输入框延迟 \(lag) 秒")
+        return TestReadLag(lag: lag)
+    }()
+
+    private let lag: Double
+    private let lock = NSLock()
+    private var started = false
+    private var shown: String?
+    private var real: String?
+    private var since = Date()
+
+    private init(lag: Double) { self.lag = lag }
+
+    /// 实际读到 value，报给调用方的是 lag 秒前就稳定下来的那个值
+    func report(_ value: String?) -> String? {
+        lock.lock(); defer { lock.unlock() }
+        let now = Date()
+        if !started {
+            started = true; shown = value; real = value; since = now
+        } else if value != real {
+            real = value; since = now
+        }
+        if real != shown && now.timeIntervalSince(since) >= lag { shown = real }
+        return shown
     }
 }

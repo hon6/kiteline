@@ -368,6 +368,7 @@ final class Desk {
         var prompt = Self.brief(ticket: ticket, command: command)
         if !(ticket["images"] as? [[String: Any]] ?? []).isEmpty { prompt += "\n（提问人还发了截图，在 Kiteline 的工单详情里能看到。）" }
         let before = Set(AppState.shared.store.records.map(\.key))
+        let sentAt = Date()
         let sourceId = source.config.id
         Log.write("工单 \(id)：\(why.map { "后台没起来（\($0.prefix(80))），" } ?? "")改在 VS Code 里开处理会话（\(source.config.displayName):\(cwd)）")
         NewSession.start(source: source.config, cwd: cwd, prompt: prompt, submit: true, returnFocus: false, inEditor: true) { outcome in
@@ -385,13 +386,13 @@ final class Desk {
                     return
                 }
                 // 新会话几秒到几十秒后出现在列表里（远端面板慢的要一两分钟）：每 3 秒找一次，最多 10 分钟
-                self.watchForSession(ticket: ticket, rule: rule, source: source, cwd: cwd, before: before, sourceId: sourceId, tries: 200, why: why)
+                self.watchForSession(ticket: ticket, rule: rule, source: source, cwd: cwd, before: before, sentAt: sentAt, sourceId: sourceId, tries: 200, why: why)
             }
         }
     }
 
     private func watchForSession(ticket: [String: Any], rule: [String: Any], source: SourceConnection, cwd: String,
-                                 before: Set<String>, sourceId: String, tries: Int, why: String?) {
+                                 before: Set<String>, sentAt: Date, sourceId: String, tries: Int, why: String?) {
         let id = ticket["id"] as? String ?? ""
         // 目录写法会不一样：末尾斜杠、macOS 的 /tmp 实际是 /private/tmp、Windows 盘符大小写和反斜杠
         let norm = { (path: String) -> String in
@@ -400,8 +401,10 @@ final class Desk {
             for top in ["/tmp", "/var", "/etc"] where path == "/private" + top || path.hasPrefix("/private" + top + "/") { path.removeFirst(8) }
             return path.count > 1 && path.dropFirst().first == ":" ? path.lowercased() : path
         }
+        // 还要是交出去之后才起的：电脑刚重启、列表没收全时，这个目录里的老会话会被当成新出现的（12-15 同新会话标签）
         let fresh = AppState.shared.store.records.filter {
             $0.sourceId == sourceId && norm($0.snapshot.cwd) == norm(cwd) && !before.contains($0.key)
+                && NewDrafts.startedSince($0.snapshot.startedAt, sentAt)
         }
         let mentions = { (record: SessionRecord) in
             ([record.snapshot.title ?? "", record.snapshot.name] + (record.snapshot.tabNames ?? [])).contains { $0.contains(id) }
@@ -419,7 +422,7 @@ final class Desk {
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
-            self.watchForSession(ticket: ticket, rule: rule, source: source, cwd: cwd, before: before, sourceId: sourceId, tries: tries - 1, why: why)
+            self.watchForSession(ticket: ticket, rule: rule, source: source, cwd: cwd, before: before, sentAt: sentAt, sourceId: sourceId, tries: tries - 1, why: why)
         }
     }
 

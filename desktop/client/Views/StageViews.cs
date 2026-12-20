@@ -15,8 +15,12 @@ public static class StageBadge
 {
     public static Border Make(StageInfo stage, double size = 11)
     {
+        // 只知道在调哪个工具的（任务阶段技能关着）：「Bash ing」，没在调工具「运行中」
         // 分了部分的：前面一排圆点和正在做的那部分的名字
-        var box = Ui.Box(Ui.H(size * 0.3, Dots(stage, size)?.Margin(0, 0, size * 0.1, 0),
+        var box = Ui.Box(stage.Doing
+                         ? (stage.Label.Length == 0 ? Ui.H(0, Ui.Text(L("运行中"), size, FontWeight.Medium, "Accent"))
+                            : Ui.H(size * 0.3, Ui.Text(stage.Label, size, FontWeight.Bold, "Accent"), Ui.Text("ing", size, FontWeight.Medium, "Accent")))
+                         : Ui.H(size * 0.3, Dots(stage, size)?.Margin(0, 0, size * 0.1, 0),
                                   stage.Part is string part ? Ui.Text(part, size, FontWeight.SemiBold, "Accent") : null,
                                   Ui.Text($"{stage.Step}/{stage.Total}", size, FontWeight.Bold, "Accent").Digits(),
                                   Ui.Text(L(stage.Label), size, FontWeight.Medium, "Accent")),
@@ -47,6 +51,7 @@ public static class StageBadge
     /// 鼠标停在小标识上的说明：各部分到哪了、agent 的说明
     static string Tip(StageInfo stage)
     {
+        if (stage.Doing) return stage.Label.Length == 0 ? L("运行中") : L("正在调用 %@", stage.Label);
         var steps = stage.Steps.Split('\n');
         var rows = stage.Parts.Select(p => p.Done ? $"{p.Name}：{L("已完成")}"
             : p.Step >= 1 && p.Step <= stage.Total ? $"{p.Name}：{p.Step}/{stage.Total} {(p.Name == stage.Part ? L(stage.Label) : p.Step <= steps.Length ? L(steps[p.Step - 1]) : "")}"

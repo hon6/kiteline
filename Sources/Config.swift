@@ -98,7 +98,7 @@ enum ConfigKey: String, CodingKey {
     case shrinkAgentImages, compactWindow
     case browserOn, browserMax, browserIdle, browserRecord
     case deviceMax, deviceIdle
-    case storageAuto, storageDays, deskOn, gitAuto
+    case storageAuto, storageDays, deskOn, gitAuto, skillTimes
     case httpsEnabled, httpsPort, pushContact, voiceLocale, digestTime, quickReplies, dailyBudget
     case barkURL, barkMode, barkKey, barkIV, dailyCap, morningTime, remindWaiting, autoCloseIdle, autoUpdate, hostedTipOff, hostedLocal, hostedCloseEditor
     case quietStart, quietEnd, mutedSessions, pinnedSessions, markedSessions, hiddenProjects, myName, avatar, remoteEnabled, relayURL, watch, usageStats
@@ -157,6 +157,8 @@ struct MobileConfig: Codable, Equatable {
     var storageDays: Int = 14
     /// 使用 Git 控制版本（12-05 反馈：默认开、可关）：会话开在没有 Git 的项目里，watcher 自动建本地仓库并提交初始快照，方便回滚
     var gitAuto: Bool = true
+    /// 技能、插件、节省 token 这几项开关各自的修改时间（毫秒，没改过的不记）：几台电脑端连同一台电脑时以最后改的为准（见 SkillSettings）
+    var skillTimes: [String: Double] = [:]
     /// 实验性功能 · 工单（12-05 反馈：正式版先不上线，设置里「实验性功能」打开才有）：nil = 没选过（以前配好过工单的电脑第一次读到时记成打开），
     /// 关着时电脑和手机上都不显示工单入口、AI 客服停下
     var deskOn: Bool? = nil
@@ -305,6 +307,7 @@ struct MobileConfig: Codable, Equatable {
         deviceIdle = max(5, min(240, (try? c.decodeIfPresent(Int.self, forKey: .deviceIdle)) ?? nil ?? 30))
         storageAuto = flag(.storageAuto, true)
         gitAuto = flag(.gitAuto, true)
+        skillTimes = (try? c.decodeIfPresent([String: Double].self, forKey: .skillTimes)) ?? nil ?? [:]
         deskOn = (try? c.decodeIfPresent(Bool.self, forKey: .deskOn)) ?? nil
         storageDays = max(1, min(365, (try? c.decodeIfPresent(Int.self, forKey: .storageDays)) ?? nil ?? 14))
         httpsEnabled = flag(.httpsEnabled, true)

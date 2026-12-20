@@ -424,10 +424,38 @@ struct TabTitle: View {
             }
             .buttonStyle(LiquidPressStyle(scale: 0.88))
             .accessibilityLabel("我")
-            Text(title).font(.ui(.title).weight(.bold)).lineLimit(1).fixedSize()
+            // 字号直接算成点数（标题档 × 设置里的文字缩放），不按环境里的文字大小：项目、待办收藏、概览页的这一项放在系统导航栏里，
+            // 拿到的文字大小和会话页（顶栏画在页面里）不一样，标题大一号，切页签时标题跳（12-09 反馈：都按会话页的大小）
+            Text(title).font(Look.shared.font(size: Look.baseSize(.title) * Look.shared.textScale, weight: .bold, design: nil))
+                .lineLimit(1).fixedSize()
+                .probeSize("标题 " + title)
         }
         .fadeWhenCovered()
     }
+}
+
+/// 页签顶栏右上角的一组按钮（会话、项目页共用，12-09 反馈：两页按钮大小、间距要一样）：
+/// 每个按钮 38×44（topBarIcon），图标 17 号大一档（同系统导航栏），外面一个胶囊
+struct TopBarCapsule<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        HStack(spacing: 0) { content }
+            // 明确用普通按钮样式：放进系统工具栏（项目页）时，默认的工具栏样式给每个按钮再加约 20 点边距，比会话页松（12-09 实测）
+            .buttonStyle(.borderless)
+            .menuStyle(.button)
+            .font(.system(size: 17))
+            .imageScale(.large)
+            .padding(.horizontal, 4)
+            .frame(height: 44)
+            .background(Capsule().fill(Theme.floatFill))
+            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+    }
+}
+
+extension View {
+    /// TopBarCapsule 里一个按钮的点击区
+    func topBarIcon() -> some View { frame(width: 38, height: 44).contentShape(Rectangle()) }
 }
 
 private struct FadeWhenCovered: ViewModifier {
@@ -439,6 +467,17 @@ private struct FadeWhenCovered: ViewModifier {
 }
 
 extension View {
+    /// 调试版带 TARS_FLICKER_PROBE=1 启动时打印这块在屏幕上的位置大小（比对各页顶栏标题、按钮）
+    func probeSize(_ name: String) -> some View {
+        #if DEBUG && os(iOS)
+        klOnGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { f in
+            if RowWindow.flickerProbe { print("[顶栏] \(name) \(Int(f.minX)),\(Int(f.minY)) \(Int(f.width))x\(Int(f.height))") }
+        }
+        #else
+        self
+        #endif
+    }
+
     /// 页签根页面的顶栏项：一推进新页面就淡掉，不等转场做完
     func fadeWhenCovered() -> some View { modifier(FadeWhenCovered()) }
 }

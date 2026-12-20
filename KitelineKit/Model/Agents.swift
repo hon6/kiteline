@@ -287,9 +287,13 @@ extension AppModel {
         for var plan in launchPlans {
             guard Date() < plan.until else { continue }
             let hit = plan.key.flatMap { key in sessions.first { $0.key == key } }
-                ?? sessions.first { !plan.known.contains($0.key) && $0.sourceId == plan.sourceId
-                    && ((!plan.expectId.isEmpty && $0.key == plan.sourceId + "#" + plan.expectId)
-                        || $0.cwd == plan.cwd || ($0.cwd ?? "").hasPrefix(plan.cwd + "/")) }
+                // 先认预定编号，认不到再认这个目录里发送之后才起的（同 awaitNewSession）
+                ?? (plan.expectId.isEmpty ? nil : sessions.first { $0.key == plan.sourceId + "#" + plan.expectId })
+                ?? (!plan.expectId.isEmpty && Date().timeIntervalSince(plan.sent) < 20 ? nil : sessions.filter { session in   // 有编号时先等它 20 秒
+                    !plan.known.contains(session.key) && session.sourceId == plan.sourceId
+                        && (session.cwd == plan.cwd || (session.cwd ?? "").hasPrefix(plan.cwd + "/"))
+                        && AppModel.started(session.startedAt, after: plan.sent)
+                }.max(by: { ($0.startedAt ?? 0) < ($1.startedAt ?? 0) }))   // 有几个取最晚起的
             guard let session = hit else { keep.append(plan); continue }
             plan.key = session.key
             guard session.canReply else { keep.append(plan); continue }
@@ -378,4 +382,6 @@ struct LaunchPlan {
     let followUp: String?
     let images: [ComposeAttachment]
     var key: String?
+    /// 什么时候发的：没有预定编号时只认这之后起的会话
+    var sent = Date()
 }

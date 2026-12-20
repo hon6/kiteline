@@ -385,6 +385,12 @@ enum Offline {
         throttle("__state") { try? data.write(to: url, options: .atomic) }
     }
 
+    /// 上次存的整份状态原样（带电脑算的指纹）：刚启动、还没连上时拿来算重连要带的指纹（AppModel.stateHave）
+    static func loadStateRaw() -> [String: Any]? {
+        guard let data = try? Data(contentsOf: stateURL) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
     static func loadState() -> StatePayload? {
         guard let data = try? Data(contentsOf: stateURL) else { return nil }
         return try? JSONDecoder().decode(StatePayload.self, from: data)

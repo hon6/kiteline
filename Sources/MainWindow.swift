@@ -206,8 +206,9 @@ struct MainChrome: KLViewModifier {
         // 系统翻译的常驻宿主（看不见）：对话里所有消息的系统翻译排队交给它
         .background { TranslateAppleHost() }
         .frame(minWidth: 820, minHeight: 520)
-        .sheetPanel(isPresented: $model.showNewTask) { NewTaskSheet() }
-        .sheetPanel(isPresented: $model.showShare) { ShareSheet() }   // 系统共享菜单发来的：发送到会话（ShareInbox.swift）
+        .sheetPanel(isPresented: $model.showNewTask, onDismiss: { model.newTaskClosed() }) { NewTaskSheet() }
+        // 系统共享菜单发来的：发送到会话（ShareInbox.swift）
+        .sheetPanel(isPresented: $model.showShare, onDismiss: { model.shareClosed() }) { ShareSheet() }
         .sheetPanel(isPresented: $model.showBatchRestart) { KitelineKit.BatchRestartView() }   // 能拖动、改大小的面板，在窗口正中
         .sheetPanel(isPresented: $model.showOpenProject) { OpenProjectSheet() }
         .sheetPanel(isPresented: $model.showLayoutSetup) { LayoutSetupSheet() }
@@ -288,8 +289,15 @@ struct SidebarView: KLView {
                 }
                 TarsGroupSidebarSection(selection: $model.selection, filter: allGroups, headerless: true).klSelectionDisabled()
             } else if model.sessions.isEmpty {
-                // 空着时的引导居中显示在列表上（下面的 overlay）；搜索时照旧列名字对得上的群
+                // 空着时的引导：新版界面居中显示在列表上（下面的 overlay）；经典版列表顶上还有几格入口和页签，
+                // 叠在整个列表上居中会盖住它们（12-11 在 13.6 上看到），改成排在页签下面的一行。搜索时照旧列名字对得上的群
                 if searching { TarsGroupSidebarSection(selection: $model.selection, filter: groupFilter(shown)).klSelectionDisabled() }
+                else if !embedded {
+                    EmptySessionsGuide(model: model)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 28)
+                        .klSelectionDisabled()
+                }
             } else {
                 // 搜索时（或这台电脑不支持群、没有「群」页签时）群还列在会话前面
                 let groupScope = groupFilter(shown)
@@ -338,7 +346,7 @@ struct SidebarView: KLView {
         .overlay {
             if model.filtered.isEmpty && !model.query.isEmpty {
                 KLUnavailableView("没有匹配的会话", systemImage: "magnifyingglass")
-            } else if model.sessions.isEmpty, model.query.isEmpty, currentTab != "groups" {
+            } else if embedded, model.sessions.isEmpty, model.query.isEmpty, currentTab != "groups" {
                 // 新用户（12-05）：没有 agent / 设备时引导添加，没有项目时引导打开项目
                 EmptySessionsGuide(model: model)
             }
@@ -1131,7 +1139,7 @@ struct SessionRow: KLView {
     var klBody: some View {
         HStack(alignment: .top, spacing: 10) {
             if avatar {
-                SessionAvatar(key: item.id, title: item.title, activity: item.activity, size: 34)
+                SessionAvatar(key: item.id, title: item.title, activity: item.activity, size: 34, failed: item.failed)
                     .padding(.top, 1)
             }
             VStack(alignment: .leading, spacing: 2) {
@@ -1215,7 +1223,7 @@ struct SessionRow: KLView {
                     }
                     // 正在做的会话：这一轮做到第几步（主题色小标识，几个会话各到哪一步一眼看清）
                     if let stage = item.stage {
-                        StageBadge(step: stage.step, total: stage.total, label: stage.label, part: stage.part, dots: stage.dots, size: 10.5)
+                        StageBadge(step: stage.step, total: stage.total, label: stage.label, part: stage.part, dots: stage.dots, size: 10.5, doing: stage.doing)
                             .hoverTip(stage.tip)
                     }
                     // 只说状态（回复内容点开会话看；截短的两行看了也看不全，11-10 用户）
@@ -1320,6 +1328,16 @@ struct SessionMenu: KLView {
             }
         }
         if item.activity == .busy { Button("中断 \(Agents.info(item.agent).speaker)") { model.press("esc", on: item.id) } }
+        // 接力过的会话交接回去、带着内容给别的 agent 另开一个会话（见 Relay、ios 的 RelayViews）
+        ForEach(KitelineKit.relayBacks(item.id)) { back in
+            Button(L("交接回 %@", back.label)) { KitelineKit.relayBack(item.id, to: back.id) }
+        }
+        let forks = KitelineKit.forkChoices(item.id)
+        if !forks.isEmpty {
+            Menu("带着内容新开会话") {
+                ForEach(forks) { target in Button(target.label) { KitelineKit.fork(item.id, to: target.id) } }
+            }
+        }
         // 关闭会话（caps 有 close，目前是 Claude Code）：关掉 VS Code 里的标签页 / 终端里 /exit
         // 重启会话：关掉再接着这段对话打开，让 Agent 读到新的设置和技能（如 Kiteline 浏览器）；正在工作的等这一轮做完
         if item.canReply, item.can("close") {

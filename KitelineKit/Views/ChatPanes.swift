@@ -1646,6 +1646,10 @@ private struct SplitView<Content: View>: KLView {
     let content: (String) -> Content
     /// 拖分隔条时，按下那一刻的比例
     @State private var dragStart: [CGFloat]?
+    #if os(macOS) && KL_MODERN
+    /// 各块（单独宿主的）左上角在分屏坐标系里的位置，见 PaneHost
+    @State private var origins: [UUID: CGPoint] = [:]
+    #endif
 
     var klBody: some View {
         GeometryReader { geo in
@@ -1668,8 +1672,21 @@ private struct SplitView<Content: View>: KLView {
                     }
                     let share = length * (split.fractions.indices.contains(index) ? split.fractions[index] : 1 / CGFloat(split.items.count))
                     // 往下一层要包一下（视图不能直接套自己）；上下分的只有第一项还贴着顶边
-                    AnyView(NodeView(node: item, panes: panes, atTop: atTop && (horizontal || index == 0), content: content))
-                        .frame(width: horizontal ? share : nil, height: horizontal ? nil : share)
+                    let node = AnyView(NodeView(node: item, panes: panes, atTop: atTop && (horizontal || index == 0), content: content))
+                    #if os(macOS)
+                    if case .pane = item {
+                        // 每一块单独一个宿主（见 PaneHost）
+                        PaneHost(content: node, origin: origins[item.id] ?? .zero)
+                            .klOnGeometryChange(for: CGPoint.self) { $0.frame(in: .named(ChatPanes.space)).origin } action: { origin in
+                                if origins[item.id] != origin { origins[item.id] = origin }
+                            }
+                            .frame(width: horizontal ? share : nil, height: horizontal ? nil : share)
+                    } else {
+                        node.frame(width: horizontal ? share : nil, height: horizontal ? nil : share)
+                    }
+                    #else
+                    node.frame(width: horizontal ? share : nil, height: horizontal ? nil : share)
+                    #endif
                 }
             }
             #else
@@ -2116,7 +2133,9 @@ private struct PaneHeader: KLView {
             panes.hoverStrip(pane.id, on)
         }
         .onDisappear { if hoveringStrip { panes.hoverStrip(pane.id, false) } }
-        .klOnGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+        // 在窗口里的位置：分屏坐标 + 分屏左上角在窗口里的位置（Mac 上每块单独一个宿主，块里的 .global 只到这一块，见 PaneHost）
+        .klOnGeometryChange(for: CGRect.self) { $0.frame(in: .named(ChatPanes.space)) } action: { local in
+            let frame = local.offsetBy(dx: panes.origin.x, dy: panes.origin.y)
             width = frame.width
             // 红绿灯在窗口左上角 78 点以内：铺进工具栏那一带、又贴着窗口左边时让开
             let inset = rise > 0 && riseTaken == 0 ? max(0, 78 - frame.minX) : 0
@@ -3437,6 +3456,26 @@ extension KitelineKit {
     /// Mac 主窗口右边的分屏（左边栏选中的是当前块的会话）
     public static let panes = ChatPanes()
 
+    /// 状态栏「释放内存」（12-15）：切走后留着的分屏拆掉、不在屏幕上的对话立刻休眠（同 10 分钟后自动休眠，草稿和没发出去的都留着）、
+    /// Markdown 和富文本的排版缓存清空。屏幕上看得见的都不动。拆分屏后它们的对话要等视图真关了才算没打开，所以隔一会儿再休眠；
+    /// done 拿到放掉了几个会话的消息
+    @MainActor public static func releaseMemory(done: @escaping @MainActor (Int) -> Void) {
+        panes.dropWarm()
+        Markdown.purge()
+        RichBuilder.purge()
+        URLCache.shared.removeAllCachedResponses()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            MainActor.assumeIsolated { done(model?.sleepIdleChats() ?? 0) }
+        }
+    }
+
+    /// 已经载入消息的会话几个、一共多少条（状态栏负载详情用）
+    @MainActor public static var loadedChats: (sessions: Int, messages: Int) {
+        guard let model else { return (0, 0) }
+        let loaded = model.chats.values.filter(\.loaded)
+        return (loaded.count, loaded.reduce(0) { $0 + $1.items.count })
+    }
+
     /// 自测用：亮着未读红点的会话、开着的会话（unread 步骤；12-05 改了开着的对话多久记一次「看过」后核对红点）
     public static var unreadSummary: String {
         guard let model = KitelineKit.model else { return "没有 model" }
@@ -3592,6 +3631,50 @@ public struct TarsPanesView: KLView, Equatable {
         } else {
             SkeletonPage(style: .messages())
         }
+    }
+}
+#endif
+
+
+#if os(macOS) && KL_MODERN
+/// 分屏里的一块单独放一个 NSHostingView（各自一张视图图）。
+/// 同一张图里时，任何一列来一条新消息，整窗的图都要标脏、重排、重画，几列同时在跑主线程就满了；
+/// 分开以后一列更新只牵动这一列（12-14 测试台 6 列全在跑：CPU 53% → 26%，每分钟卡顿合计 25.7 → 8.2 秒，最长 787 → 约 130 毫秒）。
+/// 宿主不加安全区（分屏外面已经按窗口标题栏摆好）、不报尺寸（大小总是外面给的）；
+/// 分屏坐标系（ChatPanes.space）在宿主里接着用：按这一块的位置平移过去，标签、落点、信绳照旧按同一套坐标算
+private struct PaneHost: NSViewRepresentable {
+    let content: AnyView
+    /// 这一块左上角在分屏坐标系里的位置
+    let origin: CGPoint
+
+    /// 只为量这一块排版花了多久（PerfTrace，调试版才记）
+    final class Host: NSHostingView<AnyView> {
+        override func layout() {
+            PerfTrace.measure("块宿主排版") { super.layout() }
+        }
+    }
+
+    func makeNSView(context: Context) -> NSHostingView<AnyView> {
+        let view = Host(rootView: root(context))
+        view.sizingOptions = []
+        view.safeAreaRegions = []
+        return view
+    }
+
+    func updateNSView(_ view: NSHostingView<AnyView>, context: Context) {
+        view.rootView = root(context)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSHostingView<AnyView>, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: .zero)
+    }
+
+    private func root(_ context: Context) -> AnyView {
+        AnyView(content
+            .offset(x: origin.x, y: origin.y)
+            .coordinateSpace(name: ChatPanes.space)
+            .offset(x: -origin.x, y: -origin.y)
+            .environment(\.self, context.environment))
     }
 }
 #endif

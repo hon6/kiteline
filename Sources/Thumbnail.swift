@@ -91,6 +91,9 @@ enum Thumbnail {
         return MobileServer.imageResponse(thumb, mime: "image/jpeg")
     }
 
+    /// 释放内存时清掉缓存的缩略图
+    static func purge() { cache.removeAllObjects() }
+
     private static let cache: NSCache<NSString, NSData> = {
         let cache = NSCache<NSString, NSData>()
         cache.totalCostLimit = 32 * 1024 * 1024

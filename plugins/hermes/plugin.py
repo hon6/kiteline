@@ -60,6 +60,20 @@ USAGE_KEEP_MS = 92 * 86400000
 UNMATCHED_AFTER = 180
 
 
+def ro_connect(url, timeout=2):
+    """只读打开别的程序的库（url 是 file:… 不带参数）。WAL 模式的库在那个程序退出后没有 -wal / -shm，较新的系统 SQLite
+    （macOS 27 自带的 3.54）只读方式打不开，报 unable to open database file：这时库没人在写，按不可变的读"""
+    db = sqlite3.connect(url + "?mode=ro", uri=True, timeout=timeout)
+    try:
+        db.execute("select 1 from sqlite_master limit 1").fetchall()
+        return db
+    except sqlite3.OperationalError as error:
+        db.close()
+        if "unable to open" not in str(error):
+            raise
+    return sqlite3.connect(url + "?immutable=1", uri=True, timeout=timeout)
+
+
 def create(kl):
     def ps_text():
         """「进程号 命令行」一行一个：中台的跨平台进程列举（HOST_CAPS proc.list，Windows 也行）；老中台退回 ps"""
@@ -126,7 +140,7 @@ def create(kl):
             if not os.path.isfile(path):
                 continue
             try:
-                conn = sqlite3.connect("file:%s?mode=ro" % pathname2url(path), uri=True, timeout=2)
+                conn = ro_connect("file:%s" % pathname2url(path))
             except sqlite3.Error:
                 continue
             try:

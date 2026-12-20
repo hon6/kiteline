@@ -295,7 +295,10 @@ extension AppModel {
     /// 合成一份交给 apply；顺手更新路由表和设置里的状态
     func applyCombined() {
         guard let primary = primaryRaw else { return }
-        let (state, table, hosts) = combinedState(primary: primary)
+        let (combined, table, hosts) = combinedState(primary: primary)
+        var state = combined
+        // 合成的这份里混着其他电脑的设备、置顶……：标出来，下次启动别拿它当主电脑自己的底去补差异（见 AppModel.init 的 cachedRaw）
+        state["klCombined"] = true
         hub.set(hosts: hosts, table: table)
         refreshLinkedStatus()
         guard let data = try? JSONSerialization.data(withJSONObject: state),

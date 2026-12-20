@@ -577,8 +577,10 @@ public sealed class NewTaskSheet
                 ["override"] = capConfirmed, ["worktree"] = isolated.IsChecked == true,
             };
             if (OtherAgent is { } agent) body["agent"] = agent.Id;
+            var known = AppModel.Shared.SessionKeys();
+            var sentUtc = DateTime.UtcNow;
             var started = await api.Post("/api/new-session", body);
-            AppModel.Shared.AwaitNewSession(project.SourceId, started.Str("cwd") ?? project.Cwd);
+            AppModel.Shared.AwaitNewSession(project.SourceId, started.Str("cwd") ?? project.Cwd, known, sentUtc, started.Str("sessionId"));
             AppModel.Shared.Flash(started.Str("branch") is string branch ? L("已在独立分支 %@ 开始", branch)
                 : started.Truthy("submitted") ? L("已开始，等待新会话出现…") : started.Str("message") ?? L("已新建会话"));
             window.Close();

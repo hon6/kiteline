@@ -69,18 +69,34 @@ env = agent_skill.local_env("/x/ccpulse-watch.py")
 check("开着的技能经 CCPULSE_SKILLS 带给 watcher", env.get("CCPULSE_SKILLS") == "screenshots,terminal,browser,todos,stages", str(env))
 check("远端：python 不是 python3 时告诉它", agent_skill.remote_env("python3.11").get("CCPULSE_PYTHON") == "python3.11")
 agent_skill.ENABLED = agent_skill.TODO_ENABLED = agent_skill.STAGE_ENABLED = False
-check("全关：远端也带空值（让它删掉）", agent_skill.remote_env("python3") == {"CCPULSE_SKILLS": "''"})
+check("全关：远端也带空值（让它删掉）", agent_skill.remote_env("python3").get("CCPULSE_SKILLS") == "''")
 agent_skill.SHRINK_IMAGES, agent_skill.COMPACT_WINDOW = True, agent_skill.compact_window(300000)
-check("节省 token 两项开着：和技能同一条通道带给 watcher（images、compact:<N>）", agent_skill.remote_env("python3") == {"CCPULSE_SKILLS": "images,compact:300000"})
+check("节省 token 两项开着：和技能同一条通道带给 watcher（images、compact:<N>）", agent_skill.remote_env("python3").get("CCPULSE_SKILLS") == "images,compact:300000")
 agent_skill.SHRINK_IMAGES, agent_skill.COMPACT_WINDOW = False, agent_skill.compact_window(12345)
-check("自动整理的窗口只认 20 万 / 30 万 / 40 万，别的当不设", agent_skill.COMPACT_WINDOW == 0 and agent_skill.remote_env("python3") == {"CCPULSE_SKILLS": "''"})
+check("自动整理的窗口只认 20 万 / 30 万 / 40 万，别的当不设", agent_skill.COMPACT_WINDOW == 0 and agent_skill.remote_env("python3").get("CCPULSE_SKILLS") == "''")
 # Claude Code 的两个插件（12-08 起由用户勾选）：关了带 nobridge / nousage 让 watcher 删掉；开着不带（老电脑端也不带 = 照旧装）
 agent_skill.BRIDGE_MOD, agent_skill.USAGE_MOD = False, True
-check("没勾后台送达插件：带 nobridge", agent_skill.remote_env("python3") == {"CCPULSE_SKILLS": "nobridge"})
+check("没勾后台送达插件：带 nobridge", agent_skill.remote_env("python3").get("CCPULSE_SKILLS") == "nobridge")
 agent_skill.BRIDGE_MOD, agent_skill.USAGE_MOD = False, False
-check("两个插件都没勾：带 nobridge、nousage", agent_skill.remote_env("python3") == {"CCPULSE_SKILLS": "nobridge,nousage"})
+check("两个插件都没勾：带 nobridge、nousage", agent_skill.remote_env("python3").get("CCPULSE_SKILLS") == "nobridge,nousage")
 agent_skill.BRIDGE_MOD = agent_skill.USAGE_MOD = True
 agent_skill.GIT_AUTO = True
+check("没改过的开关：修改时间带空值（新电脑端都带，watcher 才按最新的合并）", agent_skill.remote_env("python3").get("CCPULSE_SKILLS_AT") == "''"
+      and agent_skill.local_env("/x/w.py").get("CCPULSE_SKILLS_AT") == "")
+
+print("== 技能开关以最后改的为准")
+m = {"installAgentSkill": True, "shrinkAgentImages": True, "gitAuto": False, "compactWindow": 0}
+check("升级：和默认不一样的项记修改时间", agent_skill.migrate(m, now=1000) and m["skillTimes"] == {"images": 1000, "git": 1000}, str(m))
+check("已经记过的不再记", not agent_skill.migrate(m, now=2000) and m["skillTimes"]["images"] == 1000)
+agent_skill.stamp(m, {"shrinkAgentImages": True, "compactWindow": 300000}, now=3000)
+check("改设置：只给值真变了的项记时间", m["skillTimes"] == {"images": 1000, "git": 1000, "compact": 3000}, str(m["skillTimes"]))
+m.update(compactWindow=300000)
+got = agent_skill.adopt_into(m, {"images": {"value": False, "at": 5000}, "compact": {"value": 0, "at": 2000}, "git": {"value": True, "at": 0}, "zzz": {"value": 1, "at": 9}})
+check("照电脑上的改：比我们新的改、旧的不动、不认识的项不管", got == {"images": 0} and m["shrinkAgentImages"] is False
+      and m["compactWindow"] == 300000 and m["gitAuto"] is False and m["skillTimes"]["images"] == 5000, str((got, m)))
+agent_skill.apply_mobile(m)
+check("改完带给 watcher 的修改时间", agent_skill.encode_times() == "compact:3000,git:1000,images:5000" and not agent_skill.SHRINK_IMAGES and agent_skill.COMPACT_WINDOW == 300000)
+agent_skill.apply_mobile({})
 os.environ.pop("KITELINE_SKILL_TEST")
 os.environ["KITELINE_CONFIG_DIR"] = os.environ.get("KITELINE_CONFIG_DIR") or "/tmp/kl-isolated"
 check("隔离的测试实例不带技能开关（不动真的技能目录）", agent_skill.local_env("/x/ccpulse-watch.py") == {})
@@ -859,6 +875,9 @@ check("过了 24 小时再弹", _uh_u.state()["prompt"])
 _uh_u.set_skipped(_st["key"], True)
 check("勾了「此版本不再提示」就不弹、记得勾过", not _uh_u.state()["prompt"] and _uh_u.state()["skipped"])
 check("「不再提示」存进配置、重启后还在", _st["key"] in (_uh_config.Config().mobile.get("updateSkipped") or []))
+# 12-12：读配置时不在 DEFAULT_MOBILE 里的键会被丢；skillTimes 丢了的话每次启动都算「刚改的」，反把别的电脑端的新设置顶掉
+_uh_app.cfg.update(lambda d: d["mobile"].update(skillTimes={"images": 1234}))
+check("技能开关的修改时间存进配置、重启后还在", _uh_config.Config().mobile.get("skillTimes") == {"images": 1234})
 _uh_u.set_skipped(_st["key"], False)
 check("取消勾选又会弹", _uh_u.state()["prompt"])
 _uh_u.set_skipped(_st["key"], True)

@@ -14,7 +14,8 @@ namespace Kiteline.Views;
 public sealed class SessionAvatar : Panel
 {
     /// face：这个会话在 Agent 详情里单独设了头像就用它（见 SessionFace），没设是标题首字
-    public SessionAvatar(string title, string activity, double size = 34, Control? face = null)
+    /// failed：出错停下了，角上挂红点
+    public SessionAvatar(string title, string activity, double size = 34, Control? face = null, bool failed = false)
     {
         Width = size;
         Height = size;
@@ -29,22 +30,18 @@ public sealed class SessionAvatar : Panel
             }.Res(TextBlock.ForegroundProperty, "Accent"),
         }.Res(Border.BackgroundProperty, "IconTile");
         Children.Add(tile);
-        if (activity == "busy")
-        {
-            var spinner = new KiteSpinner(size * 0.42 * 1.15) { HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom };
-            spinner.RenderTransform = new TranslateTransform(size * 0.12 + 2, size * 0.12 + 2);
-            Children.Add(spinner);
-        }
-        else if (activity == "waiting")
+        // 状态点（同手机会话图标角上的状态点）：等确认 = 主题色、出错 = 红、进行中 = 绿；空闲不挂。
+        // 描一圈侧栏底色，静止不动（12-15 反馈：不用动；以前工作中是转动的小纸鸢、等确认是带「!」的橙点）
+        string? dot = activity == "waiting" ? "Accent" : failed ? "Removed" : activity == "busy" ? "Added" : null;
+        if (dot is not null)
         {
             var badge = new Border
             {
-                Width = size * 0.36 + 3, Height = size * 0.36 + 3, CornerRadius = new CornerRadius(size),
-                BorderThickness = new Thickness(1.5),
+                Width = size * 0.3, Height = size * 0.3, CornerRadius = new CornerRadius(size),
+                BorderThickness = new Thickness(Math.Max(1.5, size * 0.05)),
                 HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom,
-                RenderTransform = new TranslateTransform(size * 0.12, size * 0.12),
-                Child = new TextBlock { Text = "!", FontSize = size * 0.24, FontWeight = FontWeight.Bold, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
-            }.Res(Border.BackgroundProperty, "Orange").Res(Border.BorderBrushProperty, "Sidebar");
+                RenderTransform = new TranslateTransform(size * 0.08, size * 0.08),
+            }.Res(Border.BackgroundProperty, dot).Res(Border.BorderBrushProperty, "Sidebar");
             Children.Add(badge);
         }
     }

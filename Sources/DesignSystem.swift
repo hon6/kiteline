@@ -164,6 +164,8 @@ struct SessionAvatar: KLView {
     let title: String
     let activity: Activity
     var size: CGFloat = 34
+    /// 出错停下了（会话行的 failed）：角上挂红点
+    var failed = false
 
     private var initials: String {
         let text = title.trimmingCharacters(in: .whitespaces)
@@ -183,27 +185,27 @@ struct SessionAvatar: KLView {
                 .overlay(Text(initials).font(.appFixed(size: size * 0.4, weight: .semibold)).foregroundStyle(Color.tarsBrand))
         }
             .overlay(alignment: .bottomTrailing) {
-                if activity == .busy {
-                    SpinningGlyph(size: size * 0.42)
-                        .offset(x: size * 0.12, y: size * 0.12)
-                } else if activity == .waiting {
-                    Circle().fill(Color.tarsOrange)
-                        .frame(width: size * 0.36, height: size * 0.36)
-                        .overlay(Text("!").font(.appFixed(size: size * 0.24, weight: .bold)).foregroundStyle(.white))
-                        .overlay(Circle().strokeBorder(.background, lineWidth: 1.5))
-                        .offset(x: size * 0.12, y: size * 0.12)
+                if let dot = StatusDotColor.of(activity: activity, failed: failed) {
+                    // 状态点（同手机会话图标角上的 CardStatusDot）：描一圈底色。静止不呼吸（12-15 反馈：不用动；以前工作中是转动的小纸鸢）
+                    Circle().fill(dot)
+                        .frame(width: size * 0.3, height: size * 0.3)
+                        .overlay(Circle().strokeBorder(.background, lineWidth: max(1.5, size * 0.05)))
+                        .offset(x: size * 0.08, y: size * 0.08)
                 }
             }
     }
 }
 
-/// 工作中：随风飘的小纸鸢（和手机、对话页同一个，代替原来的 ✻），直接压在头像角上，不垫底
-struct SpinningGlyph: KLView {
-    var size: CGFloat = 14
+/// 状态点的颜色，同手机：等确认 = 主题色、出错 = 红、进行中 = 绿；空闲不挂点
+enum StatusDotColor {
+    static let busy = Color(red: 0.13, green: 0.6, blue: 0.3)       // 同手机 Theme.added
+    static let failed = Color(red: 0.85, green: 0.25, blue: 0.25)   // 同手机 Theme.removed
 
-    var klBody: some View {
-        KiteSpinner(size: size * 1.15, color: .tarsBrand)
-            .frame(width: size * 1.2, height: size * 1.2)
+    static func of(activity: Activity, failed isFailed: Bool) -> Color? {
+        if activity == .waiting { return .tarsBrand }
+        if isFailed { return failed }
+        if activity == .busy { return busy }
+        return nil
     }
 }
 
@@ -212,35 +214,24 @@ struct SpinningGlyph: KLView {
 enum TarsGlyph {
     enum State { case idle, busy, waiting, offline }
 
-    /// 工作中摆动一圈的帧数（菜单栏 0.12 秒换一帧，约 3 秒一圈）
-    static let busyFrames = 24
-    /// 画过的图按（状态, 帧）留着复用：NSImage 第一次画完会缓存位图，同一个对象再用不再重画。
-    /// 以前每帧新建一张、把纸鸢路径（带图形布尔运算）从头画一遍，菜单栏在每块屏上各画一次，Mac 空闲时也占着主线程（10-26 反馈：卡）
+    /// 画过的图按状态留着复用：NSImage 第一次画完会缓存位图，同一个对象再用不再重画
     private static var cache: [String: NSImage] = [:]
 
     /// 18pt 高的模板图：纸鸢剪影（形状在 KitelineKit/Shared/PaperKite.swift，和 App 图标同一份）+ 从提线结垂下的一小段线。
-    /// 空闲时静止；工作中随风左右晃、上下起伏；待确认时右下角带个点；离线时变淡
-    static func image(state: State, frame: Int = 0) -> NSImage {
-        let frame = state == .busy ? (frame % busyFrames + busyFrames) % busyFrames : 0
-        let key = "\(state)-\(frame)"
+    /// 一直静止（12-15 反馈：不用动。以前工作中每 0.12 秒换一帧随风摆，菜单栏在每块屏上各重画一次）；待确认时右下角带个点；离线时变淡
+    static func image(state: State) -> NSImage {
+        let key = "\(state)"
         if let cached = cache[key] { return cached }
-        let image = draw(state: state, frame: frame)
+        let image = draw(state: state)
         cache[key] = image
         return image
     }
 
-    private static func draw(state: State, frame: Int) -> NSImage {
+    private static func draw(state: State) -> NSImage {
         let size = NSSize(width: 20, height: 18)
         let image = NSImage(size: size, flipped: true) { _ in
             guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
             let unit = size.height / PaperKite.size
-            var angle: CGFloat = 0, lift: CGFloat = 0
-            if state == .busy {
-                // 左右晃、上下起伏同一个周期（错开相位），一圈 busyFrames 帧，帧才能复用
-                let phase = Double(frame) / Double(busyFrames) * 2 * .pi
-                angle = CGFloat(sin(phase)) * 0.14
-                lift = CGFloat(sin(phase + 1)) * 0.7
-            }
             let alpha: CGFloat = state == .offline ? 0.35 : 1
             let ink = NSColor.black.withAlphaComponent(alpha).cgColor
             if state == .waiting {
@@ -250,12 +241,8 @@ enum TarsGlyph {
             }
             ctx.saveGState()
             defer { ctx.restoreGState() }
-            ctx.translateBy(x: (size.width - size.height) / 2, y: lift)
+            ctx.translateBy(x: (size.width - size.height) / 2, y: 0)
             ctx.scaleBy(x: unit, y: unit)
-            // 绕纸鸢重心转
-            ctx.translateBy(x: PaperKite.center.x, y: PaperKite.center.y)
-            ctx.rotate(by: angle)
-            ctx.translateBy(x: -PaperKite.center.x, y: -PaperKite.center.y)
             ctx.setStrokeColor(ink)
             ctx.setLineWidth(0.55 / unit)   // 要比燕尾细
             ctx.setLineCap(.round)

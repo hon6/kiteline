@@ -415,6 +415,22 @@ enum DebugRemote {
                 Store.shared.simulateFree = parts[1] == "on"
                 #endif
                 note("free \(parts[1]) isPro=\(Store.shared.isPro)")
+            } else if parts.first == "store" {
+                // store：订阅状态；store buy <第几个>：买（系统的确认框要人点）；store restore：恢复购买（沙盒实测用）
+                let store = Store.shared
+                Task {
+                    if parts.count >= 3, parts[1] == "buy", let index = Int(parts[2]) {
+                        if store.products.isEmpty { await store.loadProducts() }
+                        guard store.products.indices.contains(index) else { note("store buy：没有第 \(index) 个"); return }
+                        await store.buy(store.products[index])
+                    } else if parts.count >= 2, parts[1] == "restore" {
+                        await store.restore()
+                    } else {
+                        await store.refresh()
+                        if store.products.isEmpty { await store.loadProducts() }
+                    }
+                    note("store isPro=\(store.isPro) plan=\(store.plan ?? "-") 商品=\(store.products.map { "\($0.id) \($0.displayPrice)" }) 提示=\(store.message ?? "-")")
+                }
             } else if parts.first == "termfocus" {
                 // 点一下终端（弹出键盘和辅助键条）
                 func terminal(_ view: UIView) -> UIView? {
@@ -431,6 +447,21 @@ enum DebugRemote {
                 // 实时活动排版：live <电脑生成的 content-state JSON> = 本地开一个或更新现有的；live end = 结束全部
                 // （模拟器收不到实时活动推送：App 没被允许通知时 simctl push 报 2003）
                 Task { await Self.live(String(line.dropFirst("live ".count))) }
+            } else if parts.first == "hit", parts.count == 3, let x = Double(parts[1]), let y = Double(parts[2]) {
+                // hit x y：屏幕上这一点被哪个视图接住（查「按钮看得见点不动」），记下它往上几层
+                var chain: [String] = []
+                var view = window.hitTest(CGPoint(x: x, y: y), with: nil)
+                while let current = view, chain.count < 8 {
+                    let f = current.convert(current.bounds, to: window)
+                    chain.append("\(type(of: current))[\(Int(f.minX)),\(Int(f.minY)) \(Int(f.width))x\(Int(f.height))]")
+                    view = current.superview
+                }
+                note("hit \(Int(x)),\(Int(y))：" + chain.joined(separator: " ← "))
+            } else if parts.first == "frame", parts.count >= 2 {
+                // frame <标签>：屏幕上这些控件的位置大小（比对各页标题字号）
+                let label = String(line.dropFirst("frame ".count))
+                let found = accessibilityNodes().filter { $0.accessibilityLabel == label }
+                note("frame \(label)：" + found.map { let f = $0.accessibilityFrame; return "\(Int(f.minX)),\(Int(f.minY)) \(Int(f.width))x\(Int(f.height))" }.joined(separator: "；"))
             } else if parts.first == "tap", parts.count >= 2 {
                 withAccessibility { tap(String(line.dropFirst("tap ".count))) }
             } else if parts.first == "menus" {

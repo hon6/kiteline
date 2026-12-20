@@ -166,6 +166,7 @@
 "%@ 已经%@" = "%@ has already %@";
 "%@ 已连通（%@ 毫秒）" = "%@ reachable (%@ ms)";
 "%@ 年 %@ 月 %@ 日" = "%@-%@-%@";
+"%@ 开始接管" = "%@ took over";
 "%@ 开机失败：%@" = "%@ failed to boot: %@";
 "%@ 张 · " = "%@ images · ";
 "%@ 张图" = "%@ images";
@@ -202,6 +203,7 @@
 "%@ 次请求" = "%@ requests";
 "%@ 次调用" = "%@ calls";
 "%@ 次鼠标点击" = "%@ mouse clicks";
+"%@ 正在接管" = "%@ is in control";
 "%@ 正被别的会话用着" = "%@ is in use by another session";
 "%@ 没有启动起来" = "%@ failed to start";
 "%@ 没有启动起来，停在了需要操作的画面上，请在这台电脑的终端里运行一次 %@ 处理后再试%@" = "%@ failed to start and is stuck on a screen that needs input. Run %@ once in this computer’s terminal to handle it, then try again%@";
@@ -252,6 +254,7 @@
 "%@中未找到「%@」" = "In %@, no matches for “%@”";
 "%@中未找到「%@」，其他会话中有 %@ 个" = "Couldn’t find “%@” in %@; %@ other sessions have it";
 "%@中未找到「%@」，其他会话中有 %lld 个" = "In %@, no matches for “%@”; %lld in other sessions";
+"%@后回收" = "reclaimed in %@";
 "%@已允许" = "%@ Allowed";
 "%@年%@月%@日" = "%@-%@-%@";
 "%@年%@月%@日 %@" = "%@-%@-%@ %@";
@@ -276,6 +279,7 @@
 "%@（%@ 已恢复，发送「继续」即可接着执行）" = "%@ (%@ has recovered. Send “Continue” to resume.)";
 "%@（%@无进展）" = "%@ (no progress for %@)";
 "%@（%@）" = "%@ (%@)";
+"%@（%lld 个）" = "%@ (%lld)";
 "%@（Windows 自带语音，较机械）" = "%@ (Windows built-in voice, more robotic)";
 "%@（内置）" = "%@ (built-in)";
 "%@（在 Mac 设置里）" = "%@ (in Mac Settings)";
@@ -303,6 +307,7 @@
 "%@，需要你确认。%@" = "%@ needs your approval. %@";
 "%@，额度恢复后自动继续" = "%@, continues automatically when the limit resets";
 "%@：%@，已回复「稍后由同事回复您」，请插话。" = "%@: %@. Replied 'A colleague will get back to you shortly'. Please step in.";
+"%@：内存已用 %@，共 %@" = "%@: %@ of %@ memory in use";
 "%@：定时任务已暂停，新建任务和手机发送消息需先确认。" = "%@: scheduled tasks are paused. New tasks and messages sent from your phone require confirmation first.";
 "%@：未连接" = "%@: not connected";
 "%d 个" = "%d";
@@ -315,8 +320,10 @@
 "%lld 个" = "%lld windows";
 "%lld 个 VS Code 窗口中没有会话在运行" = "%lld VS Code windows have no running sessions";
 "%lld 个 agent" = "%lld agents";
+"%lld 个不在调度中" = "%lld not dispatched";
 "%lld 个任务进行中" = "%lld tasks in progress";
 "%lld 个会话" = "%lld sessions";
+"%lld 个会话 · %lld 条消息" = "%lld sessions · %lld messages";
 "%lld 个会话在此分支上" = "%lld sessions on this branch";
 "%lld 个会话未能关闭" = "%lld sessions could not be closed";
 "%lld 个会话运行中" = "%lld sessions running";
@@ -340,16 +347,21 @@
 "%lld 个有未提交的改动（%@）" = "%lld with uncommitted changes (%@)";
 "%lld 个未推送" = "%lld unpushed";
 "%lld 个未推送（%@）" = "%lld not pushed (%@)";
+"%lld 个标签页" = "%lld tabs";
 "%lld 个模型" = "%lld models";
+"%lld 个浏览器" = "%lld browsers";
+"%lld 个浏览器和模拟器" = "%lld browsers and simulators";
 "%lld 个窗口可关闭" = "%lld windows can be closed";
 "%lld 个窗口未能关闭，VS Code 可能正在等待确认，请到电脑上查看" = "%lld windows could not be closed. VS Code may be waiting for confirmation; please check on your computer";
 "%lld 个窗口未能关闭，VS Code 可能正在等待确认，请在 VS Code 中查看" = "%lld windows could not be closed. VS Code may be waiting for confirmation; please check in VS Code";
 "%lld 个运行中" = "%lld running";
 "%lld 个进行中" = "%lld in progress";
+"%lld 个遗留进程没有回收" = "%lld leftover processes not reclaimed";
 "%lld 个项目" = "%lld projects";
 "%lld 分钟" = "%lld minutes";
 "%lld 台" = "%lld";
 "%lld 台手机" = "%lld phones";
+"%lld 台模拟器" = "%lld simulators";
 "%lld 台离线" = "%lld offline";
 "%lld 台设备" = "%lld devices";
 "%lld 处出错" = "%lld errors";
@@ -358,6 +370,7 @@
 "%lld 天没更新" = "Not updated for %lld days";
 "%lld 失败" = "%lld Failed";
 "%lld 小时" = "%lld hours";
+"%lld 小时 %lld 分" = "%lld h %lld min";
 "%lld 张图" = "%lld images";
 "%lld 张图片" = "%lld images";
 "%lld 张截图" = "%lld screenshots";
@@ -369,6 +382,7 @@
 "%lld 条指令" = "%lld prompts";
 "%lld 条消息" = "%lld messages";
 "%lld 条结论" = "%lld results";
+"%lld 条记录" = "%lld entries";
 "%lld 核" = "%lld cores";
 "%lld 次" = "%lld calls";
 "%lld 次回复" = "%lld replies";
@@ -376,7 +390,9 @@
 "%lld 次工具调用" = "%lld tool calls";
 "%lld 次模型调用" = "%lld model calls";
 "%lld 次请求" = "%lld requests";
+"%lld 段回放 %@" = "%lld recordings, %@";
 "%lld 种 Agent" = "%lld agents";
+"%lld 秒" = "%lld s";
 "%lld 轮" = "%lld turns";
 "%lld 轮对话" = "%lld turns";
 "%lld 通过" = "%lld Passed";
@@ -413,10 +429,12 @@
 "14 天" = "14 Days";
 "16 / 24 / 32 个字符" = "16 / 24 / 32 characters";
 "16 个字符" = "16 characters";
+"1～7 天前使用过" = "Used 1–7 Days Ago";
 "2 分钟内未在 VS Code 中找到已填入内容的新标签页" = "No new tab with the filled-in content was found in VS Code within 2 minutes.";
 "2 分钟内未在 VS Code 中找到已填入内容的新标签页（如果 VS Code 以受限模式打开了此项目，请点击顶部横幅中的「管理」并信任此文件夹：Claude Code 扩展只在受信任的文件夹中运行）" = "No new tab with the filled-in content was found in VS Code within 2 minutes. (If VS Code opened this project in Restricted Mode, click “Manage” in the banner at the top and trust the folder. The Claude Code extension only runs in trusted folders.)";
 "2. 已在微信小程序中订阅：在小程序中连接这台电脑一次，即自动开通。" = "2. Subscribed in the WeChat Mini Program: connect to this computer from the Mini Program once to activate it automatically.";
 "24 小时" = "24 Hours";
+"24 小时内使用过" = "Used in the Last 24 Hours";
 "24 小时内未在 Kiteline 中打开过详情的会话（包括已标记、已置顶的），将自动关闭其在电脑上的标签页并移入「历史会话」；其他会话发来消息、会话在后台回复均不计为打开。正在运行的会话待本轮结束后再关闭；需要切换 VS Code 时，等电脑 10 分钟无人操作后进行。在历史会话中打开并发送消息即可恢复。" = "Sessions whose details have not been opened in Kiteline for 24 hours (including marked and pinned ones) have their tab on the computer closed automatically and move to History. Messages from other sessions and replies the session makes in the background do not count as opening it. A running session is closed after its current turn ends; when VS Code has to be switched, this waits until the computer has been idle for 10 minutes. To resume, open the session in History and send a message.";
 "24 小时未查看" = "After 24 h unviewed";
 "3. 尚未订阅：用微信扫描左侧小程序码，订阅后即为这台电脑开通。" = "3. Not subscribed yet: scan the Mini Program code on the left with WeChat. Subscribing activates this computer.";
@@ -430,6 +448,7 @@
 "60 天" = "60 Days";
 "7 天" = "7 Days";
 "7 天 %@" = "7 days · %@";
+"7～30 天前使用过" = "Used 7–30 Days Ago";
 "; echo; echo 完成后可以关闭这个窗口; read _" = "; echo; echo Finished, you can close this window; read _";
 "<li class=\"empty\">暂无已配对的设备</li>" = "<li class=\"empty\">No paired devices</li>";
 "<li class=\"empty\">没有运行中的会话</li>" = "<li class=\"empty\">No sessions running</li>";
@@ -447,18 +466,31 @@
 "Aa 你好" = "Aa Hello";
 "Agent" = "Agent";
 "Agent · %lld 个可选" = "Agent · %lld available";
+"Agent 优先使用" = "Preferred by Agents";
+"Agent 使用中" = "In use by agent";
 "Agent 名称，例如 Cline、Aider、Gemini CLI" = "Agent name, e.g. Cline, Aider, Gemini CLI";
 "Agent 在还没有使用 Git 的项目里工作时，自动在项目文件夹里建立本地 Git 仓库（不连接任何远端），并先提交一次当前文件作为初始快照；之后 Agent 改坏了，可以在「改动」「历史」里查看和回滚。没有 .gitignore 的项目会补一份常见的忽略规则（依赖、构建产物等）。主目录、临时目录和文件特别多的文件夹不会自动建立。新建项目时也可以对单个项目关闭。" = "When an agent works in a project that doesn't use Git yet, Kiteline creates a local Git repository in the project folder (not connected to any remote) and first commits the current files as an initial snapshot. If the agent breaks something later, you can review and roll back under Changes and History. Projects without a .gitignore get one with common ignore rules (dependencies, build output, etc.). Home folders, temporary folders and folders with a very large number of files are skipped. You can also turn this off for an individual project when creating it.";
 "Agent 所在的电脑" = "The Agent's Computer";
 "Agent 技能" = "Agent skills";
 "Agent 报告" = "Reported by agent";
+"Agent 操作网页、申请 iOS 或安卓模拟器时由 Kiteline 调度：用时才开、空闲回收、满了排队。开着以后会出现在这里。" = "Kiteline schedules browsers and iOS or Android simulators when agents use them: opened on demand, reclaimed when idle, queued when full. They appear here while open.";
 "Agent 操作网页时使用 Kiteline 提供的浏览器，会话中会显示实时画面，可以放大查看，也可以接管操作。选择「这台电脑」时，远端服务器上的会话也使用这台电脑上的浏览器，网页的登录状态保存在这台电脑上，服务器上不运行浏览器；选择「Agent 所在的电脑」时，浏览器运行在会话所在的电脑上。浏览器在 Agent 首次使用时打开，空闲到设定时间后自动关闭，同时打开的数量还会根据可用内存自动减少。" = "Agents use a browser provided by Kiteline when they work with web pages. The session shows a live view that you can enlarge or take over. With This Computer, sessions on remote servers also use the browser on this computer, so sign-ins are kept on this computer and no browser runs on the server. With The Agent's Computer, the browser runs on the computer where the session runs. The browser opens the first time an agent needs it and closes automatically after the idle time you set; the number open at once is also reduced automatically when memory is low.";
 "Agent 操作网页时使用 Kiteline 提供的浏览器，会话中会显示实时画面，可以放大查看，也可以接管操作。选择「这台电脑」时，远端服务器上的会话也使用这台电脑上的浏览器，网页的登录状态保存在这台电脑上，服务器上不运行浏览器；选择「Agent 所在的电脑」时，浏览器运行在会话所在的电脑上。浏览器在 Agent 首次使用时打开，空闲到设定时间后自动关闭，同时打开的数量还会根据可用内存自动减少。录下的操作可以倍速回放、跳过等待，只保存画面有变化的部分，保留 3 天。" = "Agents use a browser provided by Kiteline when they work with web pages. The session shows a live view that you can enlarge or take over. With This Computer, sessions on remote servers also use the browser on this computer, so sign-ins are kept on this computer and no browser runs on the server. With The Agent's Computer, the browser runs on the computer where the session runs. The browser opens the first time an agent needs it and closes automatically after the idle time you set; the number open at once is also reduced automatically when memory is low. Recordings can be replayed at higher speed or with waits skipped; only the parts of the screen that change are saved, and recordings are kept for 3 days.";
+"Agent 操作网页时由 Kiteline 调度浏览器：用时才开、空闲回收、满了排队。打开后会出现在这里。" = "Kiteline schedules browsers for agents: opened on demand, reclaimed when idle, queued when full. Open browsers appear here.";
+"Agent 正在模拟器上进行的操作会中断，它再次申请时会重新开机。不是 Kiteline 开的模拟器只从会话收回，不会关机。" = "Whatever agents are doing on the simulators will be interrupted; they boot again on the next request. Simulators that Kiteline did not start are only taken back from the session, not shut down.";
+"Agent 正在这台模拟器上进行的操作会中断，它再次申请时会重新开机。" = "Whatever the agent is doing on this simulator will be interrupted. It boots again the next time the agent requests it.";
+"Agent 正在进行的网页和模拟器操作会中断，它们再次使用时会重新打开。不在调度中的浏览器和模拟器不受影响。" = "Web and simulator operations agents are running will be interrupted, and reopened the next time they are used. Browsers and simulators that are not under scheduling are not affected.";
 "Agent 正在进行的网页操作会中断，它再次使用浏览器时会重新打开（登录状态保留）。" = "Anything the agent is doing on the page will be interrupted. The browser opens again the next time the agent needs it, and sign-ins are kept.";
+"Agent 正在进行的网页操作会中断，它再次使用浏览器时会重新打开（登录状态保留）。遗留的浏览器进程也会一并结束。" = "Web actions in progress will be interrupted; the browser reopens the next time an agent uses it (sign-ins are kept). Leftover browser processes are ended as well.";
+"Agent 正在进行的网页操作会中断，它再次使用浏览器时会重新打开（登录状态保留）。遗留的浏览器进程也会一并结束。不在调度中的浏览器不受影响。" = "Any web task an agent is running will be interrupted; the browser reopens the next time the agent needs it, and sign-ins are kept. Leftover browser processes are ended as well. Browsers that are not dispatched by Kiteline are not affected.";
 "Agent 浏览器" = "Agent Browser";
+"Agent 用完了" = "Agent finished";
+"Agent 申请 iOS 或安卓模拟器时由 Kiteline 调度：按内存放行、满了排队、闲置回收。开机后会出现在这里。" = "Kiteline schedules iOS and Android simulators for agents: admitted by available memory, queued when full, reclaimed when idle. Booted simulators appear here.";
 "Agent 的操作" = "Agent Actions";
+"Agent 自己开的，已纳入调度" = "Started by the agent, now managed";
 "Agent 详情" = "Agent Details";
 "Agent 详情…" = "Agent Details…";
+"Agent 请你接管" = "Agent asks you to take over";
 "Agent 请你接管浏览器" = "The agent is asking you to take over the browser";
 "Agent 请求授权、批准计划或提问时，无需回到电脑前" = "Respond to agent requests, plan approvals and questions without going back to your computer.";
 "Agent 请求确认或提出问题时，随时授权与回复" = "Approve requests and answer questions whenever an agent needs you.";
@@ -466,6 +498,7 @@
 "Agent 运行中" = "Run by agent";
 "Agent 集成" = "Agent Integration";
 "Agent 需要 iOS 模拟器或安卓模拟器时向 Kiteline 申请，会话中会显示模拟器的实时画面。模拟器占用内存较多（iOS 约 1.5 GB，安卓约 3 GB）：达到上限或可用内存不足时，后来的申请排队等候，前面的用完后依次轮到；每开一台前都会检查当时的可用内存，确保开启后仍有余量。会话结束、或持续设定时间没有使用的模拟器会自动关闭。「自动」按每台电脑的内存给出建议数量，远端电脑按它自己的内存计算。只会关闭 Kiteline 或 Agent 开启的模拟器，你自己打开的不受影响。" = "Agents request an iOS Simulator or Android Emulator from Kiteline, and the session shows its live screen. Simulators use a lot of memory (about 1.5 GB for iOS, 3 GB for Android): when the limit is reached or free memory is low, later requests wait in a queue and are served in order as earlier ones finish. Free memory is checked before each one starts, so some headroom always remains. Simulators are shut down when their session ends or after going unused for the set time. \"Automatic\" suggests a number based on each computer's memory; remote computers use their own memory. Only simulators started by Kiteline or an agent are shut down; ones you opened yourself are left alone.";
+"Agent 需要模拟器时会先查看这份清单：别的电脑上已经有的直接去那台使用，不再另外安装；那台还有余量就再开一台，没有余量就排队。" = "Agents check this inventory before using a simulator: if another computer already has one, they use it there instead of installing again. If that computer has capacity, another one is started; otherwise the request queues.";
 "Agent 需要确认、完成任务或出错停止时，在锁屏上提醒你。" = "Get alerts on your Lock Screen when an agent needs approval, finishes a task or stops with an error.";
 "Anthropic 接口过载，Claude 已停止：请稍后发送「继续」重试" = "The Anthropic API is overloaded and Claude has stopped. Send “Continue” later to retry.";
 "App 内缺少 ccpulse-watch.py" = "The app is missing ccpulse-watch.py.";
@@ -645,6 +678,7 @@
 "Kiteline 网络诊断 %@" = "Kiteline Network Diagnostics %@";
 "Kiteline 网页测试工作区（%@）" = "Kiteline web testing workspace (%@)";
 "Kiteline 自身的开销（主程序及其启动的监视进程）：CPU 按单个核心计，内存为实际占用" = "Kiteline’s own overhead (the app and the watcher processes it starts): CPU is relative to one core; memory is the actual footprint";
+"Kiteline 自身的开销（主程序及其启动的监视进程）：点击查看各进程负载、释放内存" = "Kiteline’s own usage (the app and the monitor processes it started): click for per-process load and to free memory";
 "Kiteline 虚拟屏幕" = "Kiteline Virtual Display";
 "Kiteline 设备" = "Kiteline Devices";
 "Kiteline 设置" = "Kiteline Settings";
@@ -795,7 +829,9 @@
 "host_statistics(%@) 失败" = "host_statistics(%@) failed";
 "https://api.day.app/你的密钥" = "https://api.day.app/your-key";
 "iOS 模拟器" = "iOS Simulator";
+"iOS 模拟器可以再开" = "iOS simulators: capacity available";
 "iOS 模拟器的接管要先装 AXe（brew install cameroncooke/axe/axe），现在只能看画面" = "Taking over an iOS Simulator requires AXe (brew install cameroncooke/axe/axe); for now you can only watch";
+"iOS 模拟器需要排队" = "iOS simulators: queue";
 "iPad 上的 Kiteline" = "Kiteline on This iPad";
 "iPhone 上尚未安装 Kiteline" = "Kiteline isn’t installed on your iPhone";
 "iPhone 上的 Kiteline" = "Kiteline on This iPhone";
@@ -880,6 +916,7 @@
 "「%@」在 VS Code 中尚未发送过消息，标签页名称为「Claude Code」，无法识别目标会话。为避免发错会话，此消息未发送。" = "“%@” has not received any messages in VS Code yet, and its tab is named “Claude Code”, so the target session can't be identified. To avoid sending to the wrong session, this message was not sent.";
 "「%@」在 VS Code 中运行会话：新文件夹首次打开时，Kiteline 会自动确认「信任此文件夹」；若电脑上仍弹出信任提示，请在电脑上点「信任」，否则会话无法开始。" = "“%@” runs sessions in VS Code: when a new folder opens for the first time, Kiteline confirms “Trust this folder” automatically. If a trust prompt still appears on the computer, click “Trust” there, or the session can’t start.";
 "「%@」当前版本 %@" = "“%@” has version %@";
+"「%@」当前离线" = "“%@” is offline";
 "「%@」想在会话里发言" = "\"%@\" would like to speak in the session";
 "「%@」插件出错" = "The %@ plugin ran into a problem";
 "「%@」支持在后台运行 Claude Code：新建任务、恢复会话不再打开 VS Code，可减少 VS Code 的内存占用。是否开启？" = "“%@” can run Claude Code in the background: new tasks and resumed sessions no longer open VS Code, reducing VS Code's memory use. Turn it on?";
@@ -938,6 +975,7 @@
 "一键安装 Agent" = "Install an Agent";
 "一键安装组件" = "Install Components";
 "一键放行" = "Allow Now";
+"一键清理" = "Clean Up";
 "三" = "Wed";
 "上一个标签组" = "Previous Tab Group";
 "上一处改动" = "Previous Change";
@@ -946,6 +984,7 @@
 "上一步" = "Back";
 "上一级" = "Up One Level";
 "上一轮没能完成" = "the last turn could not finish";
+"上一页" = "Previous";
 "上下[" = "Top / Bottom [";
 "上下分屏" = "Split Top and Bottom";
 "上下分屏：在下方新开一块，选择要显示的会话" = "Split Top / Bottom: opens a new pane below. Choose a session to show.";
@@ -978,6 +1017,7 @@
 "下一步登录你的账号，登录后即可开始使用。" = "Next, sign in to your account. You can start using it once you're signed in.";
 "下一步选择项目和 Agent（Claude Code 或这台电脑上的其他 Agent），内容会作为新会话的第一条消息发送，也可设为定时任务。" = "Next, choose a project and agent (Claude Code or another agent on that computer). The content is sent as the first message of the new session, and can also be scheduled.";
 "下一步：连接你的电脑。" = "Next: connect your computer.";
+"下一页" = "Next";
 "下次 %@" = "Next %@";
 "下次不再询问" = "Don't ask again";
 "下次：%@" = "Next: %@";
@@ -1028,13 +1068,15 @@
 "不告知提问人，只把工单标为已完成。" = "Do not notify the customer; only mark the ticket as done.";
 "不在同一网络时，电脑之间经中继连接需要 Kiteline Pro" = "Connecting computers through the relay when they are not on the same network requires Kiteline Pro";
 "不在电脑所在的 Wi-Fi 中" = "Not on your computer’s Wi-Fi";
+"不在调度中" = "Not managed";
 "不填地址时经 Kiteline 中继添加，需要这台电脑开通 Kiteline Pro（见「设置 → 远程访问」）；同一网络中请填对方电脑的地址" = "Adding without an address goes through the Kiteline relay and requires Kiteline Pro on this computer (see Settings → Remote). On the same network, enter the other computer's address instead.";
 "不处理" = "Won't fix";
 "不处理%@" = "Won't fix%@";
 "不处理这张工单？" = "Won’t fix this ticket?";
 "不存在" = "does not exist";
+"不安装：Claude Code 在 VS Code 等编辑器里弹出的提问和权限确认可能无法在手机上显示，只能回到电脑上处理；送达时会切到 VS Code 或终端粘贴并提交，短暂占用前台窗口。建议安装。" = "Without it: questions and permission prompts Claude Code shows in VS Code and other editors may not appear on your phone, so you'd have to answer them on the computer; Kiteline also switches to VS Code or the terminal to paste and submit, briefly taking the foreground window. Recommended.";
 "不安装：agent 不会主动记待办和发送关键信息；手机上仍可把 agent 的提问加入待办。" = "If not installed: the agent won't add to-dos or send key information on its own; you can still add the agent's questions to your to-dos on your phone.";
-"不安装：会话列表仍会按 agent 的操作自动推断阶段，只是没有它主动规划的步骤。" = "If not installed: the session list still infers the stage from the agent's actions, just without the steps the agent plans itself.";
+"不安装：不显示任务阶段，会话列表只显示 Agent 当前的动作，例如「运行中」「Bash ing」。" = "Not installed: task stages are not shown. The session list only shows what the agent is doing right now, such as \"Running\" or \"Bash ing\".";
 "不安装：手机上收不到 agent 主动发来的截图，也看不到它开的终端和网页的实时画面。" = "If not installed: your phone won't receive screenshots the agent sends on its own, and you can't watch the terminals and web pages it opens.";
 "不安装：没有自动生成的测试报告。" = "If not installed: no automatically generated test reports.";
 "不安装：看不到 Claude Code 的订阅额度。" = "Without it: Claude Code's plan limits are not shown.";
@@ -1056,6 +1098,7 @@
 "不是文件" = "Not a file";
 "不是本机或 SSH 远端的窗口" = "Not a window on this computer or a remote SSH host";
 "不是目录" = "Not a directory";
+"不是经 Kiteline 调度打开的" = "Not started through Kiteline";
 "不显示" = "Hidden";
 "不粘贴" = "Don’t Paste";
 "不联网" = "No internet access";
@@ -1101,6 +1144,7 @@
 "丢弃本地改动或改写分支历史（reset --hard、强制推送到其他分支等）" = "Discards local changes or rewrites branch history (reset --hard, force-push to another branch, etc.)";
 "丢弃此区块" = "Discard This Hunk";
 "丢弃这一块改动？此操作无法撤销。" = "Discard this hunk? This cannot be undone.";
+"两台电脑上的 Kiteline 组件要更新到最新版才能跨电脑接力" = "Update the Kiteline components on both computers to hand off across computers";
 "两端都实测通过，已装到测试机" = "Tested on both platforms and installed on the test machines";
 "个任务进行中" = "tasks in progress";
 "个会话" = " sessions";
@@ -1136,6 +1180,7 @@
 "为 Claude 安装截图技能" = "Install Screenshot Skill for Claude";
 "为 OpenCode 安装 Kiteline 插件" = "Install Kiteline Plugin for OpenCode";
 "为「%@」新建一个工作树？会在仓库旁的「-worktrees」目录里检出这个分支，方便另开会话并行工作。" = "Create a worktree for “%@”? The branch will be checked out in a “-worktrees” folder next to the repository so another session can work on it in parallel.";
+"为其他会话腾出位置" = "made room for another session";
 "为这台设备设置在各端显示的名称" = "Sets the name shown for this device on all your devices";
 "为避免关错，会话未关闭。刚发过消息的请稍后再试；未使用的空白标签页可在 VS Code 中直接关闭" = "To avoid closing the wrong one, the session was not closed. If you just sent a message, try again shortly; unused blank tabs can be closed directly in VS Code";
 "主 agent" = "Main agent";
@@ -1144,6 +1189,8 @@
 "主机名" = "Host Name";
 "主机（与 ssh 命令中的写法一致，如 my-server 或 10.0.0.5）" = "Host (same format as in the ssh command, for example my-server or 10.0.0.5)";
 "主目录" = "Home";
+"主程序" = "Main app";
+"主程序内存" = "Main App Memory";
 "主要来自 %@" = "Mainly from %@";
 "主题色" = "Accent Color";
 "主题色、字体与字号" = "Accent Color, Font and Text Size";
@@ -1177,9 +1224,12 @@
 "交代需求" = "Give the Task";
 "交回的结果" = "Returned Result";
 "交接号不对" = "Invalid handoff number";
+"交接回 %@" = "Hand back to %@";
+"交接记录" = "Handoff Notes";
 "交给" = "Send to";
 "交给 %@" = "Hand to %@";
 "交给其他 Agent 接着做" = "Hand Off to Another Agent";
+"交给新的会话接着用（不用重新开机）" = "Handed to a new session (no reboot)";
 "交给连着的电脑翻译：Mac 使用系统翻译在电脑上完成，其他电脑联网翻译" = "Let the connected computer translate: a Mac uses System Translation on the computer itself, other computers translate online";
 "交谈" = "Talk";
 "交还给 Agent" = "Hand Back to Agent";
@@ -1251,12 +1301,14 @@
 "仍然取回" = "Fetch Anyway";
 "仍然开始" = "Start Anyway";
 "仍然查看" = "View Anyway";
+"仍要关闭" = "Turn Off Anyway";
 "从" = "From";
 "从 App Store 安装 Kiteline，打开后扫描此二维码即可完成配对。" = "Install Kiteline from the App Store, open it, then scan this QR code to pair.";
 "从「%@」新建分支" = "New Branch from “%@”";
 "从「照片」选择…" = "Choose from Photos…";
 "从上往下第一条对得上的生效" = "The first matching rule from the top applies";
 "从上往下第一条类型、影响端都对得上的规则生效；影响端可写多个（用「、」分隔）。没有对得上的规则时推送给你手动指派。" = "The first rule from the top that matches both the type and the affected platform applies. Multiple affected platforms can be entered, separated by 「、」. If no rule matches, you are notified to assign manually.";
+"从会话收回" = "Taken back from session";
 "从对话里看不出是哪个项目，就先问提问人用的是哪个产品。\n\n" = "if the conversation doesn't make the project clear, first ask the customer which product they are using.\n\n";
 "从左侧选择文件开始编辑；Ctrl+S 保存，Ctrl+F 查找。" = "Choose a file on the left to start editing. Ctrl+S to save, Ctrl+F to find.";
 "从左侧选择文件开始编辑；⌘S 保存，⌘F 查找。" = "Choose a file on the left to start editing. ⌘S to save, ⌘F to find.";
@@ -1284,6 +1336,7 @@
 "以下各项完成后即可使用全部功能。" = "Complete the items below to use all features.";
 "以下是新消息" = "New messages below";
 "以下来源尚未连接，连接后将自动刷新。" = "The following sources aren’t connected. They will refresh automatically once connected.";
+"以下由 %@ 接着做" = "%@ takes over from here";
 "以下项目需在电脑上设置，轻点查看操作步骤。" = "Set up the following items on your computer. Tap an item to view the steps.";
 "以后再说" = "Not Now";
 "以客服身份回复" = "Reply as Support";
@@ -1355,6 +1408,7 @@
 "会话之间用 SendMessage 互发消息时：纸鸢从发信会话飞到收信会话；最近 15 分钟有往来的会话之间用流动的虚线连起，发给上方会话的在头像左侧、发给下方的在右侧；对话中显示为「致 / 来自」某会话的信件，轻点抬头可跳转。iPad 分屏同时打开两个会话时，同一封信的两张信件用一根绳子连起，可以拖动。" = "When sessions send each other messages with SendMessage: a paper kite flies from the sending session to the receiving one; sessions that exchanged messages in the last 15 minutes are connected by a flowing dashed line, on the left of the avatars for messages sent upward and on the right for messages sent downward; in conversations, messages appear as letters \"To\" or \"From\" a session, and tapping the heading jumps to it. When two sessions are open side by side on iPad, both copies of a letter are connected by a rope you can drag.";
 "会话之间用 SendMessage 互发消息时：纸鸢从发信会话飞到收信会话；最近 15 分钟有往来的会话之间用流动的虚线连起，发给上方会话的在头像左侧、发给下方的在右侧；对话中显示为「致 / 来自」某会话的信件，轻点抬头可跳转。会话列表顶部的「协作」可查看当前会话的协作图。" = "When sessions message each other with SendMessage, a kite flies from the sending session to the receiving one. Flowing dashed lines link sessions that exchanged messages in the last 15 minutes: lines to sessions above run along the left of the avatars, and lines to sessions below along the right. In conversations, messages appear as letters to or from a session; tap the heading to jump to it. Tap Collaboration at the top of the session list to see the collaboration map of current sessions.";
 "会话之间的消息" = "Messages Between Sessions";
+"会话使用中" = "In use by a session";
 "会话信息" = "Session Info";
 "会话列表" = "Session List";
 "会话列表和文件侧栏在「项目」中选择一个项目后显示；点击会话或文件会在标签页区域打开，标签页还可以左右、上下分屏。窗口里各栏的宽度、上下的高度都可以直接拖动分隔线调整。" = "The session list and file sidebar appear after you choose a project under Projects. Clicking a session or file opens it in the tab area, where tabs can be split side by side or top to bottom. Drag the dividers to adjust the width of each column and the height of each area.";
@@ -1368,6 +1422,7 @@
 "会话已开但认不出编号" = "Session opened but the number could not be recognized";
 "会话已结束" = "Session ended";
 "会话已结束或没有工作目录" = "The session has ended or has no working directory";
+"会话已结束，无法接力" = "This session has ended and can't be handed off";
 "会话已转到后台运行" = "Session moved to background";
 "会话已静音，未推送到锁屏" = "Session is muted and was not pushed to the Lock Screen.";
 "会话开出来后第一句发 /goal，Claude 围绕目标持续工作，确认达成才停。输入框里写的话接着发。" = "Once the session starts, /goal is sent first; Claude keeps working toward the goal and stops only when it is met. Anything in the input box is sent next.";
@@ -1380,6 +1435,7 @@
 "会话未关闭" = "The session wasn’t closed";
 "会话查看、回复消息、处理确认请求等基础功能不依赖这些技能，不勾选也能正常使用。OpenCode 的接入插件在「插件」页单独管理。" = "Viewing sessions, replying and handling approval requests don't depend on these skills; Kiteline works normally without them. The OpenCode plugin is managed separately on the Plugins page.";
 "会话正在后台运行" = "Session Is Running in the Background";
+"会话正在运行，请等它停下或先中断" = "The session is still running. Wait for it to stop or interrupt it first.";
 "会话没有关掉（可能正在等你确认，或电脑上的窗口没响应），请稍后再试" = "The session didn’t close (it may be waiting for your approval, or the window on your computer isn’t responding). Try again later.";
 "会话浏览器数据" = "Session Browser Data";
 "会话漂在空中" = "Sessions in the air";
@@ -1464,6 +1520,7 @@
 "保存过阵容模板的，点模板一键建群：成员、角色、模型都照模板开好。" = "If you have saved a team template, click it to create the group in one step with the template's members, roles, and models.";
 "保存（Ctrl+S）" = "Save (Ctrl+S)";
 "保存（⌘S）" = "Save (⌘S)";
+"保持开启" = "Keep On";
 "保持联网，模型下载完成后即可使用" = "Stay connected. The model can be used once the download finishes.";
 "保留" = "Keep";
 "信任" = "Trust";
@@ -1489,6 +1546,7 @@
 "修改群名" = "Rename Group";
 "修改花费提醒 / 上限" = "Edit Cost Alert / Cap";
 "修改设备名称" = "Rename Device";
+"借用已经开着的（用完不关）" = "Borrowed an already running one (left on afterwards)";
 "值守 %@" = "On duty: %@";
 "值守电脑" = "On-duty computer";
 "值守电脑不在线" = "On-duty computer offline";
@@ -1579,6 +1637,7 @@
 "全部" = "All";
 "全部 %@ 项任务已完成" = "All %@ tasks are done";
 "全部 %lld" = "All %lld";
+"全部 %lld 段（%@）" = "All %lld (%@)";
 "全部丢弃" = "Discard All";
 "全部任务" = "All Tasks";
 "全部会话" = "All Sessions";
@@ -1589,6 +1648,7 @@
 "全部关闭" = "Close All";
 "全部分支" = "All Branches";
 "全部分支的提交" = "Commits on all branches";
+"全部删除" = "Delete All";
 "全部功能可用，连接电脑后可订阅" = "All features available; subscribe after connecting your computer";
 "全部取消暂存" = "Unstage All";
 "全部复制" = "Copy All";
@@ -1619,17 +1679,21 @@
 "兰亭黑" = "Lanting Hei";
 "兰亭黑-简，清瘦的黑体" = "Lanting Hei, a slim sans-serif";
 "共 %@" = "Total %@";
+"共 %@ · 浏览器数据 %@" = "%@ total · Browser data %@";
 "共 %@ 个" = "%@ total";
 "共 %@ 个会话" = "%@ sessions";
 "共 %@ 个会话 · %@ 次调用" = "%@ sessions · %@ calls";
 "共 %@ 个用例" = "%@ tests in total";
 "共 %@ 项" = "%@ items";
 "共 %@ 项任务，在任务板里查看进度" = "%@ tasks. Track progress on the Task Board";
+"共 %lld 条记录" = "%lld entries in total";
 "共 %lld 项任务，在任务板里查看进度" = "%lld tasks. Track progress on the Task Board";
 "共享" = "Share";
+"共运行 %@" = "ran %@";
 "关" = "Off";
 "关于" = "About";
 "关于 Kiteline" = "About Kiteline";
+"关机" = "Shut down";
 "关键信息" = "Key Info";
 "关闭" = "Close";
 "关闭 %lld 个会话…" = "Close %lld Sessions…";
@@ -1639,6 +1703,9 @@
 "关闭会话将关闭它在电脑上 VS Code 中的标签页（终端中的会话发送 /exit），Claude 随之结束此会话，正在进行的工作会中断。之后可在「历史会话」中恢复" = "Closing the session closes its tab in VS Code on your computer (terminal sessions are sent /exit), and Claude ends the session. Any work in progress will be interrupted. You can resume it later from History.";
 "关闭会话将结束此 %@ 会话，并关闭或归档它在电脑上的窗口，正在进行的工作会中断。之后可在 %@ 中找回" = "Closing the session ends this %@ session and closes or archives its window on your computer. Any work in progress will be interrupted. You can find it again in %@.";
 "关闭免打扰" = "Turn Off Do Not Disturb";
+"关闭全部模拟器？" = "Close all simulators?";
+"关闭全部浏览器和模拟器？" = "Close all browsers and simulators?";
+"关闭全部浏览器？" = "Close all browsers?";
 "关闭其他标签" = "Close Other Tabs";
 "关闭其他标签页" = "Close Other Tabs";
 "关闭其他项目" = "Close Other Projects";
@@ -1647,6 +1714,8 @@
 "关闭后不会再弹这个提示；有未保存的改动时不会关闭。" = "After the window is closed, this prompt won't appear again. Windows with unsaved changes won't be closed.";
 "关闭后不再接入这家 agent，并删除装进它里面的 Kiteline 组件" = "When turned off, Kiteline stops connecting to this agent and removes the Kiteline components installed in it";
 "关闭后仍可在消息的菜单中选择「翻译」。" = "When off, Translate is still available in the message menu.";
+"关闭后台送达插件？" = "Turn off the background delivery plug-in?";
+"关闭后，Claude Code 在 VS Code 等编辑器里弹出的提问和权限确认可能无法在手机上显示，手机上无法作出选择，只能回到电脑上处理；手机发来的消息也要切换到 VS Code 或终端才能送达。建议保持开启。" = "When it's off, questions and permission prompts Claude Code shows in VS Code and other editors may not appear on your phone, so you can't answer them there and have to go back to the computer. Messages from your phone also have to be delivered by switching to VS Code or the terminal. We recommend keeping it on.";
 "关闭当前终端" = "Close Current Terminal";
 "关闭所有 VS Code 窗口后重新打开" = "Close all VS Code windows and reopen them";
 "关闭执行过程" = "Close execution trace";
@@ -1654,6 +1723,7 @@
 "关闭提醒" = "Turn Off Alerts";
 "关闭时不显示屏幕顶部的时间、电量等信息，界面延伸至屏幕顶端。" = "When off, the time, battery level and other status information at the top of the screen are hidden, and the interface extends to the top edge of the screen.";
 "关闭标签页" = "Close Tab";
+"关闭模拟器" = "Close Simulator";
 "关闭此会话？" = "Close this session?";
 "关闭此分屏" = "Close This Pane";
 "关闭没有会话在跑的项目" = "Close Projects Without Running Sessions";
@@ -1663,6 +1733,7 @@
 "关闭详情" = "Close details";
 "关闭这个会话的浏览器？" = "Close this session's browser?";
 "关闭这些窗口" = "Close These Windows";
+"关闭这台模拟器？" = "Close this simulator?";
 "关闭选中的 %lld 个会话？" = "Close %lld selected sessions?";
 "关闭（Esc）" = "Close (Esc)";
 "关闭（不在这一排显示，开了新会话或再打开这个项目时会回来）" = "Close (hides it from this row; it returns when a new session starts or you open the project)";
@@ -1763,6 +1834,7 @@
 "分支与会话" = "Branches & Sessions";
 "分组" = "Group";
 "分配的任务" = "Assigned Task";
+"切到前台的不是这个对话所在的窗口（Grok Build（Cursor）中有几个同名窗口），请关掉多余的窗口后重试" = "The window brought to the front isn't the one with this chat (Grok Build (Cursor) has several windows with the same name). Close the extra windows and try again.";
 "切到这个会话" = "Go to This Session";
 "切到这个项目的标签页" = "Switch to This Project's Tabs";
 "切回经典界面" = "Switch back to the classic layout";
@@ -1809,10 +1881,20 @@
 "删" = "D";
 "删行" = "Lines removed";
 "删除" = "Delete";
+"删除 %lld 个会话的浏览器数据（%@）？" = "Delete browser data of %lld sessions (%@)?";
 "删除 %lld 项？会移到电脑的废纸篓，可以从那里恢复。" = "Delete %lld items? They will be moved to the computer's Trash, where you can restore them.";
+"删除「%@」的 %lld 个会话的浏览器数据（%@）？" = "“%@”: delete browser data for %lld sessions (%@)?";
+"删除「%@」的 %lld 段回放（%@）？" = "“%@”: delete %lld recordings (%@)?";
+"删除「%@」的浏览器数据？" = "Delete browser data of “%@”?";
 "删除「%@」？会移到电脑的废纸篓，可以从那里恢复。" = "Delete “%@”? It will be moved to the computer's Trash, where you can restore it.";
+"删除了 %lld 个会话的浏览器数据，释放 %@" = "Deleted browser data of %lld sessions, freed %@";
+"删除了 %lld 段回放，释放 %@" = "Deleted %lld recordings, freed %@";
+"删除全部 %lld 段回放（%@）？" = "Delete all %lld recordings (%@)?";
+"删除全部回放" = "Delete All Recordings";
 "删除分支…" = "Delete Branch…";
 "删除分支「%@」？" = "Delete branch “%@”?";
+"删除后这些会话的网页登录状态和操作录像不再保留。" = "Website sign-ins and recordings for these sessions will no longer be kept.";
+"删除回放" = "Delete Recordings";
 "删除定时任务" = "Delete Scheduled Task";
 "删除或变更云服务、集群上的资源" = "Deletes or changes cloud or cluster resources";
 "删除所有已完成的待办？" = "Delete all completed to-dos?";
@@ -1828,6 +1910,9 @@
 "删除此定时任务" = "Delete Scheduled Task";
 "删除渠道" = "Delete channel";
 "删除贮藏「%@」？此操作无法撤销。" = "Delete stash “%@”? This cannot be undone.";
+"删除这个会话的浏览器操作录像，登录状态保留" = "Delete this session's browser recordings. Sign-ins are kept.";
+"删除这个会话的浏览器数据" = "Delete this session's browser data";
+"删除这个时间段里全部会话的浏览器数据" = "Delete browser data for every session in this period";
 "删除这个标签组？组里的会话不会关闭，仍在左边的会话列表里。" = "Delete this tab group? Its sessions won't be closed and stay in the session list on the left.";
 "删除这个渠道？保存后机器人断开，已有的对话和工单保留。" = "Delete this channel? The bot will disconnect after saving. Existing conversations and tickets are kept.";
 "删除远端分支" = "Delete Remote Branch";
@@ -1904,6 +1989,8 @@
 "勾选相关聊天记录（已选 %lld 条），会整理进工单交给处理会话；里面的截图一并带上" = "Select the relevant messages (%lld selected). They go into the ticket for the handling session, screenshots included.";
 "勾选要一起协作的会话（至少两个，可以在不同电脑、不同项目），可按电脑、项目筛选；把一个会话拖到另一个会话上也能直接建群。" = "Select the sessions that should work together (at least two; they can be on different computers and in different projects). You can filter by computer or project, or drag one session onto another to create a group directly.";
 "勾选要参与的 Agent，Kiteline 会在你选的电脑和项目里后台为它开一个会话；同一个 Agent 装在多台电脑上时，点进去选电脑。" = "Select the agents to include. Kiteline starts a background session for each one on the computer and in the project you choose; if an agent is installed on several computers, open it to pick one.";
+"包含登录状态、缓存和操作录像；删除后 Agent 再次使用时需要重新登录。" = "Includes sign-ins, cache and recordings. After deletion, agents need to sign in again.";
+"包含登录状态、缓存和操作录像；删除后 Agent 再次使用时需要重新登录。超过 %lld 天没有使用的会自动清理。" = "Includes sign-ins, cache and recordings. After deletion, agents need to sign in again. Data unused for more than %lld days is cleaned up automatically.";
 "北京时间" = "Beijing";
 "区块 %@：%@" = "Hunk %@: %@";
 "升级" = "Upgrade";
@@ -1919,6 +2006,8 @@
 "单指轻点" = "Tap with one finger";
 "单独安装" = "Installed Separately";
 "占得最多的几项" = "Largest Items";
+"占用仍偏高时用：约几秒，标签和分屏会恢复，正在运行的会话不受影响" = "Use when usage stays high: takes a few seconds; tabs and split panes are restored, running sessions are unaffected.";
+"占用空间" = "Storage";
 "卫星" = "Satellites";
 "印地语" = "Hindi";
 "印尼语" = "Indonesian";
@@ -2077,6 +2166,7 @@
 "另有 %lld 项" = "%lld more items";
 "只修改收藏中保存的这一份，原对话不受影响；图片保持不变。" = "Only the copy saved in Favorites is changed. The original conversation is not affected, and images stay as they are.";
 "只列出「%@」上装了的 Agent。" = "Only agents installed on \"%@\" are listed.";
+"只删除浏览器操作的录像，登录状态保留。正在录制的那一段不受影响。" = "Only browser recordings are deleted; sign-ins are kept. A recording in progress is not affected.";
 "只包括 Claude 用编辑工具改动的文件；在命令行中改动的（脚本生成、sed、Git 操作等）不在其中。撤回前会把这些文件现在的样子另存一份，可以还原。" = "Only files Claude changed with its edit tools are included; changes made on the command line (generated by scripts, sed, Git operations, etc.) are not. The current versions are saved before undoing, so you can restore them.";
 "只发给 %@" = "Only to %@";
 "只排查、不动手" = "Investigates, never changes anything";
@@ -2121,9 +2211,11 @@
 "可清" = "Can be cleared";
 "可用 %@" = "Available %@";
 "可用 %@，共 %@" = "%@ available of %@";
+"可用内存 %@ / %@" = "Memory free %@ / %@";
 "可用内存不够开新的（%@ MB）" = "Not enough free memory to start another (%@ MB)";
 "可用内存不够（剩 %@ MB，再开一台约要 %@ MB，至少要留 %@ MB）" = "Not enough free memory (%@ MB left; another one needs about %@ MB and %@ MB must stay free)";
 "可用内存不够，正在关掉一台空着的模拟器" = "Not enough free memory; shutting down an idle simulator";
+"可用内存不足" = "low memory";
 "可用内存不足（%@ MB）" = "Not enough available memory (%@ MB)";
 "可能停滞" = "Possibly Stalled";
 "可能停滞：" = "Possibly stalled:";
@@ -2160,6 +2252,7 @@
 "合并冲突" = "Merge Conflicts";
 "合并到工单 %@：%@" = "Merged into ticket %@: %@";
 "合并到当前分支" = "Merge into Current Branch";
+"合计 CPU %@ · 内存 %@" = "Total CPU %@ · Memory %@";
 "同 iPhone · %@" = "Same as iPhone · %@";
 "同一 Wi-Fi 下免费" = "Free on the Same Wi-Fi";
 "同一 Wi-Fi 的人用浏览器就能查看这个会话" = "Anyone on the same Wi-Fi can view this session in a browser";
@@ -2167,6 +2260,7 @@
 "同事" = "Teammate";
 "同名文件过多" = "Too many files with the same name";
 "同时最多几位客服在回复" = "Maximum number of support agents replying at once";
+"同机型 %lld 台" = "%lld of this model";
 "同样反馈" = "Also reported";
 "同步插件到远端失败，远端照用内置插件" = "Couldn't sync plugins to the remote host; it will keep using the built-in plugins";
 "名" = "R";
@@ -2195,6 +2289,7 @@
 "后台运行设置" = "Background Run Settings";
 "后台运行：已开启" = "Background: On";
 "后台送达插件" = "Background delivery plugin";
+"后台送达插件已关闭，这次确认的内容无法在这里显示。请到运行这个会话的电脑上（VS Code 或终端窗口）处理，或在 Kiteline 电脑端的设置中开启「安装后台送达插件」。" = "The background delivery plug-in is turned off, so this confirmation can't be shown here. Handle it on the computer running this session (in VS Code or the terminal window), or turn on \"Install background delivery plug-in\" in Kiteline's settings on the computer. ";
 "后台送达（Claude Code 插件）" = "Background delivery (Claude Code plugin)";
 "后端" = "Backend";
 "后端 · 受阻：缺少服务器地址" = "Backend · Blocked: missing server address";
@@ -2225,6 +2320,7 @@
 "启动" = "Start";
 "启动 %@ 失败：%@" = "Failed to start %@: %@";
 "启动中" = "Starting…";
+"启动以来最高" = "Peak since launch";
 "启动失败" = "Failed to start";
 "启动失败：%@" = "Failed to start: %@";
 "启用" = "Enable";
@@ -2352,6 +2448,7 @@
 "在 iPhone 上打开 Kiteline，扫描二维码或输入配对码。10 分钟内有效，仅可使用一次。" = "Open Kiteline on your iPhone and scan the QR code or enter the pairing code. Valid for 10 minutes, single use only.";
 "在 iPhone 的「Watch」App 中完成配对后，即可在手表上安装 Kiteline。" = "After you pair in the “Watch” app on iPhone, you can install Kiteline on your watch.";
 "在「%@」上" = "On \"%@\"";
+"在「%@」上找不到这个项目的目录：两台电脑要能看到同一份文件（例如都挂载了同一台电脑的文件夹）" = "Couldn't find this project's folder on \"%@\". Both computers need access to the same files (for example, both mounting the same computer's folder).";
 "在「%@」上新建终端" = "New Terminal on “%@”";
 "在「%@」上浏览任意文件夹" = "Browse any folder on \"%@\"";
 "在「%@」上选择任意文件夹，在其中新建会话" = "Choose any folder on “%@” and start a session there";
@@ -2595,6 +2692,8 @@
 "安全软件提示" = "Security software";
 "安卓手机" = "Android Phone";
 "安卓模拟器" = "Android Emulator";
+"安卓模拟器可以再开" = "Android emulators: capacity available";
+"安卓模拟器需要排队" = "Android emulators: queue";
 "安卓模拟器（AVD）" = "Android Emulator (AVD)";
 "安卓：微信扫码，打开 Kiteline 小程序" = "Android: scan with WeChat to open the Kiteline Mini Program";
 "安装" = "Install";
@@ -2746,6 +2845,7 @@
 "对计划提意见" = "Comment on Plan";
 "对话" = "Conversation";
 "对话不丢，Agent 重新读取设置和技能（如 Kiteline 浏览器）；正在工作的等这一轮做完" = "The conversation is kept, and the agent reloads its settings and skills (such as the Kiteline browser). Busy sessions restart after the current turn.";
+"对话与数据（在用）" = "Conversations and data (in use)";
 "对话中" = "In conversation";
 "对话中你一侧显示的头像和名字，手机与 Mac 共用。默认使用此 Mac 账户的头像和用户名；名字留空时使用 Mac 用户名。" = "The avatar and name shown for you in conversations are shared between your phone and Mac. By default, the avatar and user name of this Mac account are used. If the name is left blank, the Mac user name is used.";
 "对话中你一侧显示的头像和名字，手机与电脑共用。名字留空时使用电脑的用户名。" = "The avatar and name shown on your side of conversations, shared by your phone and computer. If the name is empty, your computer’s user name is used.";
@@ -2816,6 +2916,7 @@
 "局域网直连电脑" = "Direct Local Network Connection";
 "局域网：手机与 Mac 连接同一 Wi-Fi 时，选择「局域网」地址。" = "Local network: When your phone and Mac are on the same Wi-Fi network, choose the local network address.";
 "局域网：手机与电脑连接同一 Wi-Fi 时，选择「局域网」地址。" = "Local network: when your phone and computer are on the same Wi-Fi, choose a “Local Network” address.";
+"屏幕上没显示的对话先放掉消息，再打开时照常载入；正在看的不受影响" = "Unloads conversations not on screen; they load again when opened. What you are viewing is unaffected.";
 "屏幕常亮" = "Keep Screen On";
 "屏幕自动锁定" = "Auto Screen Lock";
 "展开" = "Expand";
@@ -2828,6 +2929,7 @@
 "展开小窗" = "Show Mini View";
 "展开文件侧栏" = "Show File Sidebar";
 "展开浏览器小窗" = "Show Browser View";
+"展开调度日志" = "Show Dispatch Log";
 "岩灰" = "Slate";
 "工作中" = "Working";
 "工作中 · %@" = "Working · %@";
@@ -2903,7 +3005,9 @@
 "已互联 · 经 Kiteline 中继" = "Linked · via Kiteline relay";
 "已交付 · %@" = "Delivered · %@";
 "已交付，待发版" = "Delivered, awaiting release";
+"已交接回 %@，它会先读中间的交接记录再接着做" = "Handed back to %@. It will read the notes from in between, then continue";
 "已交给 %@ 接着做" = "Handed off to %@";
+"已交给 %@ 接着做，它会先读交接记录、检查项目现状" = "Handed off to %@. It will read the handoff notes and check the project before continuing.";
 "已交给 %@，它会先读交接记录、检查项目现状再接着做" = "Handed off to %@. It will read the handoff notes and check the project before continuing";
 "已使用传入的版本" = "Used the incoming version";
 "已使用当前分支的版本" = "Used the current branch's version";
@@ -2958,6 +3062,8 @@
 "已创建：%@" = "Created: %@";
 "已初始化 Git 仓库" = "Git repository initialized";
 "已删除" = "Deleted";
+"已删除 %lld 个会话的浏览器数据，释放 %@" = "Deleted browser data of %lld sessions, freed %@";
+"已删除 %lld 段回放，释放 %@" = "Deleted %lld recordings, freed %@";
 "已删除分支「%@」" = "Deleted branch “%@”";
 "已删除标签" = "Tag deleted";
 "已删除贮藏" = "Stash deleted";
@@ -3084,6 +3190,8 @@
 "已就绪" = "Ready";
 "已就绪，由电脑本机 Fun-ASR-Nano 模型离线转写" = "Ready. Transcribed offline by the Fun-ASR-Nano model on this computer.";
 "已应用贮藏" = "Stash applied";
+"已开 %lld" = "%lld open";
+"已开 %lld / %lld" = "Open %lld / %lld";
 "已开启" = "On";
 "已开启 · 虚拟屏幕中有 %lld 个窗口" = "On · %lld windows on the virtual screen";
 "已开启。VS Code 设置中 window.dialogStyle 为 %@，对话框无法读取；会话「仍在别处打开」时照常自动接管" = "On. window.dialogStyle is set to %@ in VS Code settings, so dialogs can’t be read; sessions “still open somewhere else” are still taken over automatically";
@@ -3142,6 +3250,8 @@
 "已提交，感谢反馈。我们会根据反馈优先接入更多 Agent。" = "Submitted. Thank you — your feedback helps us decide which agents to support next.";
 "已提意见" = "Commented";
 "已撤回 %lld 个文件" = "Reverted %lld files";
+"已收回" = "Taken back";
+"已收回 · %@后关机" = "Taken back · shuts down in %@";
 "已收藏" = "Added to Favorites";
 "已改好，等你看一眼" = "Done, take a look";
 "已放弃" = "Aborted";
@@ -3152,6 +3262,7 @@
 "已新建任务" = "New task created";
 "已新建会话" = "New session created.";
 "已新建工作树" = "Worktree created";
+"已新开会话，它会先读一遍内容，再等你安排" = "New session started. It will read the content first, then wait for you";
 "已是最新版本" = "You're Up to Date";
 "已暂停" = "Paused";
 "已暂停处理会话" = "Handling session paused";
@@ -3230,6 +3341,7 @@
 "已跳过" = "Skipped";
 "已转 %lld 个；%lld 个正在处理，请这一轮完成后再转" = "Moved %lld; %lld are busy, convert them after the current turn finishes";
 "已转到后台运行" = "Moved to the background";
+"已载入的对话" = "Loaded conversations";
 "已达到分屏数量上限" = "Maximum number of panes reached.";
 "已达每日上限 %@，手机发送消息需再次确认" = "Daily cap of %@ reached. Sending messages from your phone requires confirmation.";
 "已运行" = "Uptime";
@@ -3287,6 +3399,7 @@
 "布局已保存，状态栏或图标栏上的「布局」按钮可随时调整" = "Layout saved. You can change it anytime with the Layout button in the status bar or icon column";
 "布局：会话列表、文件侧栏放在哪边" = "Layout: where to place the session list and file sidebar";
 "布局：调整各个板块的位置" = "Layout: arrange the areas of the window";
+"带着内容新开会话" = "New session with this content";
 "带着工单内容开一个新的处理会话" = "Open a new handling session with the ticket details";
 "帮助" = "Help";
 "帮助改进 Kiteline" = "Help improve Kiteline";
@@ -3353,10 +3466,15 @@
 "开始组队" = "Build a Team";
 "开始说话" = "Start speaking";
 "开放平台 → 企业自建应用 → 添加「机器人」能力，事件用长连接接收" = "Open Platform → Custom app → Add Bot capability, receive events over a persistent connection";
+"开机" = "Booting";
 "开机失败" = "Failed to boot";
+"开机完成" = "Booted";
+"开机完成（%@）" = "Booted (%@)";
 "开机时自动启动 Kiteline" = "Start Kiteline Automatically at Startup";
 "开机自动启动" = "Launch at Login";
 "开源许可" = "Open Source Licenses";
+"开着，不在调度中" = "Running, not managed";
+"开着，空闲" = "Running, idle";
 "开通方式" = "How to Activate";
 "开通远程访问" = "Enable Remote Access";
 "引用" = "Quote";
@@ -3481,6 +3599,7 @@
 "恢复内置版本" = "Restore Built-in Version";
 "恢复后自动继续" = "Continue Automatically After Reset";
 "恢复失败" = "Failed to Restore";
+"恢复它自己的会话接着做，中间的内容整理好带给它" = "Resumes its own session, with notes on what happened in between";
 "恢复对话" = "Resume Conversation";
 "恢复并删除" = "Pop (Apply and Delete)";
 "恢复最近的贮藏" = "Pop Latest Stash";
@@ -3551,6 +3670,7 @@
 "所需组件都已安装" = "All required components are installed";
 "手写与艺术" = "Handwriting & Art";
 "手动" = "Manual";
+"手动关闭" = "closed manually";
 "手动添加" = "Add Manually";
 "手动输入地址" = "Enter Address Manually";
 "手札体" = "Shouzha";
@@ -3633,6 +3753,8 @@
 "打开文件" = "Open File";
 "打开文件、Git 与会话" = "Open Files, Git, and Sessions";
 "打开文件解决冲突" = "Open File to Resolve";
+"打开浏览器" = "Opened browser";
+"打开浏览器（排队 %@）" = "Opened browser (queued %@)";
 "打开电脑上的 Kiteline，进入「手机访问」，在手机上输入其中的 6 位配对码，或扫描二维码。" = "Open Kiteline on your computer, go to “Phone Access”, then enter the 6-digit code on your phone or scan the QR code.";
 "打开电脑上的一个项目文件夹，选择 Agent，开始第一个任务。" = "Open a project folder on your computer, choose an agent, and start your first task.";
 "打开电脑上的文件夹" = "Open a Folder on Computer";
@@ -3647,6 +3769,7 @@
 "打开设置" = "Open Settings";
 "打开该会话并定位到原消息" = "Open the session and go to the original message.";
 "打开这个会话" = "Open This Session";
+"打开这个浏览器的窗口" = "Open this browser's window";
 "打开配置文件" = "Open Configuration File";
 "打开链接" = "Open Link";
 "打开项目" = "Open Project";
@@ -3683,6 +3806,7 @@
 "找不到叫「%@」的设备（可用：%@）" = "No device named “%@” (available: %@)";
 "找不到电脑「%@」" = "Computer '%@' not found";
 "找不到空着的模拟器端口（5554～5682 都被占了）" = "No free emulator port (5554–5682 are all in use)";
+"找不到要交接回的会话" = "Couldn't find the session to hand back to";
 "找不到这个 Grok Build（Cursor）对话，它可能已经关闭" = "Can't find this Grok Build (Cursor) chat. It may have been closed.";
 "找不到这个 VS Code 窗口，可能已经关闭" = "Couldn't find this VS Code window. It may already be closed";
 "找不到这个 VS Code 窗口，请在电脑上处理" = "Couldn’t find this VS Code window. Please handle it on the computer";
@@ -3718,6 +3842,8 @@
 "把当前分支「%@」变基到「%@」上？当前分支的提交会被改写。" = "Rebase the current branch “%@” onto “%@”? Its commits will be rewritten.";
 "把提交推送到远端仓库或发布出去" = "Pushes commits to a remote or publishes a release";
 "把第 %lld 轮开始后 Claude 改动的文件恢复到这一轮开始前的样子：" = "Restore the files Claude changed from turn %lld onward to how they were before that turn:";
+"把这个会话的内容交给另一个 Agent，原会话不变" = "Give this session's content to another agent; this session stays as is";
+"把这个会话的内容整理好交给新会话：改过的文件、任务清单、目录现状和对话。原会话保持不变，新会话先读一遍，再等你安排。" = "The new session gets organized notes from this one: changed files, task list, folder status and the conversation. This session stays as is; the new one reads the notes first, then waits for you.";
 "抓取网页" = "Pages fetched";
 "报告受阻" = "Reported blocked";
 "报告问题" = "Report a Problem";
@@ -3757,6 +3883,7 @@
 "拖动调整流程图和对话的高度" = "Drag to resize the flow chart and conversation";
 "拖动调整终端列表宽度" = "Drag to resize the terminal list";
 "拖动调整终端高度" = "Drag to resize the terminal";
+"拖动调整调度日志的高度" = "Drag to resize the dispatch log";
 "拣选到当前分支" = "Cherry-Pick onto Current Branch";
 "拷贝" = "Copy";
 "拷贝 Git 输出" = "Copy Git Output";
@@ -3827,6 +3954,7 @@
 "换一个目标" = "Change Goal";
 "换一句" = "Another line";
 "换上新版本失败：%@" = "Couldn't switch to the new version: %@";
+"换个 Agent 接力" = "Hand Off to Another Agent";
 "换个关键词试试。" = "Try a different keyword.";
 "换了新连接" = "Replaced by a new connection";
 "换值守电脑" = "Switch on-duty computer";
@@ -3844,6 +3972,7 @@
 "排在所有列表的最上面，关闭会话时自动取消" = "Shown at the top of every list; removed when the session is closed";
 "排序" = "Sort";
 "排查结论 · 仅团队可见" = "Findings · Team only";
+"排队 %lld" = "Queued %lld";
 "排队中 %@ 条" = "%@ queued";
 "排队中，Claude 完成当前这一步后会读到" = "Queued — Claude will read this after the current step";
 "探索" = "Explore";
@@ -3857,6 +3986,7 @@
 "接入机器人" = "Connect a bot";
 "接入渠道（直连免费）" = "Connect channel (direct connection, free)";
 "接入的机器人、各自服务的项目" = "Connected bots and the projects they serve";
+"接力失败" = "Handoff failed";
 "接口不可用或连接中断" = "the API was unavailable or the connection dropped";
 "接口不存在" = "Endpoint doesn’t exist.";
 "接口与数据表" = "API and database tables";
@@ -3869,6 +3999,7 @@
 "接待与建单" = "Chats & tickets";
 "接待话术" = "Reply templates";
 "接待话术：改欢迎语、兜底话术和问题处理好后告诉提问人的话。" = "Replies: edit the welcome message, the fallback reply and the message customers get when an issue is resolved.";
+"接手的会话还在启动，请稍后再试" = "The session that took over is still starting. Try again shortly";
 "接着做这条待办：%@" = "Continue with this to-do: %@";
 "接着打开没成功" = "Failed to reopen";
 "接管" = "Take Over";
@@ -3999,6 +4130,7 @@
 "收到此通知（并听到提示音）即表示提醒通道正常。点击可展开面板。" = "If you received this notification and heard the sound, alerts are working. Click to open the panel.";
 "收到，我们正在处理，请稍候。" = "Got it. We are working on it, please wait a moment.";
 "收到，稍后由同事回复您。" = "Got it. A colleague will reply to you shortly.";
+"收回后没有会话接手" = "no session picked it up";
 "收回左侧栏中显示" = "Show in the left sidebar again";
 "收藏" = "Favorites";
 "收藏的内容" = "Favorite content";
@@ -4017,6 +4149,7 @@
 "收起浏览器小窗" = "Hide Browser View";
 "收起终端" = "Hide Terminal";
 "收起设备、项目筛选" = "Collapse device and project filters";
+"收起调度日志" = "Hide Dispatch Log";
 "改" = "Changes";
 "改|实现|开发|修复|编写|写|重构|补上|加上|新增|更新|迁移|implement|fix|refactor|write|add\\b|update|migrat|build" = "改|实现|开发|修复|编写|写|重构|补上|加上|新增|更新|迁移|implement|fix|refactor|write|add\\b|update|migrat|build";
 "改为并排对比" = "Show Side by Side";
@@ -4058,6 +4191,7 @@
 "放到顶上那一排" = "Add to the Top Row";
 "放在" = "Location";
 "放大" = "Zoom In";
+"放大 %@" = "Enlarge %@";
 "放大 / 缩小" = "Zoom in / out";
 "放大字号" = "Increase Font Size";
 "放大时间轴" = "Zoom in timeline";
@@ -4074,6 +4208,7 @@
 "放弃这条待办？" = "Discard this to-do?";
 "放弃这次操作？仓库会回到开始之前的状态。" = "Abort this operation? The repository will return to its state before it started.";
 "放弃这段录音" = "Discard This Recording";
+"放掉了 %lld 个会话的消息，占用没有明显下降（%lld MB）：其余是界面和峰值后系统没收回的，重新启动可以放掉" = "Unloaded %lld conversations, but usage barely dropped (%lld MB): the rest is the interface and memory not reclaimed after a peak. Restarting frees it.";
 "放置于此" = "Drop Here";
 "放进输入框" = "Insert into Input Field";
 "故障，正在恢复" = "Fault detected, recovering";
@@ -4094,6 +4229,7 @@
 "数据迁移" = "Data migration";
 "整个会话" = "Full Session";
 "整个应用" = "Whole App";
+"整理交接内容失败：%@" = "Couldn't prepare the handoff notes: %@";
 "整理进工单，交给处理会话" = "Added to the ticket for the handling session";
 "文" = "Text";
 "文件" = "Files";
@@ -4298,6 +4434,7 @@
 "无法连接远端仓库：请检查这台电脑的网络" = "Couldn't reach the remote repository. Check this computer's network.";
 "无法连接：%@" = "Couldn't connect: %@";
 "无法连接：%@。需确保可在终端中免密 ssh 登录（BatchMode）。" = "Can’t connect: %@. Make sure you can sign in over ssh from Terminal without a password (BatchMode).";
+"无界面浏览器，没有开放调试端口，看不到画面" = "Headless browser without a debugging port, so there is no live view";
 "无符合条件的项目。" = "No matching projects.";
 "无费率数据的模型仅统计 token：%@" = "Models without rate data count tokens only: %@";
 "无需电脑，音色较为机械" = "Works without a computer. Voice sounds more mechanical.";
@@ -4469,6 +4606,7 @@
 "最新截图" = "Latest Screenshot";
 "最新版本：%@。" = "Latest version: %@.";
 "最近" = "Recent";
+"最近 %@" = "last %@";
 "最近 %@ 天" = "Last %@ days";
 "最近 %@ 次 · %@ 次通过" = "Last %@ runs · %@ passed";
 "最近 %lld 天" = "Last %lld Days";
@@ -4567,8 +4705,10 @@
 "未开启：手机仅能在同一 Wi-Fi 下连接" = "Off. Your phone can only connect on the same Wi-Fi network.";
 "未开启：电脑重启后需手动打开 Kiteline，手机才能连接" = "Off. After your computer restarts, Kiteline must be opened manually before your phone can connect.";
 "未开始" = "Not started";
+"未开机" = "Off";
 "未开通" = "Not active";
-"未找到 %@ 中打开「%@」的窗口" = "Couldn’t find a “%@” window open in %@";
+"未归属会话" = "No session";
+"未找到 %@ 中打开「%@」的窗口" = "Couldn’t find a %@ window with “%@” open";
 "未找到 Kiteline 后台" = "Kiteline Service Not Found";
 "未找到 VS Code 命令行（code）" = "VS Code command line (code) not found.";
 "未找到「%@」" = "“%@” not found.";
@@ -4619,6 +4759,7 @@
 "未能将消息粘贴进 VS Code 的输入框" = "Couldn’t paste the message into the VS Code input box.";
 "未能将消息粘贴进 VS Code 的输入框（电脑前台被「%@」占用），消息未发送" = "Couldn’t paste the message into the VS Code input box (“%@” was in front on the computer). The message wasn’t sent.";
 "未能将消息粘贴进 VS Code 的输入框，消息未发送" = "Couldn’t paste the message into the VS Code input box. The message wasn’t sent.";
+"未能恢复原会话" = "Couldn't resume the original session";
 "未能查到（网络不通或代理不可用）" = "Not found (network unreachable or proxy unavailable)";
 "未能点到 VS Code 菜单中的「文件 → 关闭编辑器」。为避免关错，会话未关闭，请在 VS Code 中关闭该会话的标签页" = "Couldn't click “File → Close Editor” in the VS Code menu. To avoid closing the wrong tab, the session was not closed. Close its tab in VS Code.";
 "未能识别，请重新说一遍" = "Couldn't recognize speech. Please say it again.";
@@ -4676,6 +4817,7 @@
 "本机检测到的 Agent" = "Agents Found on This Computer";
 "本机的小程序入口没有开启" = "This computer's Mini Program gateway is off";
 "本机的小程序入口没有开启，无法经中继添加；请填对方电脑的地址" = "This computer's Mini Program gateway is off, so it cannot add through the relay. Enter the other computer's address.";
+"本机监视进程" = "Local monitor";
 "本机证书尚未就绪，请确认「手机访问」已开启" = "This computer's certificate isn't ready. Make sure Phone Access is on.";
 "本机识别不可用" = "On-device recognition is unavailable.";
 "本机语音识别模型加载失败" = "Failed to load the on-device speech recognition model.";
@@ -4739,6 +4881,7 @@
 "查看全部" = "View All";
 "查看全部历史会话" = "View All Past Sessions";
 "查看全部历史会话（共 %@ 个）" = "View All Past Sessions (%@)";
+"查看全部调度日志" = "View the full dispatch log";
 "查看如何在电脑上安装 Kiteline" = "See how to install Kiteline on your computer";
 "查看完整计划" = "View Full Plan";
 "查看完整记录" = "View Full Transcript";
@@ -4834,6 +4977,7 @@
 "模拟免费版（开发用）" = "Simulate Free Plan (Development)";
 "模拟器" = "Simulators";
 "模拟器不支持这个操作：%@" = "Not supported on simulators: %@";
+"模拟器已开满或内存不足，排队等待" = "Simulators full or low memory, queued";
 "模拟器已开满（%@/%@ 台在用）" = "All simulators in use (%@/%@)";
 "模拟器进程退出了（见 %@）" = "The emulator process exited (see %@)";
 "横屏时只能左右分屏" = "In landscape, panes can only be split side by side.";
@@ -4862,8 +5006,12 @@
 "正在为 VS Code 安装 Remote-SSH 扩展，安装后将打开项目窗口并恢复对话" = "Installing the Remote-SSH extension for VS Code. Once it's installed, the project window will open and the conversation will resume.";
 "正在为 VS Code 安装 Remote-SSH 扩展，安装后将打开项目窗口并新建会话" = "Installing the Remote-SSH extension for VS Code. Once it's installed, the project window will open and a new session will start.";
 "正在为 VS Code 安装 Remote-SSH 扩展，安装后将打开项目窗口并自动提交" = "Installing the Remote-SSH extension for VS Code. The project window will open and the message will be submitted once it's installed.";
+"正在交接回 %@，整理中间的内容…" = "Handing back to %@: preparing what happened in between…";
+"正在交给 %@，整理交接记录并启动…" = "Handing off to %@: preparing notes and starting…";
 "正在从电脑取回「%@」…" = "Fetching “%@” from your computer…";
 "正在从电脑取回「%@」… %@%%" = "Fetching “%@” from your computer… %@%%";
+"正在使用" = "In use";
+"正在使用的浏览器不受影响。删除后这些会话的网页登录状态和操作录像不再保留。" = "Browsers in use are not affected. Sign-ins and recordings of these sessions will no longer be kept.";
 "正在保存…" = "Saving…";
 "正在做：%@" = "Now: %@";
 "正在全屏播放" = "Playing in full screen";
@@ -4902,9 +5050,13 @@
 "正在对话" = "Conversing";
 "正在工作" = "Working";
 "正在工作…" = "Working…";
+"正在带着内容新开会话：%@…" = "Starting a new session with this content: %@…";
 "正在应用" = "Applying";
 "正在开处理会话" = "Opening the handling session";
+"正在开机" = "Booting";
+"正在开机…" = "Booting…";
 "正在开机（%@）……" = "Booting (%@)…";
+"正在录制" = "recording";
 "正在恢复" = "Popping";
 "正在恢复 %@" = "Resuming %@";
 "正在恢复会话" = "Resuming the session";
@@ -4925,6 +5077,7 @@
 "正在接待 %lld" = "Serving %lld";
 "正在接待 %lld · 刚打开窗口 %lld" = "Serving %lld · Just opened window %lld";
 "正在接待 · %lld" = "Serving · %lld";
+"正在接管" = "In control";
 "正在推送" = "Pushing";
 "正在推送并发起合并请求" = "Pushing and creating pull request…";
 "正在提交" = "Committing";
@@ -4983,6 +5136,7 @@
 "正在读取电脑上的会话和 Agent…" = "Loading sessions and agents from your computers…";
 "正在读取设置…" = "Loading settings…";
 "正在读取项目…" = "Loading Projects…";
+"正在调用 %@" = "Calling %@";
 "正在贮藏" = "Stashing";
 "正在跳过" = "Skipping";
 "正在转写…" = "Transcribing…";
@@ -5002,6 +5156,7 @@
 "正在连接中继…" = "Connecting to relay…";
 "正在连接浏览器画面…" = "Connecting to the browser view…";
 "正在连接电脑…" = "Connecting to computer…";
+"正在连接画面…" = "Connecting…";
 "正在送达 %@" = "Delivering to %@";
 "正在逐项检测…" = "Checking each item…";
 "正在通过 ssh 连接 %@…" = "Connecting to %@ over ssh…";
@@ -5089,6 +5244,7 @@
 "每位提问人一段独立的对话。客服自动回复，你可以随时插话；需要你处理的对话排在最前面。" = "Each customer has their own conversation. Support replies automatically and you can step in at any time; conversations that need you are listed first.";
 "每分钟调用" = "Calls / min";
 "每台已配对的手机都有独立的密钥。如手机丢失或不再使用，可在此停用：密钥将失效、连接断开，并停止向其推送。" = "Each paired phone has its own key. If a phone is lost or no longer in use, revoke it here: its key stops working, the connection is closed, and notifications to it stop.";
+"每台电脑上已有的浏览器和模拟器" = "Browsers and simulators on each computer";
 "每台电脑的设置各管各的" = "Each computer has its own settings";
 "每台设备拥有独立的密钥。如手机丢失，可在此处（或电脑上 Kiteline 的设备列表）停用。" = "Each device has its own key. If a phone is lost, you can revoke it here or from the device list in Kiteline on your computer.";
 "每天" = "Daily";
@@ -5124,6 +5280,7 @@
 "没听清，请再说一遍" = "Couldn't catch that. Please try again.";
 "没建成" = "Not established";
 "没开起来" = "Failed to open";
+"没打开网页，空着没用" = "No page opened, sitting unused";
 "没找到名叫 %@ 的%@" = "Not found: %@ (%@)";
 "没找到对话的滚动区" = "Conversation scroll view not found.";
 "没找到这个验证码：请确认对方电脑的「手机访问」页正显示这个码，且对方开着远程访问" = "No computer found for this code. Make sure the other computer's Phone page is showing this code and Remote Access is on.";
@@ -5134,6 +5291,7 @@
 "没有任务 %@" = "No task %@";
 "没有任务 %@（任务没有加上）" = "No task %@ (the task was not added)";
 "没有会话" = "No Sessions";
+"没有会话在用" = "No session using it";
 "没有写入 %@ 的权限，请手动下载安装" = "No permission to write to %@. Download and install manually.";
 "没有写入「%@」的权限" = "No permission to write to \"%@\"";
 "没有写入「%@」的权限，请手动安装" = "No permission to write to “%@”. Install the update manually";
@@ -5146,14 +5304,20 @@
 "没有匹配的文件夹" = "No matching folders";
 "没有匹配的项目" = "No Matching Projects";
 "没有叫「%@」的查询。可用的：%@" = "No query named '%@'. Available: %@";
+"没有可交接的内容" = "Nothing to hand off";
+"没有可以删除的回放" = "No recordings to delete";
+"没有可以删除的浏览器数据" = "No browser data to delete";
 "没有可以贮藏的改动" = "No changes to stash";
 "没有可在后台运行 Claude Code 的电脑（Windows 电脑暂不支持）。" = "No computer can run Claude Code in the background (Windows computers are not supported yet).";
+"没有可接力的其他 Agent" = "No other agent can take over";
 "没有可提交的改动" = "Nothing to commit";
 "没有可添加的内容" = "Nothing to add.";
+"没有可用的 Agent" = "No agents available";
 "没有可用的地址" = "No address available";
 "没有可用的推送订阅" = "No push subscription available.";
 "没有可用的更新" = "No Updates Available";
 "没有可用的网络地址" = "No network address available.";
+"没有可释放的对话，占用 %lld MB：其余是界面和峰值后系统没收回的，重新启动可以放掉" = "No conversations to unload; using %lld MB. The rest is the interface and memory not reclaimed after a peak. Restarting frees it.";
 "没有回应" = "No response";
 "没有在线的电脑" = "No computers are online";
 "没有在跑的会话，电脑上也没有能在后台开会话的 Agent" = "No running sessions, and no agent on your computers can start a background session";
@@ -5177,7 +5341,9 @@
 "没有权限读取该目录" = "You don't have permission to read this folder.";
 "没有活动中的项目" = "No active projects";
 "没有测试报告，不能进待发版" = "No test report; can't move to awaiting release";
+"没有浏览器数据" = "No browser data";
 "没有生效：%@" = "Not applied: %@";
+"没有用过" = "Never used";
 "没有空着的%@可用（都在用，或还没建）" = "No idle %@ available (all in use, or none created yet)";
 "没有符合「%@」的%@" = "No matches for “%@” in %@";
 "没有符合条件的对话" = "No matching conversations";
@@ -5187,6 +5353,7 @@
 "没有第 %@ 条收藏" = "There is no favorite number %@";
 "没有等待确认的计划" = "No plan awaiting confirmation";
 "没有结果" = "No Results";
+"没有被回收，不在调度中 · %@" = "Not reclaimed, not managed · %@";
 "没有记录到错误" = "No errors recorded";
 "没有运行中的会话" = "No Running Sessions";
 "没有运行中的会话。在 VS Code 中打开 Claude Code，或在终端运行 claude。" = "No sessions are running. Open Claude Code in VS Code, or run claude in Terminal.";
@@ -5260,10 +5427,14 @@
 "浏览 · 搜索 · 恢复" = "Browse · Search · Resume";
 "浏览器" = "Browser";
 "浏览器启动后退出了（退出码 %@）" = "Browser exited after starting (exit code %@)";
+"浏览器实时画面" = "Live browser view";
 "浏览器实时画面：%@" = "Live browser view: %@";
+"浏览器已开满，排队等待" = "Browsers full, queued";
 "浏览器已满，排队超时" = "Browser is full; queue timed out";
 "浏览器开在你操作的电脑上，但 Kiteline 还没接通到它的通道" = "The browser is open on the computer you’re using, but Kiteline hasn’t connected to its channel yet.";
 "浏览器操作回放" = "Browser Action Replay";
+"浏览器数据共 %@，其中 %@ 没有在使用，可以删除" = "Browser data totals %@; %@ is not in use and can be deleted";
+"浏览器正在使用，先关闭它才能删除" = "The browser is in use. Close it before deleting.";
 "浏览器没有产出截图（%@）" = "The browser did not produce a screenshot (%@)";
 "浏览器没有响应：%@" = "Browser isn’t responding: %@";
 "浏览器没有起来" = "Browser didn’t start";
@@ -5317,6 +5488,7 @@
 "添加规则" = "Add rule";
 "添加设备" = "Add Device";
 "添加设备 / Agent" = "Add Computer / Agent";
+"清单" = "Inventory";
 "清单里的 id（%@）和目录名不一致" = "The id in the manifest (%@) doesn't match the folder name";
 "清屏" = "Clear";
 "清理" = "Clear";
@@ -5348,6 +5520,7 @@
 "演示模式不显示电脑上的头像。连接你的电脑后，可选择电脑账户头像或系统内置头像。" = "Demo mode does not show avatars from your computer. After you connect your computer, you can choose the computer account avatar or a built-in system avatar.";
 "演示模式使用示例数据，不连接任何电脑。退出后将返回配对页，可连接你的电脑。" = "Demo mode uses sample data and does not connect to any computer. Exit demo mode to return to pairing, where you can connect your computer.";
 "演示模式：使用示例数据，未连接电脑。可在设置中退出" = "Demo mode: showing sample data, not connected to a computer. You can exit in Settings.";
+"点「确认」等同于在那台电脑上直接按回车（选中默认选项）。" = "Choosing Confirm is the same as pressing Return on that computer (it picks the default option).";
 "点一个 Agent 设置群负责人、角色、职责、模型、思考强度，点「确定」才生效。" = "Click an agent to set the group lead, role, duty, model, and thinking effort. Changes apply only after you click OK.";
 "点人物或名字，选择私聊对象" = "Click a character or name to chat";
 "点击" = "Click";
@@ -5392,6 +5565,9 @@
 "现在处理" = "Handle Now";
 "现在安装吗？[Y/n] " = "Install now? [Y/n] ";
 "现在开始" = "Start Now";
+"现在没有 Agent 使用的模拟器" = "No simulators in use by agents";
+"现在没有 Agent 打开的浏览器" = "No browsers opened by agents";
+"现在没有 Agent 打开的浏览器和模拟器" = "No browsers or simulators opened by agents right now";
 "现在没有人在线" = "No one is online right now";
 "现在没有在进行的一轮" = "Nothing is running right now";
 "现在没有正在接待的对话" = "No conversations being served right now";
@@ -5439,6 +5615,7 @@
 "用时" = "Time";
 "用时 %@" = "Elapsed %@";
 "用法：%@ group role 成员 [新角色] [--duty \"一句话职责\"] [--model 模型] [--effort low|medium|high|xhigh|max|auto]" = "用法：%@ group role 成员 [新角色] [--duty \"一句话职责\"] [--model 模型] [--effort low|medium|high|xhigh|max|auto]";
+"用过 %lld 次" = "used %lld times";
 "用这些标签页新建标签组" = "New Tab Group with These Tabs";
 "用这台电脑上的默认设置" = "Use the default settings on this computer";
 "用量" = "Usage";
@@ -5447,6 +5624,7 @@
 "用阵容模板建群" = "Create a Group from a Team Template";
 "用默认应用打开（可标注、另存）" = "Open in Default App (to mark up or save a copy)";
 "由 %@ 在每轮结束时自行判断是否达成" = "%@ decides at the end of each turn whether the goal is met";
+"由 %@ 打开" = "Opened by %@";
 "由 %@ 重命名" = "Renamed from %@";
 "由「%@」派出" = "Started by “%@”";
 "由上级子 agent 第 %lld 轮派出" = "Started by parent subagent in turn %lld";
@@ -5478,6 +5656,7 @@
 "电脑上的 Kiteline 版本较旧，暂不支持接收文件。请先在电脑上更新到最新版本" = "The version of Kiteline on your computer can't receive files. Update it to the latest version first.";
 "电脑上的 Kiteline 版本较旧，更新到最新版本后即可分享战绩" = "Kiteline on your computer is out of date. Update it to the latest version to share stats.";
 "电脑上的 Kiteline 版本过旧，无法修改手表选项" = "The version of Kiteline on your computer is too old to change watch options.";
+"电脑上的 Kiteline 组件版本较旧，请更新后重试" = "The Kiteline component on the computer is outdated. Update it and try again";
 "电脑上的 VS Code 将弹出确认框，询问是否允许 Claude Code 扩展打开链接。请在电脑上勾选「不再询问」并点击「打开」，会话即会打开" = "VS Code on your computer will ask whether to allow the Claude Code extension to open a link. On your computer, select “Do not ask me again for this extension” and click “Open” to open the session.";
 "电脑上的 VS Code 将弹出确认框，询问是否允许 Claude Code 扩展打开链接。请在电脑上勾选「不再询问」并点击「打开」，会话打开后内容会填入输入框，按回车键即可提交" = "VS Code on your computer will ask whether to allow the Claude Code extension to open a link. On your computer, select “Do not ask me again for this extension” and click “Open”. The session will open with your text in the input box. Press Enter to submit.";
 "电脑上的 VS Code 弹出了确认框，询问是否允许 Claude Code 扩展打开链接。请在电脑上勾选「不再询问」并点击「打开」后重新发送，此消息未发送" = "VS Code on your computer is asking whether to allow the Claude Code extension to open a link. On your computer, select “Do not ask me again for this extension” and click “Open”, then send again. This message was not sent.";
@@ -5514,6 +5693,7 @@
 "电脑已不再信任此手机，请在 iPhone 上重新配对" = "Your computer no longer trusts this iPhone. Pair again on iPhone.";
 "电脑已不再信任此手机：可能已在电脑上停用，或配对已重置。请重新扫码配对。" = "Your computer no longer trusts this iPhone. It may have been deactivated on the computer, or pairing was reset. Scan the QR code again to pair.";
 "电脑已锁屏，为避免误输入而停止" = "The computer is locked. Stopped to avoid mistyped input.";
+"电脑当前离线" = "The computer is offline";
 "电脑文件夹访问权限" = "Computer Folder Access";
 "电脑是否信任此手机" = "Whether the computer trusts this iPhone";
 "电脑有人在用" = "The computer is in use";
@@ -5542,6 +5722,8 @@
 "电脑（%lld/%lld 项就绪）" = "Computer (%lld of %lld Ready)";
 "电脑（每台单独设置）" = "Computer (configured separately for each)";
 "画面大小" = "View Size";
+"界面、会话列表、对话内容" = "Interface, session list, conversations";
+"界面绘制、系统库、空闲未归还等" = "Drawing, system libraries, idle heap, etc.";
 "留空则使用 Kiteline 中继（%@）" = "Leave empty to use the Kiteline relay (%@)";
 "留空则使用 Kiteline 中继（tars.betac.cn）" = "Leave blank to use the Kiteline relay (tars.betac.cn)";
 "留空则恢复默认名称" = "Leave empty to restore the default name";
@@ -5628,6 +5810,9 @@
 "码不对" = "Incorrect code.";
 "码已过期" = "The code has expired.";
 "硬件" = "Hardware";
+"硬盘" = "Disk";
+"硬盘 %@" = "Disk %@";
+"硬盘共 %@，可用 %@" = "%@ disk, %@ available";
 "硬重置（丢弃所有改动）" = "Hard Reset (Discard All Changes)";
 "确定" = "OK";
 "确定后，它会退出这个群，之后收不到群消息。" = "After you confirm, it leaves this group and no longer receives group messages.";
@@ -5701,9 +5886,12 @@
 "稍后登录" = "Sign In Later";
 "空" = "Empty";
 "空地" = " empty floor";
+"空白页" = "Blank page";
 "空目录" = "Empty Folder";
 "空闲" = "Idle";
+"空闲 %@" = "Idle %@";
 "空闲 %@ 分钟" = "Idle for %@ minutes";
+"空闲 %lld 分钟" = "idle for %lld min";
 "空闲多久后关闭" = "Close After Idle For";
 "空闲，没规划任务阶段" = "Idle, no task stages planned";
 "空间不足，请尝试其他方向" = "Not enough space. Try another direction.";
@@ -5741,6 +5929,7 @@
 "第 %@ 行" = "Line %@";
 "第 %@ 轮" = "Round %@";
 "第 %@ 轮（已检查 %@ 次）" = "Round %@ (%@ checks so far)";
+"第 %lld / %lld 页" = "Page %lld of %lld";
 "第 %lld 轮" = "Turn %lld";
 "第 1 轮" = "Round 1";
 "第一处出错" = "First error";
@@ -5869,6 +6058,7 @@
 "经典界面" = "Classic Layout";
 "经电脑「%@」" = "Via computer “%@”";
 "绑定电脑" = "Pair computer";
+"结束「%@」？" = "End “%@”?";
 "结束其他进程" = "Ends other processes";
 "结束并转成文字" = "Stop and Transcribe";
 "结束录音并转写为文字" = "End Recording and Transcribe";
@@ -5877,7 +6067,9 @@
 "结束时间应不早于开始时间" = "End time can’t be earlier than start time";
 "结束此会话，之后可在历史会话中恢复" = "Ends this session. You can resume it later from History.";
 "结束登录" = "End Sign-In";
+"结束这个进程" = "End Process";
 "结束进程" = "Kills processes";
+"结束遗留的浏览器进程" = "Ended leftover browser process";
 "结果" = "Results";
 "结果过多，仅显示部分内容；请尝试更具体的关键词。" = "Too many results. Showing some of them; try a more specific keyword.";
 "结论" = "Conclusion";
@@ -6083,15 +6275,18 @@
 "补充说明（可选），例如：核对这份报价单的金额" = "Add a note (optional), e.g. Check the amounts in this quote";
 "补充说明（选填）：使用方式、所在系统等" = "Notes (optional): how you use it, which system, etc.";
 "被 Claude 停掉了" = "Stopped by Claude";
+"被其他程序关闭" = "closed by another program";
 "被隔离后，手机上的消息可能无法送达会话。在安全软件的隔离区恢复文件并加入信任后，重新打开 Kiteline 即可。" = "If files are quarantined, messages from your phone may not reach your sessions. Restore them from the quarantine, add them to the trusted list, and reopen Kiteline.";
 "装好后，在手机上的 Kiteline App 或小程序里扫描这个二维码（不是左边的下载码），或输入下方的 6 位配对码。首次配对时手机与电脑需连接同一网络。" = "Once installed, scan this QR code in the Kiteline App or Mini Program on your phone (not the download code on the left), or enter the 6-digit pairing code below. For the first pairing, your phone and computer need to be on the same network.";
 "西班牙语" = "Spanish";
+"要交接回的会话正在运行，请等它停下" = "The session to hand back to is running. Wait for it to stop";
 "要你介入" = "Needs you";
 "要你处理" = "Needs you";
 "要你指派" = "Needs assignment";
 "要做什么" = "What to Build";
 "要做的事" = "What to do";
 "要它们协作什么（可选）" = "What should they work on together? (Optional)";
+"要接手的电脑当前离线" = "The computer that should take over is offline";
 "要用户做的事" = "What the user needs to do";
 "要让 agent 学会使用 Kiteline 吗？" = "Let agents learn to use Kiteline?";
 "观察器版本过旧：%@" = "Watcher version is outdated: %@";
@@ -6117,6 +6312,7 @@
 "计划待确认" = "Plan awaiting review";
 "计划推进" = "Plan advancing";
 "计划进度" = "Plan progress";
+"计算中…" = "Calculating…";
 "订单接口限流" = "Order API rate limit";
 "订阅" = "Subscription";
 "订阅 Kiteline Pro 后可用" = "Available with Kiteline Pro";
@@ -6220,6 +6416,7 @@
 "说明：什么时候用，如「提问人说付了钱没生效时，按订单号查」" = "Description: when to use it, e.g. “When the customer says payment did not take effect, look up by order number”";
 "说话时间太短" = "Recording was too short.";
 "说需求 · 确认计划 · 处理确认" = "Describe the work · Approve the plan · Handle approvals";
+"请你接管" = "Take over requested";
 "请使用 iPhone 上的 Kiteline App 连接。" = "Connect with the Kiteline app on your iPhone.";
 "请先切到 VS Code 再发送" = "Switch to VS Code first, then send";
 "请先在 VS Code 中切到该会话的标签页（名称为「Claude Code」）后再发送" = "Switch to this session’s tab in VS Code (named “Claude Code”) before sending.";
@@ -6305,6 +6502,7 @@
 "请至少选择一项" = "Select at least one item.";
 "请输入对方电脑上显示的 6 位验证码" = "Enter the 6-digit code shown on the other computer";
 "请选择" = "Please choose";
+"请选择一个 Agent" = "Choose an agent";
 "请选择另一家 agent" = "Please choose another agent";
 "请选择要添加的会话" = "Select Sessions to Add";
 "请问您用的是哪个版本、在什么设备上？" = "Which version are you using, and on which device?";
@@ -6331,8 +6529,12 @@
 "读取超时：这个目录可能在网络盘上，或者 macOS 在等你允许 Kiteline 访问（系统设置 → 隐私与安全性 → 文件与文件夹）" = "Read timed out. This folder may be on a network drive, or macOS may be waiting for you to allow Kiteline access (System Settings → Privacy & Security → Files & Folders).";
 "读文件" = "Files read";
 "读文件 %@" = "Files read %@";
+"读本机各 agent 的对话记录" = "Reads local agent transcripts";
 "读缓存" = "Read Cache";
 "调休上班日（逗号分隔）" = "Make-up working days (comma-separated)";
+"调度中心" = "Dispatch Center";
+"调度中心：Agent 打开的浏览器和模拟器" = "Dispatch Center: browsers and simulators opened by agents";
+"调度日志" = "Dispatch Log";
 "调整分屏大小" = "Resize Split";
 "调整成员「%@」：%@" = "调整成员「%@」：%@";
 "调整没有生效：%@" = "调整没有生效：%@";
@@ -6346,6 +6548,7 @@
 "调研了解" = "Researching";
 "调研了解,方案设计,开发中,测试中,发布中" = "Research,Design,Developing,Testing,Releasing";
 "调研了解,汇报" = "Research,Report";
+"调试端口 %@" = "Debugging port %@";
 "负责人" = "Lead";
 "负责人·" = "负责人·";
 "负责人可以调整" = "The lead may adjust it";
@@ -6365,6 +6568,7 @@
 "负责人还没有拆任务。它拆好后会把计划发到群里，等你确认后再派发。" = "The lead hasn't broken down the work yet. It will post the plan to the group and assign tasks after you approve.";
 "负责人（默认）" = "Lead (default)";
 "负责拆任务、派活、验收；一个群只有一位" = "Breaks down tasks, assigns work, and reviews results. One per group.";
+"负载详情" = "Load Details";
 "账号=admin@example.com" = "Account=admin@example.com";
 "账户" = "Account";
 "账户余额不足，Claude 已停止" = "Insufficient account balance. Claude has stopped.";
@@ -6385,6 +6589,7 @@
 "超时，一直没等到 %@" = "Timed out waiting for %@";
 "超过 %@ 推送" = "Notify when over %@";
 "超过 25 MB，无法发送" = "Over 25 MB, can't be sent";
+"超过 30 天没有使用" = "Not Used for Over 30 Days";
 "超过 45 秒没有心跳，判定链路故障" = "No heartbeat for over 45 seconds. Treating the connection as failed.";
 "超过 45 秒没有心跳，重启本机 watcher" = "No heartbeat for over 45 seconds. Restarting local watcher.";
 "超过多久没使用就清" = "Clean items unused for more than";
@@ -6563,6 +6768,7 @@
 "还没有检测到 %@ 已登录。可以重新登录，也可以稍后再登录。" = "%@ doesn't appear to be signed in yet. You can sign in again now, or later.";
 "还没有聊天记录" = "No messages yet";
 "还没有规则" = "No rules yet";
+"还没有调度记录" = "No dispatch records yet";
 "还没有调用经过这里" = "No calls have passed through here yet";
 "还没有配置远端仓库" = "No remote repository is configured yet";
 "还没有项目" = "No Projects Yet";
@@ -6597,6 +6803,7 @@
 "这个会话不支持查看上下文构成" = "Context breakdown isn't available for this session";
 "这个会话只能看，不能回复" = "This session is view-only";
 "这个会话名下有 %@ 条待办一天以上没更新：" = "This session has %@ to-dos not updated for over a day:";
+"这个会话启动时后台送达插件还没装上，这次确认的内容无法在这里显示。请到运行这个会话的电脑上处理；重新打开这个会话后，确认即可在这里处理。" = "This session started before the background delivery plug-in was installed, so this confirmation can't be shown here. Handle it on the computer running this session; once you reopen the session, confirmations can be handled here. ";
 "这个会话在 VS Code 的 Kimi Code 扩展中运行。可以从手机发消息；确认和中断在 Kimi 面板里只有鼠标按钮，请在电脑上操作" = "This session runs in the Kimi Code extension for VS Code. You can send messages from your phone; confirming and stopping are mouse-only buttons in the Kimi panel, so do them on your computer.";
 "这个会话在 VS Code 的 Kimi Code 扩展中运行，目前只能查看：Kiteline 已为 VS Code 装好配套扩展，重启 VS Code 后即可从手机发消息（确认和中断仍需在电脑上操作）；或在 Kiteline 新建任务时选择 Kimi Code（由 Kiteline 在后台运行）" = "This session runs in the Kimi Code extension for VS Code and is view-only for now. Kiteline has installed its companion extension for VS Code; restart VS Code to send messages from your phone (confirming and stopping still happen on your computer). Or choose Kimi Code when creating a task in Kiteline (it runs in the background).";
 "这个会话已开了 %@ 个终端，请先关掉不用的" = "This session already has %@ terminals open. Close the ones you no longer need first.";
@@ -6606,6 +6813,7 @@
 "这个会话没有后台任务" = "This session has no background tasks.";
 "这个会话没有设定目标" = "No goal is set for this session";
 "这个会话现在没有打开浏览器" = "This session doesn't have a browser open";
+"这个会话的网页登录状态和操作录像不再保留。" = "Sign-ins and recordings of this session will no longer be kept.";
 "这个会话还没有打开浏览器" = "This session hasn't opened a browser yet";
 "这个会话还没有打开浏览器，先用 browser cdp 打开" = "This session hasn’t opened a browser yet. Open one first with browser cdp.";
 "这个会话需要 Kiteline %@ 或更高版本才能完整显示，轻点前往 App Store 更新" = "This session requires Kiteline %@ or later to display fully. Tap to update in the App Store.";
@@ -6616,6 +6824,8 @@
 "这个工作树里还有会话在运行，请先结束它们" = "Sessions are still running in this worktree. End them first.";
 "这个文件拖不出去，可以先下载" = "This file can’t be dragged out. Download it first.";
 "这个机器人在别处连上了（同一个机器人只能连一处），这台电脑已断开" = "This bot is connected elsewhere (one bot can connect in one place only), so this computer has disconnected";
+"这个浏览器不是经 Kiteline 调度打开的，可能有 Agent 或脚本正在使用它。结束后它不会自动重新打开。" = "This browser was not opened through Kiteline, and an agent or script may be using it. It will not reopen automatically after you end it.";
+"这个浏览器已经关闭" = "This browser has been closed";
 "这个版本不含远程访问组件，手机需要和电脑在同一个网络里" = "This version doesn’t include the remote access component. Your phone must be on the same network as the computer.";
 "这个版本不能自动更新，请到官网下载新版" = "This version can't update automatically. Download the new version from the website.";
 "这个版本没有语音识别组件" = "This version doesn't include the speech recognition component.";
@@ -6649,16 +6859,22 @@
 "这台机器上没有 git" = "Git isn't installed on this computer.";
 "这台机器上的会话已恢复显示" = "Sessions on this computer are shown again";
 "这台机器已不在 Kiteline 的来源列表中" = "This computer is no longer in Kiteline’s list of sources";
+"这台模拟器不在 Kiteline 的调度中，关闭后会直接关机，正在上面进行的操作会中断。" = "This simulator is not managed by Kiteline. Closing it shuts it down and interrupts whatever is running on it.";
+"这台模拟器不是 Kiteline 开的：只从会话收回，不会关机。" = "Kiteline did not start this simulator: it is only taken back from the session, not shut down.";
+"这台模拟器已经关闭" = "This simulator has been shut down";
 "这台电脑" = "This Computer";
 "这台电脑上 Kiteline 的运行情况" = "How Kiteline is running on this computer";
 "这台电脑上找不到 Claude Code" = "Claude Code not found on this computer";
 "这台电脑上找不到 Claude Code 命令行" = "Claude Code's command line wasn't found on this computer";
+"这台电脑上有 %lld 台机型和系统都相同的模拟器。Agent 按机型申请时只使用其中用得最多的那一台，其余的可以删除。" = "This computer has %lld simulators with the same model and system. When agents request by model, only the most used one is used; the others can be deleted.";
 "这台电脑上有会话在 VS Code 中运行，但无法确定在哪个窗口" = "A session on this computer is running in VS Code, but its window can’t be determined.";
 "这台电脑上没找到 Chrome / Edge / Chromium（agent 浏览器要用 Chromium 内核的浏览器）" = "No Chrome, Edge, or Chromium found on this computer (the agent browser needs a Chromium-based browser)";
 "这台电脑上没找到安卓模拟器（要装 Android SDK 的 emulator 和 platform-tools，或设 ANDROID_HOME）" = "No Android emulator found on this computer (install the Android SDK emulator and platform-tools, or set ANDROID_HOME)";
 "这台电脑上没有 iOS 模拟器（要 Mac 并装好 Xcode）" = "No iOS simulator on this computer (requires a Mac with Xcode)";
+"这台电脑上没有可接力的其他 Agent" = "No other agent on this computer can take over";
 "这台电脑上没有在后台运行的 Claude Code。" = "No Claude Code is running in the background on this computer.";
 "这台电脑上没有安装" = "Not installed on this computer";
+"这台电脑上没有模拟器" = "No simulators on this computer";
 "这台电脑上的 Claude Code 命令行还没有完成首次设置（停在登录或首次设置画面）" = "Claude Code's command line on this computer hasn't finished first-time setup (it stopped at the sign-in or setup screen)";
 "这台电脑上的 Kiteline 版本较旧，请先更新" = "Kiteline on this computer is out of date. Please update it first";
 "这台电脑上的 Kiteline 版本较旧，请先更新到最新版本再添加" = "Kiteline on this computer is out of date. Update it to the latest version, then add it again.";
@@ -6677,6 +6893,7 @@
 "这台电脑不能在本机翻译" = "This computer cannot translate locally";
 "这台电脑也会把它加为来源。\n\n如果不是你本人正在那台电脑上操作，请拒绝。" = "This computer will also add it as a source.\n\nIf you are not the one using that computer, decline.";
 "这台电脑关闭了小程序的远程访问，请在同一个 Wi-Fi 下使用" = "This computer has turned off remote access for the mini program. Use it on the same Wi-Fi.";
+"这台电脑剩余的内存和 CPU 最多，Agent 需要模拟器时优先到这台使用" = "This computer has the most free memory and CPU, so agents use it first when they need a simulator";
 "这台电脑就是当前连接的电脑，无需再添加" = "This is the computer you are already connected to.";
 "这台电脑已停用本手机，请重新添加" = "This computer has revoked this phone. Please add it again.";
 "这台电脑已移除" = "This computer has been removed";
@@ -6708,16 +6925,19 @@
 "这条申请已处理或已过期" = "This request has already been handled or has expired";
 "这次任务已经动手 %@ 分钟了，还没规划步骤（用户在手机上看每个会话做到哪一步）。按任务阶段技能规划：%@ stage --steps \"步骤1,步骤2,…\"，" = "This task has been underway for %@ minutes without planned steps (the user sees each session’s progress on their phone). Plan with the task stages skill: %@ stage --steps \"step1,step2,…\",";
 "这次撤回的备份已经不在了" = "The backup for this undo is gone";
+"这次确认的内容无法在这里显示，请到运行这个会话的电脑上（VS Code 或终端窗口）处理。" = "This confirmation can't be shown here. Please handle it on the computer running this session (in VS Code or the terminal window). ";
 "这次调用只发起了工具调用" = "This call only issued tool calls";
 "这段上下文已请求 %lld 次" = "%lld requests with this context";
 "这类 agent 暂时不能由 Kiteline 在后台开会话，无法加入群" = "Kiteline cannot start background sessions for this agent yet, so it cannot join a group";
 "这类会话无法从 Kiteline 恢复，请在它的 agent 中打开" = "This kind of session can't be resumed from Kiteline; open it in its agent";
+"这里只能观看这台模拟器的画面，不能点按。" = "This simulator can only be viewed here, not tapped.";
 "这里暂不支持听写" = "Dictation is not available here.";
 "这里暂不支持听写，可以按 Win+H 用系统听写" = "Dictation is not available here. Press Win+H to use Windows dictation.";
 "进展" = "Progress";
 "进度" = "Progress";
 "进度记录" = "History";
 "进程" = "Process";
+"进程已退出" = "process exited";
 "进行中" = "In Progress";
 "进行中的任务" = "Tasks in progress";
 "远程" = "Remote";
@@ -6745,6 +6965,7 @@
 "远端电脑" = "Remote computer";
 "远端终端中的 CLI 会话需在 tmux 中运行才能远程发送" = "CLI sessions in a remote terminal must run in tmux to send messages remotely.";
 "远端终端中的 CLI 会话需在 tmux 中运行才能远程操作" = "CLI sessions in a remote terminal must run in tmux to be controlled remotely.";
+"远端连接" = "Remote connections";
 "远端项目" = "Remote Projects";
 "远端项目在后台运行 Claude Code" = "Run Claude Code in the background for remote projects";
 "连不上" = "Unreachable";
@@ -6758,6 +6979,7 @@
 "连不上本机服务" = "Can't reach the service on this computer.";
 "连不上电脑" = "Cannot reach the computer";
 "连不上电脑「%@」：%@" = "Can't reach computer “%@”: %@";
+"连到别的电脑的 ssh" = "SSH links to other computers";
 "连同说明发进原来的处理会话" = "Sent with the notes to the original handling session";
 "连接" = "Connect";
 "连接中" = "Connecting";
@@ -6853,6 +7075,8 @@
 "通过 SSH 连接的电脑上，新建任务和恢复会话不再打开 VS Code，由 Kiteline 在那台电脑上后台运行 Claude Code。发送消息、确认、关闭都不切换前台，电脑锁屏时也能操作；SSH 断开或本机睡眠后，会话仍继续运行。会话终端中的「claude」即该会话原本的界面；需要在 VS Code 中继续时，点击会话标签栏上的「在 VS Code 中打开」。那台电脑暂不支持后台运行或启动失败时，仍在 VS Code 中打开。" = "On computers connected over SSH, new tasks and resumed sessions no longer open VS Code. Kiteline runs Claude Code in the background on that computer instead. Sending messages, approving, and closing never switch the front window and still work while the computer is locked; sessions keep running after SSH disconnects or this computer sleeps. The “claude” tab in the session terminal shows the session’s original interface. To continue in VS Code, click “Open in VS Code” on the session’s tab bar. If that computer does not support background sessions or one fails to start, VS Code is used as before.";
 "通过安全检查的操作自动放行，存在风险的操作需要确认" = "Actions that pass safety checks run automatically. Risky actions require approval.";
 "通过率" = "Pass rate";
+"遗留的浏览器进程" = "Leftover browser process";
+"遗留的浏览器进程，已不在调度中" = "Leftover browser process, no longer scheduled";
 "那句话" = "that sentence";
 "那台电脑上的 Kiteline 版本太旧，先更新再换" = "Kiteline on that computer is too old. Update it before switching.";
 "那台电脑不在线" = "That computer is offline";
@@ -6876,6 +7100,8 @@
 "配色方案" = "Color Theme";
 "配色方案（仿 VS Code 的颜色主题）" = "Color theme (modeled on VS Code color themes)";
 "酒红" = "Wine Red";
+"释放了 %lld MB（%lld → %lld MB），放掉了 %lld 个会话的消息" = "Freed %lld MB (%lld → %lld MB); unloaded %lld conversations";
+"释放内存" = "Free Memory";
 "释放后没人用" = "Unused after release";
 "重做" = "Redo";
 "重发" = "Resend";
@@ -6902,6 +7128,7 @@
 "重新加载窗口" = "Reload Window";
 "重新发送" = "Resend";
 "重新发送这条消息" = "Resend this message";
+"重新启动" = "Restart";
 "重新安装最新版" = "Reinstall the latest version";
 "重新打开" = "Reopen";
 "重新打开这个会话后才能调整排队的消息" = "Reopen this session to edit queued messages.";
@@ -7187,6 +7414,7 @@
 "＋ 自定义" = "+ Custom";
 "，之后群里又有 %@ 条消息" = ", then %@ more messages in the group";
 "，今天 %@ 个" = ", %@ today";
+"，在另一台电脑上，同一份项目在这台电脑上就是当前目录" = ", on another computer; the same project is the current folder on this computer";
 "，将自动提交" = ", and it will be submitted automatically";
 "，已开启 VPN" = ", VPN is on";
 "，影响端：%@" = ", affected platforms: %@";

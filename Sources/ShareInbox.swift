@@ -182,6 +182,9 @@ struct ShareSheet: KLView {
         .onAppear(perform: take)
         // 面板开着又共享来一批：换成新的（旧的那批没发，丢掉）
         .klOnChange(of: model.sharedPayload?.id) { _, id in if id != nil { take() } }
+        // 点「新建会话」直接进「新任务」选项目、Agent（12-12 反馈：别再多按一次「下一步」）；
+        // 发不了（文件太大、没内容）才留在这页显示原因，「下一步」按钮留着兜底
+        .klOnChange(of: target) { _, now in if now == "project", canSend { send() } }
     }
 
     // MARK: 文件
@@ -250,11 +253,11 @@ struct ShareSheet: KLView {
 
     // MARK: 动作
 
-    /// 取走 KitelineModel 上等着的那批；默认选中正在看的会话（多半就是要发给它）
+    /// 读 KitelineModel 上等着的那批（只读不清：发出、取消、关掉面板时才清，面板被系统重建再弹一份时新的照样拿得到）；
+    /// 默认选中正在看的会话（多半就是要发给它）
     private func take() {
-        guard let next = model.sharedPayload else { return }
-        model.sharedPayload = nil
-        if let payload, payload.id != next.id { ShareInbox.discard(payload) }
+        guard let next = model.sharedPayload, next.id != payload?.id else { return }
+        if let payload { ShareInbox.discard(payload) }
         payload = next
         text = next.text
         message = nil
@@ -266,11 +269,13 @@ struct ShareSheet: KLView {
     private func remove(_ file: SharedPayload.File) {
         try? FileManager.default.removeItem(at: file.url)
         payload?.files.removeAll { $0.id == file.id }
+        if model.sharedPayload?.id == payload?.id { model.sharedPayload?.files.removeAll { $0.id == file.id } }
     }
 
     private func cancel() {
         if let payload { ShareInbox.discard(payload) }
         payload = nil
+        model.sharedPayload = nil
         model.showShare = false
     }
 
@@ -295,6 +300,7 @@ struct ShareSheet: KLView {
                 }
                 ShareInbox.discard(payload)
                 self.payload = nil
+                if model.sharedPayload?.id == payload.id { model.sharedPayload = nil }
                 if target != "project" { model.showShare = false }
             }
         }

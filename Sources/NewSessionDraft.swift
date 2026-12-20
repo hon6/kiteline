@@ -85,21 +85,33 @@ final class NewDrafts: ObservableObject {
     @Published var waiting: Set<String> = []
     @Published var messages: [String: String] = [:]
 
-    /// 等新会话出现（最多 3 分钟，远端开 VS Code 要一阵），出现了就把这个草稿标签换成它。不依赖标签视图还在不在
+    /// 等新会话出现（最多 3 分钟，远端开 VS Code 要一阵），出现了就把这个草稿标签换成它。不依赖标签视图还在不在。
+    /// 先认预先定的编号；认不到（没定编号的别家 agent、后台起不来改在 VS Code 里开的，编号对不上）再认「这个目录里发送时不在列表里、
+    /// 且是发送之后才起的」会话。
+    /// 只看「发送时不在列表里」不够：刚重启、某台电脑的会话列表还没收全时发送，列表收齐后这个目录里原有的老会话全成了「新出现的」，
+    /// 草稿标签被换成了一个老会话，真正新开的那个没接上（12-15 反馈：重启后在新会话标签里发送，新会话没在当前标签页里打开）
     @MainActor
-    static func adopt(key: String, place: NewDraftKey.Place, before: Set<String>, preId: String?, followUp: String?, draft: DraftLaunch) {
+    static func adopt(key: String, place: NewDraftKey.Place, before: Set<String>, sentAt: Date, preId: String?, followUp: String?, draft: DraftLaunch) {
         let model = KitelineModel.shared
         let drafts = NewDrafts.shared
         let expected = preId.map { place.sourceId + "#" + $0 }
+        let started = Date()
+        let wanted = expected ?? "按目录认"
+        Log.write("新会话标签：等会话开出来（\(wanted)，\(place.cwd)）")
         Task { @MainActor in
             for _ in 0..<360 {
                 let fresh = expected.flatMap { id in model.sessions.first { $0.id == id } }
-                    ?? model.sessions.first(where: { $0.sourceId == place.sourceId && $0.cwd == place.cwd && !before.contains($0.id) })
+                    // 有编号时先等它 20 秒：别的会话的列表先到、这次的还没进列表时，兜底会接成两分钟内开的上一个
+                    ?? (expected != nil && Date().timeIntervalSince(sentAt) < 20 ? nil : model.sessions.filter({ $0.sourceId == place.sourceId && $0.cwd == place.cwd && !before.contains($0.id)
+                                                     && Self.started($0, after: sentAt) })
+                        .max(by: { ($0.startedAt ?? 0) < ($1.startedAt ?? 0) }))   // 有几个取最晚起的（两分钟内连开两个时不接成上一个）
                 if let fresh {
                     NewDrafts.places[key] = nil
                     // 发送期间切到了别的项目：草稿标签在存起来的那套里，会话接到那里去。绝不能显示到现在这个项目的标签下（11-23）；
                     // 找不到草稿标签（用户自己关了）就不显示，会话在项目里、会话列表里都有
-                    KitelineKit.projectSpaces.replaceTab(key, with: fresh.id)
+                    let placed = KitelineKit.projectSpaces.replaceTab(key, with: fresh.id)
+                    Log.write("新会话标签：\(String(format: "%.1f", Date().timeIntervalSince(started))) 秒后会话出现（\(fresh.id)），" +
+                              (placed ? "已接到草稿标签上" : "没找到草稿标签（关掉了？），没显示"))
                     drafts.waiting.remove(key)
                     if KitelineKit.panes.focused == fresh.id { model.selection = fresh.id }
                     let carried = fresh.id == expected
@@ -110,8 +122,20 @@ final class NewDrafts: ObservableObject {
                 try? await Task.sleep(milliseconds: 500)
             }
             drafts.waiting.remove(key)
+            Log.write("新会话标签：3 分钟还没等到会话（\(expected ?? place.cwd)）")
             drafts.messages[key] = L("消息已发出，但新会话还没有出现在列表中。可以在左侧会话列表中查看，或稍后再试。")
         }
+    }
+
+    /// 会话是不是发送之后才起的（留两分钟给两台电脑的钟差）。没有启动时间的（个别 agent 不报）照旧认
+    static func started(_ session: SessionItem, after sentAt: Date) -> Bool { startedSince(session.startedAt, sentAt) }
+
+    /// startedAt 是毫秒（老数据有秒的，按大小认）。发出后头 20 秒只认发送时刻前 5 秒以后起的（列表没收全时，两分钟内在同一目录开的上一个会话会先到，12-15 Win11 测试台），之后才放宽到两分钟（留给两台电脑的钟差）
+    nonisolated static func startedSince(_ startedAt: Double?, _ sentAt: Date) -> Bool {
+        guard let raw = startedAt, raw > 0 else { return true }
+        let seconds = raw > 1e11 ? raw / 1000 : raw
+        let margin: Double = Date().timeIntervalSince(sentAt) < 20 ? 5 : 120
+        return seconds >= sentAt.timeIntervalSince1970 - margin
     }
 }
 
@@ -353,13 +377,14 @@ struct NewSessionDraftView: KLView {
     private func launch(place: NewDraftKey.Place, source: SourceConfig, prompt: String, followUp: String?, draft: DraftLaunch) {
         // 先记下这个目录里已经有的会话：新出现的那个就是这次开的
         let before = Set(model.sessions.filter { $0.sourceId == place.sourceId && $0.cwd == place.cwd }.map(\.id))
+        let sentAt = Date()
         let preId = preassigned(place) ? futureSessionId : nil
         let finish: (NewSession.Outcome) -> Void = { outcome in
             sending = false
             guard outcome.ok else { message = outcome.message; return }
             KitelineKit.clearDraft(key)
             NewDrafts.shared.waiting.insert(key)
-            NewDrafts.adopt(key: key, place: place, before: before, preId: preId, followUp: followUp, draft: draft)
+            NewDrafts.adopt(key: key, place: place, before: before, sentAt: sentAt, preId: preId, followUp: followUp, draft: draft)
         }
         if place.agent == Agents.defaultID {
             var options: [String: String] = [:]

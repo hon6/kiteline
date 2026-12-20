@@ -13,6 +13,10 @@ struct ChatView: KLView {
     @State private var scroll = ScrollState()
     /// 只渲染可视区附近的行（见 RowWindow）
     @State private var window = RowWindow()
+    #if os(macOS) && KL_MODERN
+    /// Mac 主包的对话列表（见 ChatDeck.swift）：滚到底、滚到某一行经它
+    @State private var deck = DeckController()
+    #endif
     /// 手指在滑时冻住对话内容（见 rows(_:_:)）；松手后 thaw 加一，按最新内容重画
     @State private var freeze = RowFreeze()
     @State private var thaw = 0
@@ -165,12 +169,13 @@ struct ChatView: KLView {
         // 电脑每秒推一次状态（正在执行哪个工具、用量……）时只重算那几小块（10-22 真机追踪：整页重算一次 30–40 ms，滑动时一顿一顿）
         let slot = model.sessionSlot(key)
         let activity = slot.activity
-        let all = rows(chat, activity)
+        // Mac 主包：行在 DeckList 里读（来新消息、逐字长一截时只重算那一小块，整页不跟着重算），这里不读
+        let all = deckOn ? [] : rows(chat, activity)
         // 刚打开只画最后一截，更早的分几轮补上（见 revealed）；要跳到某条消息时全画
         let shown = min(revealed, limit)
         let rows = jumpTarget == nil && shown < all.count ? Array(all.suffix(shown)) : all
         ScrollViewReader { proxy in KLTracking {
-            ScrollView { KLTracking {
+            let classic = ScrollView { KLTracking {
                 // 不用 LazyVStack：懒加载的行高是估算的，Claude 的回复边写边变长时，后面的行没跟着重排，
                 // 新消息会叠在上一条上面；往上翻时估算高度一变还会被拽回底部。一页 60 条，分几轮排完（见 revealed）
                 RowsStack {
@@ -261,7 +266,16 @@ struct ChatView: KLView {
             .klScrollBounceBehavior(.basedOnSize, axes: .horizontal)
             #endif
             .modifier(ChatScrollFollow(scroll: scroll, window: window, freeze: freeze, newPill: $newPill, farUp: $farUp, proxy: proxy) { thaw += 1 })
-            .klOnChange(of: rows.map(\.id), initial: true) { _, ids in window.setOrder(ids) }
+            // Mac 主包换成系统滚动区 + 每行单独一个宿主（见 ChatDeck.swift）；上面那套留给 iPhone / iPad、macOS 12 兼容包和后备开关
+            #if os(macOS) && KL_MODERN
+            let scroller = Group {
+                if ChatDeckSwitch.enabled { deckList(chat: chat, slot: slot, activity: activity, rows: rows, all: all) } else { classic }
+            }
+            #else
+            let scroller = classic
+            #endif
+            scroller
+            .klOnChange(of: rows.map(\.id), initial: true) { _, ids in if !deckOn { window.setOrder(ids) } }
             .klOnChange(of: PaneResize.shared.active) { _, on in
                 if on {
                     guard !dormant else { return }   // 藏着的那套大小是定住的，拖窗口不用管它
@@ -282,6 +296,8 @@ struct ChatView: KLView {
                 window.setWidth(width)
                 let anchor = scroll.widthAnchor
                 scroll.widthAnchor = nil
+                // Mac 主包的列表自己记着顶上那一行、排完停回去（见 DeckDocument.relayout）
+                guard !deckOn else { return }
                 DispatchQueue.main.async {
                     if scroll.stick {
                         proxy.scrollTo("bottom", anchor: .bottom)
@@ -341,7 +357,7 @@ struct ChatView: KLView {
                 // 窗口拉高拉矮：贴着底的继续贴底
                 scroll.viewport = height
                 visibleHeight = height   // 已经是去掉标题栏、输入区后的高度
-                if scroll.stick { DispatchQueue.main.async { proxy.scrollTo("bottom", anchor: .bottom) } }
+                if scroll.stick { DispatchQueue.main.async { jump(proxy, "bottom", .bottom) } }
             }
             #endif
             .klScrollDismissesKeyboard(.interactively)
@@ -360,7 +376,7 @@ struct ChatView: KLView {
                     newPill = false
                     // 看过更早的消息又回到底部了：收回只画最后 shownRows 行（见 limit）
                     if limit > Self.shownRows, jumpTarget == nil { limit = Self.shownRows }
-                    withAnimation(.klSnappy) { proxy.scrollTo("bottom", anchor: .bottom) }
+                    jump(proxy, "bottom", .bottom, animation: .klSnappy)
                 } else {
                     newPill = true
                 }
@@ -369,7 +385,7 @@ struct ChatView: KLView {
                 scroll.stick = true
                 newPill = false
                 farUp = false
-                withAnimation(.klSnappy) { proxy.scrollTo("bottom", anchor: .bottom) }
+                jump(proxy, "bottom", .bottom, animation: .klSnappy)
             }
             .overlay(alignment: .top) {
                 VStack(spacing: 6) {
@@ -389,7 +405,7 @@ struct ChatView: KLView {
                             // 「以下是新消息」可能在只画的最后 limit 行之前：先全画出来再滚过去
                             limit = .max
                             revealed = .max
-                            DispatchQueue.main.async { withAnimation { proxy.scrollTo("new-marker", anchor: .top) } }
+                            DispatchQueue.main.async { jump(proxy, "new-marker", .top, animation: .default) }
                         }
                         .transition(.opacity)
                     }
@@ -429,7 +445,7 @@ struct ChatView: KLView {
                 scroll.stick = false
                 for _ in 0..<12 {
                     if let row = model.chat(key).rows(session: model.session(key)).first(where: { $0.contains(target) }) {
-                        withAnimation(.klSnappy) { proxy.scrollTo(row.id, anchor: .center) }
+                        jump(proxy, row.id, .center, animation: .klSnappy)
                         flashRow = row.id
                         jumpTarget = nil
                         try? await Task.sleep(seconds: 1.6)
@@ -460,7 +476,11 @@ struct ChatView: KLView {
         // 右上角悬浮：打开 / 收起执行过程（在忙时按钮上一个呼吸的小点）
         .overlay(alignment: .topTrailing) { if TraceFeature.enabled { TraceButton(isOn: $showTrace, running: activity == "busy") } }
         // agent 在用 Kiteline 的浏览器：右上角浮出实时画面小窗，点开放大到半个 / 整个会话（整个应用、全屏的画在窗口根上）
-        .overlay { BrowserDock(key: key, info: slot.info?.browser, available: chatHeight).animation(.klSnappy, value: model.browsers.size(key)) }
+        // 会话详情在 SessionReader 里读：电脑每秒推一次状态，直接在这里读的话整页每秒重算一遍（12-15 测试台：几列同一轮各重算一次，叠起来几十毫秒）
+        .overlay {
+            SessionReader(slot: slot) { BrowserDock(key: key, info: $0?.browser, available: chatHeight) }
+                .animation(.klSnappy, value: model.browsers.size(key))
+        }
         .klOnGeometryChange(for: CGFloat.self) { $0.size.height } action: { chatHeight = $0 }
         .klOnGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { homeBottom = $0 }
         .environment(\.homeBottom, homeBottom)
@@ -630,6 +650,79 @@ struct ChatView: KLView {
         }
     }
 
+    /// 滚到某一行（"bottom" = 到底）。Mac 主包走自己的列表（见 ChatDeck.swift），别处走系统的滚动接口
+    private func jump(_ proxy: ScrollViewProxy, _ id: String, _ anchor: UnitPoint, animation: Animation? = nil) {
+        #if os(macOS) && KL_MODERN
+        if ChatDeckSwitch.enabled { deck.scrollTo(id, anchor: anchor, animated: animation != nil); return }
+        #endif
+        if let animation { withAnimation(animation) { proxy.scrollTo(id, anchor: anchor) } } else { proxy.scrollTo(id, anchor: anchor) }
+    }
+
+    private var deckOn: Bool {
+        #if os(macOS) && KL_MODERN
+        ChatDeckSwitch.enabled
+        #else
+        false
+        #endif
+    }
+
+    #if os(macOS) && KL_MODERN
+    /// Mac 主包的对话列表：行、上面那条（更早的消息）、下面那条（正在工作）交给 DeckList / ChatDeck
+    private func deckList(chat: ChatStore, slot: AppModel.SessionSlot, activity: String?, rows: [ChatRow], all: [ChatRow]) -> some View {
+        DeckList(key: key, chat: chat, slot: slot, window: window, scroll: scroll, freeze: freeze, deck: deck,
+                 dormant: dormant, thaw: thaw, revealed: revealed, limit: $limit, newPill: $newPill, farUp: $farUp,
+                 jumping: jumpTarget != nil, flashRow: flashRow, width: rowsWidth,
+                 header: { rows, all in AnyView(deckHeader(chat, rows: rows, all: all)) },
+                 footer: { activity in AnyView(deckFooter(chat, slot, activity)) },
+                 openAgentInfo: { showAgentInfo = true })
+    }
+
+    /// 同上面 ScrollView 里开头那一段；展开、加载完停在原来看的那条上由列表自己保证（没贴底时排完停回顶上那一行）
+    @ViewBuilder
+    private func deckHeader(_ chat: ChatStore, rows: [ChatRow], all: [ChatRow]) -> some View {
+        if rows.count == all.count {
+            historyHeader(chat) {
+                // 加载完停在原来看的那条上（同上面 ScrollView 里那段）
+                let anchor = rows.first?.id
+                scroll.stick = false
+                limit = .max
+                revealed = .max
+                await model.loadHistory(key, older: true)
+                if let anchor { deck.scrollTo(anchor, anchor: .top, animated: false) }
+            }
+        } else if revealed >= limit {
+            Button("查看更早的消息") {
+                let anchor = rows.first?.id
+                scroll.stick = false
+                limit = limit > Int.max - Self.shownRows ? .max : limit + Self.shownRows
+                revealed = limit
+                if let anchor { DispatchQueue.main.async { deck.scrollTo(anchor, anchor: .top, animated: false) } }
+            }
+            .font(.ui(.footnote)).padding(10)
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    /// 同上面 ScrollView 里「正在工作」那一行
+    @ViewBuilder
+    private func deckFooter(_ chat: ChatStore, _ slot: AppModel.SessionSlot, _ activity: String?) -> some View {
+        if activity == "busy", model.connected {
+            SessionReader(slot: slot) { session in
+                if let session {
+                    let working = WorkingView(since: Date(timeIntervalSince1970: (chat.turnStart ?? session.updatedAt ?? Date().timeIntervalSince1970 * 1000) / 1000),
+                                              activity: session.activityText, stuckMinutes: session.stuckMinutes)
+                    if session.stuckMinutes != nil {
+                        working
+                    } else {
+                        Color.clear.frame(height: WorkingView.rowHeight)
+                            .overlay(alignment: .topLeading) { working }
+                    }
+                }
+            }
+        }
+    }
+    #endif
+
     #if os(macOS)
     /// Mac 上判断「贴不贴底」只看位置：鼠标滚轮不报手势阶段，靠「手指在拖」判断的话，往上翻着看时一来新消息就会被拽回底部。
     /// 内容高度没变、位置变了 = 你在翻（滚轮、触控板、拖滚动条、翻页键）：离底部 160 以内算贴底，再往上就不贴；
@@ -666,7 +759,8 @@ struct ChatView: KLView {
                 QueueStrip(key: key, session: session, chat: chat)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            if model.connected, let stage = session?.liveStage {
+            // 只知道在调哪个工具的（电脑上任务阶段技能关着）不放这里：对话里本来就看得到，只在会话列表上标（12-11 反馈：多余、占高度）
+            if model.connected, let stage = session?.liveStage, !stage.doing {
                 StageStrip(stage: stage, available: chatHeight)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -685,7 +779,7 @@ struct ChatView: KLView {
             }
         }
         .animation(.klSnappy, value: session?.isWaiting)
-        .animation(.klSnappy, value: session?.liveStage == nil)
+        .animation(.klSnappy, value: session?.liveStage.map { $0.doing } ?? true)
         .animation(.klSnappy, value: session?.goal?.state)
         .animation(.klSnappy, value: session?.autoResume)
         .environment(\.chatWidth, chatWidth)   // 分屏的窄块里：卡片按钮上下叠、打字时收起语音和停止键
@@ -925,7 +1019,8 @@ struct ChatRowView: KLView {
         case .steps(let id, let steps, let hidden, let first):
             MessageRow(side: .bot, first: first, time: steps.last?.item.ts) { StepsCard(key: key, groupId: id, steps: steps, hidden: hidden) }
         case .event(let item):
-            EventRow(item: item)
+            // 换个 Agent 接力的分隔行（电脑端插的）；其余系统提示照常，停在出错上的那条下面带「换个 Agent 接力」
+            if let mark = item.relay { RelayDivider(item: item, mark: mark) } else { EventRow(key: key, item: item) }
         case .pending(let pending, let first):
             MessageRow(side: .me, first: first) { PendingMessage(key: key, pending: pending) }
         }
@@ -1196,6 +1291,81 @@ private struct ChatLinkOpener: KLViewModifier {
         }
     }
 }
+
+#if os(macOS) && KL_MODERN
+/// Mac 主包：读这个会话的行、交给 ChatDeck。单独成一个视图：来新消息、逐字长一截时只有这里重算，
+/// 对话页（标题、输入区、一堆面板修饰器）不跟着重算——原来整页每次都要重算、重新比一遍，一次十几二十毫秒（12-15 测试台）
+private struct DeckList: KLView {
+    @EnvModel private var model
+    let key: String
+    let chat: ChatStore
+    let slot: AppModel.SessionSlot
+    let window: RowWindow
+    let scroll: ScrollState
+    let freeze: RowFreeze
+    let deck: DeckController
+    let dormant: Bool
+    let thaw: Int
+    let revealed: Int
+    @Binding var limit: Int
+    @Binding var newPill: Bool
+    @Binding var farUp: Bool
+    let jumping: Bool
+    let flashRow: String?
+    let width: CGFloat
+    let header: (_ rows: [ChatRow], _ all: [ChatRow]) -> AnyView
+    let footer: (_ activity: String?) -> AnyView
+    let openAgentInfo: () -> Void
+
+    var klBody: some View {
+        let _ = PerfTrace.body("DeckList")
+        let activity = slot.activity
+        let all = allRows(activity)
+        let shown = min(revealed, limit)
+        let rows = !jumping && shown < all.count ? Array(all.suffix(shown)) : all
+        // 上下两条只在这些变了时换（不然每来一条消息都把它们重建一遍）
+        let headerKey = "\(rows.count == all.count)|\(revealed >= limit)|\(chat.loading)|\(chat.retrying)|\(chat.failed)|\(chat.hasMore)|\(chat.loaded)|\(chat.items.isEmpty)"
+        let footerKey = "\(activity == "busy")|\(model.connected)|\(chat.turnStart ?? 0)"
+        ChatDeck(key: key, rows: rows, window: window, flashRow: flashRow, width: width,
+                 headerKey: headerKey, header: { header(rows, all) }, footerKey: footerKey, footer: { footer(activity) },
+                 scroll: scroll, controller: deck) { stick, far in
+            if stick, newPill { newPill = false }
+            if far != farUp { farUp = far }
+        }
+        .environment(\.chatWidth, width)
+        .environment(\.chatAgent, slot.agent)
+        .environment(\.chatFace, slot.face)
+        .environment(\.openAgentInfo, AgentInfoOpener(action: openAgentInfo))
+        .font(ChatType.body)
+        .lineSpacing(ChatType.lineSpacing)
+        .klOnChange(of: rows.map(\.id), initial: true) { _, ids in window.setOrder(ids) }
+        .klOnChange(of: rows.last?.id) { _, _ in
+            // 新消息来了：本来就在底部（或是我刚发的）就跟着滚下去；往上翻着看就只冒「新消息 ↓」
+            var mine = false
+            if case .pending? = rows.last { mine = true }
+            if scroll.stick || mine {
+                scroll.stick = true
+                newPill = false
+                // 看过更早的消息又回到底部了：收回只画最后 shownRows 行
+                if limit > ChatView.shownRows, !jumping { limit = ChatView.shownRows }
+                deck.scrollTo("bottom", anchor: .bottom, animated: true)
+            } else {
+                newPill = true
+            }
+        }
+    }
+
+    /// 同 ChatView.rows：藏着的那套不跟新内容，切回来按最新的排一次
+    private func allRows(_ activity: String?) -> [ChatRow] {
+        _ = thaw
+        if freeze.active, let rows = freeze.rows { return rows }
+        if dormant, let rows = freeze.rows, !rows.isEmpty { return rows }
+        let rows = PerfTrace.measure("行布局 \(chat.items.count) 条") { chat.rows(activity: activity) }
+        freeze.rows = rows
+        return rows
+    }
+}
+#endif
 
 /// 对话页的消息行（见 ChatView 里的说明）：行、高亮的行都没变就不重算
 private struct ChatRowsList: KLView, Equatable {

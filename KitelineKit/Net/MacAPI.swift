@@ -33,6 +33,13 @@ final class MacAPI: @unchecked Sendable {
     var hub: DeviceHub?
     /// 事件流要不要只推变了的部分（patch=1）。另加的电脑（LinkedHost）要整份：合并时按整份换
     var wantsPatch = true
+    /// 重连时带上手里那份状态的指纹（请求头 X-Kiteline-Have，AppModel.stateHave 算）：新版电脑只补差异（statesync），
+    /// 旧版电脑、Windows / Linux 电脑端不认这个头，照旧发整份。每次建流前由 AppModel 设好
+    var stateHave: String? {
+        get { lock.withLock { storedHave } }
+        set { lock.withLock { storedHave = newValue } }
+    }
+    private var storedHave: String?
     /// 远程访问那条常驻连接的状态（选路、显示线路用）。主电脑读 tars_p2p_link；另加的电脑读自己那条通道（LinkedHost 设）
     var linkReader: @Sendable () -> PhoneP2P.Link = { PhoneP2P.readLink() }
     /// 上次通的那个地址；网络变了、请求连不上时清掉，下次先探路
@@ -529,6 +536,7 @@ final class MacAPI: @unchecked Sendable {
             // patch=1：之后的状态只推变了的部分（新版 Mac 支持；旧版和 Windows/Linux 电脑端不认这个参数，照旧推整份）
             var request = try MacClient.request(url(base, "/api/events", wantsPatch ? ["patch": "1"] : [:]), token: token)
             request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+            if wantsPatch, let have = stateHave, !have.isEmpty { request.setValue(have, forHTTPHeaderField: "X-Kiteline-Have") }
             do {
                 return try await streamClient.bytes(request)
             } catch let error as URLError where Self.isUnreachable(error) {

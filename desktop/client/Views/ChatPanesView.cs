@@ -130,6 +130,8 @@ public sealed class ChatPanesView : Panel
     /// （12-02 实测三列长对话约 330 毫秒，加上切回后的刷新近 1 秒），所以留着的那几套连树一起留
     readonly Dictionary<string, Panel> trees = new();
     readonly Dictionary<string, string> treeSigs = new();
+    /// 每棵树里的每一块：只换标签栏时直接拿，不用把整棵界面树（6 列长对话几千个控件）翻一遍去找
+    readonly Dictionary<string, List<PaneView>> paneViews = new();
     string shownSpace = "\u0001";
 
     void Rebuild()
@@ -154,6 +156,7 @@ public sealed class ChatPanesView : Panel
             Children.Remove(trees[id]);
             trees.Remove(id);
             treeSigs.Remove(id);
+            paneViews.Remove(id);
         }
         var switched = space != shownSpace;
         shownSpace = space;
@@ -170,7 +173,7 @@ public sealed class ChatPanesView : Panel
         if (host.Children.Count > 0 && treeSigs.GetValueOrDefault(space) == sig
             && keys.All(k => chats.TryGetValue(k, out var c) && host.IsVisualAncestorOf(c)))
         {
-            var views = host.GetVisualDescendants().OfType<PaneView>().ToList();
+            var views = paneViews.TryGetValue(space, out var kept) && kept.All(v => host.IsVisualAncestorOf(v)) ? kept : host.GetVisualDescendants().OfType<PaneView>().ToList();
             var current = panes.Panes.ToDictionary(x => x.Id);
             if (views.Count == current.Count && views.All(v => current.ContainsKey(v.PaneId)))
             {
@@ -192,7 +195,10 @@ public sealed class ChatPanesView : Panel
             }
         host.Children.Clear();
         // 新版界面上面还有一排项目（ProjectStrip 占着标题栏那一带）：标签栏不用往上长、也不用给窗口按钮让位
+        building = [];
         host.Children.Add(Node(panes.Root, atTop: !Model.Layout.New, atRight: !Model.Layout.New));
+        paneViews[space] = building;
+        building = null;
         treeSigs[space] = sig;
         // 分屏时同一封信的两张信件用绳子连起来（盖在最上面，只有贴着绳子的地方接鼠标）
         Children.Remove(ropes);
@@ -212,9 +218,13 @@ public sealed class ChatPanesView : Panel
         return chat;
     }
 
+    /// 正在排的那棵树里建出来的每一块（见 paneViews）
+    List<PaneView>? building;
+    PaneView Track(PaneView view) { building?.Add(view); return view; }
+
     Control Node(ChatPanes.Node node, bool atTop, bool atRight) => node switch
     {
-        ChatPanes.PaneNode p => new PaneView(this, p.Pane, atTop, atRight),
+        ChatPanes.PaneNode p => Track(new PaneView(this, p.Pane, atTop, atRight)),
         ChatPanes.SplitNode s => new SplitView(this, s, atTop, atRight),
         _ => new Panel(),
     };
@@ -379,6 +389,7 @@ public sealed class ChatPanesView : Panel
         readonly Border overlay = new() { IsHitTestVisible = false, IsVisible = false, CornerRadius = new CornerRadius(12), BorderThickness = new Thickness(1.5) };
         readonly TextBlock hint = Ui.Text("", 12, FontWeight.SemiBold, "Accent");
         readonly Control body;
+        string headerSignature;
 
         public PaneView(ChatPanesView owner, ChatPanes.Pane pane, bool atTop, bool atRight)
         {
@@ -387,6 +398,7 @@ public sealed class ChatPanesView : Panel
             this.atRight = atRight;
             ClipToBounds = true;
             header = new PaneHeader(pane, atTop, atRight);
+            headerSignature = PaneHeader.Signature(pane, atTop, atRight);
             body = pane.Key is string key ? owner.Chat(key, pane.Id) : new PanePicker(pane.Id);
             DockPanel.SetDock(header, Dock.Top);
             dock.Children.Add(header);
@@ -411,6 +423,10 @@ public sealed class ChatPanesView : Panel
         /// （摘下再挂回去 Avalonia 要把整列对话重排一遍）。now = 这一块现在的数据（切回这套分屏后是新读出来的对象）
         public void Refresh(ChatPanes.Pane now)
         {
+            // 标签栏上用到的东西都没变（会话列表一两秒就来一次，多半只是别的会话、或这个会话不显示在标签上的字段变了）：不重建。
+            // 以前每次都把每一块的标签栏整个换掉，6 列同时有输出时也是界面线程的一份大头（12-14 取样）
+            if (ReferenceEquals(now, pane) && PaneHeader.Signature(now, atTop, atRight) == headerSignature) return;
+            headerSignature = PaneHeader.Signature(now, atTop, atRight);
             pane = now;
             var fresh = new PaneHeader(now, atTop, atRight);
             DockPanel.SetDock(fresh, Dock.Top);
@@ -508,6 +524,31 @@ public sealed class PaneHeader : Panel
         var width = double.IsInfinity(available.Width) ? 800 : available.Width;
         if (Math.Abs(width - lastWidth) > 0.5) { lastWidth = width; Build(width); }
         return base.MeasureOverride(available);
+    }
+
+    /// 标签栏画出来要用到的全部东西（见 PaneView.Refresh）：一块的标签、当前块、分了几块，每个标签的标题、状态点、提示，右边按钮（标记、群成员）
+    public static string Signature(ChatPanes.Pane pane, bool atTop, bool atRight)
+    {
+        var model = AppModel.Shared;
+        var panes = ChatPanes.Shared;
+        var parts = new List<object?> { pane.Id, pane.Key, panes.FocusId == pane.Id, panes.Count > 1, atTop, atRight, Model.Layout.New, Lang.Current };
+        foreach (var key in pane.Tabs.Append(pane.Key).Distinct())
+        {
+            if (key is null) { parts.Add("∅"); continue; }
+            parts.Add(key);
+            parts.Add(PaneTab.Title(key));
+            if (CodeTabs.Is(key)) { parts.Add(CodeTabs.IsDirty(key)); continue; }
+            if (MainModel.GroupIdOf(key) is string gid)
+            {
+                if (GroupState.Shared.Group(gid) is GroupInfo g)
+                    parts.AddRange([g.Name, g.Marked, g.Members.Count, string.Join(",", g.Members.Select(m => m.Name)), GroupChatPage.MembersOpen(gid),
+                        g.Members.Any(m => model.Session(m.Key)?.IsBusy == true)]);
+                continue;
+            }
+            var s = model.Session(key);
+            parts.AddRange(s is null ? ["past", model.PastMeta.ContainsKey(key)] : [s.Error is null, s.Activity, s.ReadOnly, s.SourceName, s.FolderLabel, model.IsMarked(key)]);
+        }
+        return string.Join("\u0001", parts);
     }
 
     IReadOnlyList<string?> Entries => [.. pane.Tabs.Select(t => (string?)t), .. pane.Key is null ? new string?[] { null } : []];

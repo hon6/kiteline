@@ -60,6 +60,20 @@ DESKTOP_DONE = ("completed", "complete", "done", "failed", "error", "cancelled",
 DESKTOP_BUSY = ("running", "in_progress", "processing", "streaming", "busy", "working")
 
 
+def ro_connect(url, timeout=2):
+    """只读打开别的程序的库（url 是 file:… 不带参数）。WAL 模式的库在那个程序退出后没有 -wal / -shm，较新的系统 SQLite
+    （macOS 27 自带的 3.54）只读方式打不开，报 unable to open database file：这时库没人在写，按不可变的读"""
+    db = sqlite3.connect(url + "?mode=ro", uri=True, timeout=timeout)
+    try:
+        db.execute("select 1 from sqlite_master limit 1").fetchall()
+        return db
+    except sqlite3.OperationalError as error:
+        db.close()
+        if "unable to open" not in str(error):
+            raise
+    return sqlite3.connect(url + "?immutable=1", uri=True, timeout=timeout)
+
+
 def create(kl):
     # 终端：中台的通用终端层（tmux、Windows 控制台同一套，HOST_CAPS term.any）；老中台没有时只认 tmux
     _term_pane = getattr(kl, "term_pane", None) or kl.find_tmux_pane
@@ -109,7 +123,7 @@ def create(kl):
         """只读打开 WorkBuddy 的 workbuddy.db（它开着、正在写也能读）；读不了（被锁住超过半秒、坏了）返回 None，
         和「真没有任务」分开（读不了时沿用上一次的列表，别让手机上的任务一闪就没了）。在主循环里调，等锁不能久"""
         try:
-            db = sqlite3.connect("file:%s?mode=ro" % pathname2url(path), uri=True, timeout=0.5)
+            db = ro_connect("file:%s" % pathname2url(path), timeout=0.5)
         except sqlite3.Error:
             return None
         try:

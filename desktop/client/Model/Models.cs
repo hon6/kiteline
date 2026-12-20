@@ -29,6 +29,8 @@ public sealed record SessionInfo
     public string? Reason { get; init; }
     public string? Preview { get; init; }
     public string? PendingTool { get; init; }
+    /// <summary>在等确认、手机上却拿不出确认的内容时为什么（off / stale / unknown，同 Mac 的 Snapshot.askHidden）：确认卡片上照它写提醒</summary>
+    public string? AskHidden { get; init; }
     public bool CanReply { get; init; }
     public string? Cwd { get; init; }
     public double? UpdatedAt { get; init; }
@@ -40,6 +42,8 @@ public sealed record SessionInfo
     public double? AutoResumeAt { get; init; }
     public string? AutoResumeState { get; init; }
     public string? AutoResumeTo { get; init; }
+    /// 换个 Agent 接力（见 Views/RelayViews.cs）：Agents 是这个会话已经接力过的 agent；老版本后台没有
+    public SessionRelay? Relay { get; init; }
     public string? Effort { get; init; }
     public bool? Ultracode { get; init; }
     /// 权限模式：default / acceptEdits / plan / auto / bypassPermissions
@@ -85,7 +89,7 @@ public sealed record SessionInfo
 
     public bool IsWaiting => Activity == "waiting";
     /// 正在做（忙、等确认）才显示阶段
-    public StageInfo? LiveStage => IsBusy || IsWaiting ? Stage : null;
+    public StageInfo? LiveStage => Stage is { Doing: true } ? (IsBusy ? Stage : null) : IsBusy || IsWaiting ? Stage : null;
     public bool IsBusy => Activity == "busy";
     /// 只用来挑说法（「等同于在 VS Code 中按 Esc」）；功能有没有一律看 Can
     public bool IsClaude => Agent == Agents.DefaultId;
@@ -127,6 +131,7 @@ public sealed record SessionInfo
             Reason = n.Str("reason"),
             Preview = n.Str("preview"),
             PendingTool = n.Str("pendingTool"),
+            AskHidden = n.Str("askHidden"),
             CanReply = n.Bool("canReply") ?? false,
             Cwd = n.Str("cwd"),
             UpdatedAt = n.Num("updatedAt"),
@@ -136,6 +141,7 @@ public sealed record SessionInfo
             AutoResumeAt = n.Get("autoResume").Num("at"),
             AutoResumeState = n.Get("autoResume").Str("state"),
             AutoResumeTo = n.Get("autoResume").Str("to"),
+            Relay = SessionRelay.Parse(n.Get("relay")),
             Effort = n.Str("effort"),
             Ultracode = n.Bool("ultracode"),
             PermissionMode = n.Str("permissionMode"),
@@ -152,7 +158,7 @@ public sealed record SessionInfo
             SessionId = n.Str("sessionId"),
             Branch = n.Str("branch") is { Length: > 0 } branch ? branch : null,
             Worktree = n.Str("worktree") is { Length: > 0 } tree ? tree : null,
-            Stage = StageInfo.Parse(n.Get("stage")),
+            Stage = StageInfo.Parse(n.Get("stage")) ?? StageInfo.ParseDoing(n.Get("doing")),
             Goal = GoalInfo.Parse(n.Get("goal")),
             Hostable = n.Bool("hostable") ?? false,
             HostedIssue = HostedIssue.Parse(n.Get("hostedIssue")),
@@ -196,12 +202,14 @@ public sealed record GoalInfo(string Text, string State, int? Checks, string? Re
 /// 列表里「正在工作」前的「2/4 开发中」、对话页上的任务进展。步骤名、走过的步骤存成文字：记录按值比较，存列表就每次都算「变了」
 /// 任务分了几部分（几个端）时 Part 是正在做的那部分，PartsText 每行「名字\t第几步\t做完没有」；Step 这些说的是正在做的那部分
 public sealed record StageInfo(int Step, int Total, string Label, string Steps, double? Since, double? TurnAt, string? Note, bool Auto, string Marks,
-                               string? Part = null, string PartsText = "")
+                               string? Part = null, string PartsText = "", bool Doing = false)
 {
+    /// Doing：电脑上把任务阶段技能关了，不是阶段、只知道正在调哪个工具（由会话的 doing 字段拼的，见 ParseDoing）。Label 是工具名，空 = 没在调工具（显示「运行中」）
+    public string DoingText => Label.Length == 0 ? L("运行中") : Label + " ing";
     /// 「2/4 开发中」、分了部分的「iPhone · 2/4 开发中」（步骤名按界面语言换，agent 自定的原样）
-    public string Short => (Part is null ? "" : Part + " · ") + $"{Step}/{Total} {L(Label)}";
+    public string Short => Doing ? DoingText : (Part is null ? "" : Part + " · ") + $"{Step}/{Total} {L(Label)}";
     /// 哪部分、第几步、名字、说明：变了任务进展条才重建
-    public string Token => $"{Part}/{Step}/{Total}/{Label}/{Note}";
+    public string Token => $"{Part}/{Step}/{Total}/{Label}/{Note}/{Doing}";
 
     /// 各部分：名字、做到第几步（0 = 还没开始）、做完没有；正在做的那部分的第几步用 Step
     public IReadOnlyList<(string Name, int Step, bool Done)> Parts =>
@@ -237,6 +245,10 @@ public sealed record StageInfo(int Step, int Total, string Label, string Steps, 
         }
         return output;
     }
+
+    /// 会话数据里的 doing（电脑上任务阶段技能关着、会话忙时才有）：{tool, since, turnAt}
+    public static StageInfo? ParseDoing(JsonNode? n) =>
+        n is JsonObject ? new StageInfo(0, 0, n.Str("tool") ?? "", "", n.Num("since"), n.Num("turnAt"), null, true, "", Doing: true) : null;
 
     public static StageInfo? Parse(JsonNode? n)
     {
@@ -274,6 +286,29 @@ public sealed record PendingOption(string Key, string Label, string Style)
 }
 
 /// Hosted：这台能后台运行 Claude Code 时才有，on / off（按设备开，见 Views/HostedSetup.cs）；本机、Windows、老版本后台没有
+/// 会话列表项的 relay：换过哪些 agent 接力（Agents）、最近一次接力的时间（At，毫秒）；暂时只解析不显示
+/// Back：能交接回去的会话（前面干过、现在不是它在干、所在电脑连着的；老版本后台没有）
+public sealed record SessionRelay(IReadOnlyList<string> Agents, double? At, IReadOnlyList<RelayBack> Back)
+{
+    public static SessionRelay? Parse(JsonNode? n) => n is JsonObject
+        ? new SessionRelay(n.Strings("agents"), n.Num("at"), (n.Arr("back")?.Items() ?? []).Select(RelayBack.Parse).OfType<RelayBack>().ToList()) : null;
+}
+
+/// 能交接回去的一个会话；Label 如「Claude Code · 虚拟机」
+public sealed record RelayBack(string Key, string Agent, string SourceId, string Label)
+{
+    public static RelayBack? Parse(JsonNode? n) => n.Str("key") is { Length: > 0 } key
+        ? new RelayBack(key, n.Str("agent") ?? "", n.Str("sourceId") ?? "", n.Str("label") ?? "") : null;
+}
+
+/// 对话里接力分隔行的数据（event 带的 relay）：接力给的 agent id、显示名、发给它的交接提示全文
+public sealed record RelayMark(string Agent, string From, string? Name, string? Prompt)
+{
+    public static RelayMark? Parse(JsonNode? n) => n is JsonObject && n.Str("agent") is { Length: > 0 } agent
+        ? new RelayMark(agent, n.Str("from") ?? "", n.Str("name"), n.Str("prompt"))
+        : null;
+}
+
 /// 后台启动 Claude Code 没成功的原因（后台 hosted_issue / Mac 版 Hosted.classify 给）：Reason、Fix 是整句中文，按表翻译；Detail 是原始报错（路径等），不翻译
 public sealed record HostedIssue(string Kind, string Reason, string Fix, string? Detail, double At)
 {
@@ -437,6 +472,8 @@ public sealed class ChatItem : IEquatable<ChatItem>
     public List<string>? Risk;
     /// 会话之间的消息：发出的那步（tool SendMessage）、收到的那条（event）带着，见 Model/Peers.cs
     public PeerInfo? Peer;
+    /// 换个 Agent 接力的分隔行（event 带 relay 字段）：画成「以下由 某某 接着做」，见 Views/RelayViews.cs
+    public RelayMark? Relay;
     /// SendMessage 的结果里的 msg_id（和收信那边配对）
     public string? MsgId;
     /// agent 经待办技能记的待办（agent_todo）：要你自己动手的事
@@ -480,6 +517,7 @@ public sealed class ChatItem : IEquatable<ChatItem>
             Asks = n.Get("asks") is JsonArray ? n.Strings("asks") : null,
             Risk = n.Get("risk") is JsonArray ? n.Strings("risk") : null,
             Peer = PeerInfo.Parse(n.Get("peer")),
+            Relay = RelayMark.Parse(n.Get("relay")),
             MsgId = n.Str("msgId"),
             ForUser = n.Bool("forUser"),
             Title = n.Str("title"),

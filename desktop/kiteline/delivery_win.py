@@ -560,7 +560,15 @@ def _send_vscode(prompt, record, submit, siblings, check_waiting=True):
         def landed():
             now = uia_win.input_text(hwnd, titles)
             return now is None or now != before
-        if not delivery.poll(1.2, landed):
+        # 等 2.5 秒：网页辅助功能树跟得慢（12-12 Win11 远程桌面实测 1.2 秒内读到的还是旧的），太早判落空会再粘一次，同一段话发两遍
+        settled = delivery.poll(2.5, landed)
+        # 前台一直是这个 VS Code 窗口：Ctrl+V 落在了它的输入框里（粘之前已把光标放进去），只是读得晚，再等一会儿，不急着再粘
+        # （12-12 注入读延迟复现：刚经链接切过会话标签时，界面加读取要 3 秒多）。前台被别的程序抢走才是真落空
+        if not settled and user32.GetForegroundWindow() == hwnd:
+            settled = delivery.poll(2.5, landed)
+            if settled:
+                log.write("粘贴后过了 2.5 秒才读到输入框变化（前台一直是这个 VS Code 窗口），不再粘")
+        if not settled:
             log.write("粘贴后输入框没变（前台是 %s），叫回 VS Code 再粘一次" % _front_name())
             _force_foreground(hwnd)
             time.sleep(0.3)
@@ -572,7 +580,11 @@ def _send_vscode(prompt, record, submit, siblings, check_waiting=True):
             if again == "elsewhere":
                 _restore_clipboard_later(saved)
                 return Outcome(False, False, delivery.focus_elsewhere(record, place))
-            _tap(VK_V, ctrl=True)
+            # 再粘之前再读一次：第一次其实粘上了、只是读得晚的，不再粘（不然输入框里是两遍）
+            if landed():
+                log.write("叫回 VS Code 后读到第一次已粘上，不再粘")
+            else:
+                _tap(VK_V, ctrl=True)
             if not delivery.poll(1.2, landed):
                 log.write("重新粘贴后输入框仍没变（前台是 %s），不发" % _front_name())
                 _restore_clipboard_later(saved)
@@ -606,7 +618,14 @@ def _send_vscode(prompt, record, submit, siblings, check_waiting=True):
     if pasted is not None:
         def cleared():
             return delivery.submitted_from(uia_win.input_text(hwnd, titles), pasted, prompt)
-        if not delivery.poll(2.0 if slash else 1.5, cleared):
+        # 等 2.5 秒：读得晚时太早判没提交会多按一下回车，多按的回车落在刚弹出的确认框上就替用户选了（同粘贴核对）
+        done = delivery.poll(2.5, cleared)
+        # 前台一直是这个 VS Code 窗口：多半是读得晚，再等一会儿再决定补不补按（同粘贴核对）
+        if not done and user32.GetForegroundWindow() == hwnd:
+            done = delivery.poll(2.5, cleared)
+            if done:
+                log.write("回车后过了 2.5 秒才读到输入框清空（前台一直是这个 VS Code 窗口），不补按")
+        if not done:
             log.write("回车后输入框里仍是这段话（前台是 %s），补按一次" % _front_name())
             if user32.GetForegroundWindow() != hwnd:
                 _force_foreground(hwnd)
@@ -709,6 +728,8 @@ def run_ui(actions, plugin_step):
                             return delivery.ui_problem(actions, "%s 没有在运行" % shown, filled)
                         folder = action.get("folder") or ""
                         names = [p for p in folder.rstrip("\\/").replace("\\", "/").split("/") if p and not p.endswith(":")][::-1]
+                        # 插件报的窗口标题里那一段（多根工作区是「Untitled (Workspace)」，标题里没有目录名）：按目录找不到再按它找
+                        names += [action["title"]] if action.get("title") else []
                         target = next((w for n in names for w in windows if delivery.window_matches(w[1], n, False)), None)
                         if target is None and len(windows) == 1:
                             target = windows[0]

@@ -88,6 +88,9 @@ struct SidebarRail: KLView {
             page(KitelineModel.usageID, "chart.bar", L("用量"))
             Spacer(minLength: 8)
             UpdateButton(size: 24)
+            // 调度中心（12-11 起的位置：底部这组最上面）：agent 开的浏览器、模拟器，单独一个窗口
+            RailButton(symbol: "", help: L("调度中心：Agent 打开的浏览器和模拟器"), center: true) { CenterWindowController.shared.show() }
+                .tourAnchor("rail.center")
             // 切回经典界面（11-25 反馈：从右上角挪到这里，虚拟屏幕上面；右上角只留侧栏开关）
             RailButton(symbol: "rectangle.split.2x1", help: L("切换回经典界面（顶部入口格子 + 会话列表）")) { LayoutSwitch.toggle(model) }
                 .tourAnchor("layoutSwitch")
@@ -172,12 +175,16 @@ private struct RailButton: KLView {
     let symbol: String
     let help: String
     var tint = false
+    /// 调度中心的图标是自己画的（斜着分两半：地球 + 手机），不是系统符号
+    var center = false
     let action: () -> Void
     @State private var hovering = false
 
     var klBody: some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 18, weight: .regular))
+            Group {
+                if center { CenterGlyph(size: 21) } else { Image(systemName: symbol).font(.system(size: 18, weight: .regular)) }
+            }
                 .foregroundStyle(tint ? Color.tarsBrand : (hovering ? (Look.shared.scheme?.activityFgColor ?? .primary) : (Look.shared.scheme?.activityInactiveColor ?? .secondary)))
                 .frame(width: 48, height: 40)
                 .contentShape(Rectangle())
@@ -222,6 +229,7 @@ struct StatusBar: KLView {
     var top = false
     @ObservedObject private var stats = SidebarStats.shared
     @ObservedObject private var perf = AppPerf.shared
+    @State private var showPerf = false
 
     var klBody: some View {
         let busy = model.sessions.filter { $0.activity == .busy }.count
@@ -243,12 +251,14 @@ struct StatusBar: KLView {
             }
             divider
             // Kiteline 自己（主程序加它起的监视进程）占了多少：几秒采一次
-            StatusItem(help: L("Kiteline 自身的开销（主程序及其启动的监视进程）：CPU 按单个核心计，内存为实际占用")) {} label: {
+            // 点了弹负载详情：各进程的 CPU / 内存、主程序内存构成、释放内存（12-15）
+            StatusItem(help: L("Kiteline 自身的开销（主程序及其启动的监视进程）：点击查看各进程负载、释放内存")) { showPerf.toggle() } label: {
                 Image(systemName: "cpu")
                 Text(L("CPU %@", perf.cpuText)).monospacedDigit()
                 Image(systemName: "memorychip").padding(.leading, 6)
                 Text(L("内存 %@", perf.memoryText)).monospacedDigit()
             }
+            .popover(isPresented: $showPerf, arrowEdge: top ? .bottom : .top) { PerfPanel() }
             divider
             StatusItem(help: L("运行中的会话")) { model.showSideTab("sessions") } label: {
                 Image(systemName: "bubble.left.and.bubble.right")
@@ -421,6 +431,7 @@ final class AppPerf: ObservableObject {
         let now = ProcessInfo.processInfo.systemUptime
         var seconds: [pid_t: Double] = [:]
         var footprint: UInt64 = 0
+        var bytes: [pid_t: UInt64] = [:]
         for pid in [getpid()] + Self.children() {
             var info = rusage_info_v2()
             let ok = withUnsafeMutablePointer(to: &info) { pointer in
@@ -429,16 +440,103 @@ final class AppPerf: ObservableObject {
             guard ok == 0 else { continue }
             seconds[pid] = Double(info.ri_user_time + info.ri_system_time) * Self.timebase
             footprint += info.ri_phys_footprint
+            bytes[pid] = info.ri_phys_footprint
         }
+        memoryOf = bytes
         var percent = cpu
+        var each: [pid_t: Double] = [:]
         if let last, now > last.at {
             // 只算两次都在的进程（中途新起的下一轮再算），进程退出了不会算出负数
-            let used = seconds.reduce(0.0) { sum, item in sum + max(0, item.value - (last.cpu[item.key] ?? item.value)) }
-            percent = used / (now - last.at) * 100
+            for (pid, value) in seconds { each[pid] = max(0, value - (last.cpu[pid] ?? value)) / (now - last.at) * 100 }
+            percent = each.values.reduce(0, +)
         }
         last = (now, seconds)
         if abs(percent - cpu) >= 0.05 { cpu = percent }
         if memory != footprint { memory = footprint }
+        if detailed { refreshDetail(cpu: each, memory: memoryOf) }
+    }
+
+    // MARK: 负载详情（状态栏点开的面板开着时才算）
+
+    /// 一行进程：主程序、本机监视进程、远端连接（几条 ssh 合成一行）、别的子进程按程序名
+    struct Row: Identifiable, Equatable {
+        let id: String
+        let name: String
+        let note: String
+        let count: Int
+        let cpu: Double
+        let memory: UInt64
+    }
+    @Published private(set) var rows: [Row] = []
+    /// 主程序：堆里在用的（其余是界面绘制、系统库、malloc 空着没还的）、实际占用、启动以来最高。
+    /// 堆里「已分配未在用」那部分有的页系统已经收回、不算占用，单列出来会偏大（12-15 实测比实际占用还多），所以不单列
+    @Published private(set) var heapUsed: UInt64 = 0
+    @Published private(set) var mainMemory: UInt64 = 0
+    @Published private(set) var peak: UInt64 = 0
+    private var panels = 0
+    private var detailed: Bool { panels > 0 }
+
+    func openDetail() {
+        panels += 1
+        start()
+        sample()
+    }
+
+    func closeDetail() {
+        panels = max(0, panels - 1)
+        stop()
+    }
+
+    private var memoryOf: [pid_t: UInt64] = [:]
+
+    private func refreshDetail(cpu each: [pid_t: Double], memory: [pid_t: UInt64]) {
+        let me = getpid()
+        var groups: [String: (name: String, note: String, count: Int, cpu: Double, memory: UInt64)] = [:]
+        var order: [String] = []
+        for (pid, bytes) in memory {
+            let (id, name, note) = pid == me ? ("main", L("主程序"), L("界面、会话列表、对话内容")) : Self.describe(pid)
+            if groups[id] == nil { order.append(id); groups[id] = (name, note, 0, 0, 0) }
+            groups[id]!.count += 1
+            groups[id]!.cpu += each[pid] ?? 0
+            groups[id]!.memory += bytes
+        }
+        var next: [Row] = []
+        for id in order {
+            guard let group = groups[id] else { continue }
+            next.append(Row(id: id, name: group.name, note: group.note, count: group.count, cpu: group.cpu, memory: group.memory))
+        }
+        // 主程序排第一，其余按内存从大到小
+        next.sort { left, right in
+            if (left.id == "main") != (right.id == "main") { return left.id == "main" }
+            return left.memory > right.memory
+        }
+        if next != rows { rows = next }
+        var stats = malloc_statistics_t()
+        malloc_zone_statistics(nil, &stats)
+        heapUsed = UInt64(stats.size_in_use)
+        mainMemory = memory[me] ?? 0
+        var info = rusage_info_v4()
+        let ok = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(me, RUSAGE_INFO_V4, $0) }
+        }
+        if ok == 0 { peak = info.ri_lifetime_max_phys_footprint }
+    }
+
+    /// 子进程是什么：本机监视进程（python 跑 ccpulse-watch）、远端连接（ssh）、别的按程序名
+    private static func describe(_ pid: pid_t) -> (String, String, String) {
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+        let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
+        let path = length > 0 ? String(cString: buffer) : ""
+        let exe = (path as NSString).lastPathComponent.lowercased()
+        if exe == "ssh" { return ("ssh", L("远端连接"), L("连到别的电脑的 ssh")) }
+        if exe.hasPrefix("python") { return ("watcher", L("本机监视进程"), L("读本机各 agent 的对话记录")) }
+        let name = exe.isEmpty ? "\(pid)" : (path as NSString).lastPathComponent
+        return ("exe." + exe, name, "")
+    }
+
+    static func text(_ bytes: UInt64) -> String {
+        let mb = Double(bytes) / 1_048_576
+        return mb >= 1024 ? String(format: "%.2f GB", mb / 1024) : String(format: "%.0f MB", mb)
     }
 
     /// 直接起的子进程
@@ -447,6 +545,96 @@ final class AppPerf: ObservableObject {
         let count = proc_listchildpids(getpid(), &pids, Int32(pids.count * MemoryLayout<pid_t>.size))
         guard count > 0 else { return [] }
         return Array(pids.prefix(Int(count))).filter { $0 > 0 }
+    }
+}
+
+/// 状态栏 CPU / 内存点开的负载详情：各进程占多少、主程序内存都花在哪、一键释放（12-15）
+private struct PerfPanel: KLView {
+    @ObservedObject private var perf = AppPerf.shared
+    @State private var chats = (sessions: 0, messages: 0)
+    @State private var busy = false
+    @State private var result: String?
+
+    var klBody: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("负载详情").font(.app(size: 13, weight: .semibold))
+                Spacer()
+                Text(L("合计 CPU %@ · 内存 %@", perf.cpuText, perf.memoryText)).monospacedDigit().foregroundStyle(.secondary)
+            }
+            VStack(spacing: 6) {
+                ForEach(perf.rows) { row in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(row.count > 1 ? L("%@（%lld 个）", row.name, row.count) : row.name)
+                            if !row.note.isEmpty { Text(row.note).font(.app(size: 11)).foregroundStyle(.tertiary) }
+                        }
+                        Spacer(minLength: 12)
+                        Text(String(format: row.cpu < 10 ? "%.1f%%" : "%.0f%%", row.cpu)).monospacedDigit().foregroundStyle(.secondary).frame(width: 52, alignment: .trailing)
+                        Text(AppPerf.text(row.memory)).monospacedDigit().frame(width: 70, alignment: .trailing)
+                    }
+                }
+            }
+            Divider()
+            VStack(alignment: .leading, spacing: 4) {
+                Text("主程序内存").font(.app(size: 12, weight: .medium))
+                line(L("对话与数据（在用）"), AppPerf.text(min(perf.heapUsed, perf.mainMemory)))
+                line(L("界面绘制、系统库、空闲未归还等"), AppPerf.text(perf.mainMemory > perf.heapUsed ? perf.mainMemory - perf.heapUsed : 0))
+                line(L("已载入的对话"), L("%lld 个会话 · %lld 条消息", chats.sessions, chats.messages))
+                line(L("启动以来最高"), AppPerf.text(perf.peak))
+            }
+            Divider()
+            HStack(alignment: .center, spacing: 10) {
+                Button { release() } label: {
+                    if busy { ProgressView().controlSize(.small) } else { Text("释放内存") }
+                }
+                .disabled(busy)
+                Text(result ?? L("屏幕上没显示的对话先放掉消息，再打开时照常载入；正在看的不受影响"))
+                    .font(.app(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            // 峰值过后系统没收回的那部分只有重启能放掉（malloc 在这台 Mac 的系统上不还空页，12-15 实测）
+            HStack(alignment: .center, spacing: 10) {
+                Button { Updater.shared.relaunchSelf() } label: { Text("重新启动") }
+                Text("占用仍偏高时用：约几秒，标签和分屏会恢复，正在运行的会话不受影响")
+                    .font(.app(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .font(.app(size: 12))
+        .lineLimit(nil)   // 状态栏那一层限了单行，弹出框会跟着继承
+        .padding(14)
+        .frame(width: 360)
+        .onAppear { perf.openDetail(); chats = KitelineKit.loadedChats }
+        .onDisappear { perf.closeDetail() }
+    }
+
+    private func line(_ title: String, _ value: String) -> some View {
+        HStack {
+            Text(title).foregroundStyle(.secondary)
+            Spacer()
+            Text(value).monospacedDigit()
+        }
+    }
+
+    private func release() {
+        busy = true
+        let before = MemoryWatch.footprintMB()
+        Thumbnail.purge()
+        KitelineKit.releaseMemory { slept in
+            // 空出来的堆让 malloc 还给系统（不一定还得出来，量到多少报多少）
+            malloc_zone_pressure_relief(nil, 0)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                let after = MemoryWatch.footprintMB()
+                let freed = max(0, before - after)
+                chats = KitelineKit.loadedChats
+                busy = false
+                result = freed >= 5
+                    ? L("释放了 %lld MB（%lld → %lld MB），放掉了 %lld 个会话的消息", freed, before, after, slept)
+                    : slept > 0
+                        ? L("放掉了 %lld 个会话的消息，占用没有明显下降（%lld MB）：其余是界面和峰值后系统没收回的，重新启动可以放掉", slept, after)
+                        : L("没有可释放的对话，占用 %lld MB：其余是界面和峰值后系统没收回的，重新启动可以放掉", after)
+                Log.write("释放内存：\(before) → \(after) MB，休眠 \(slept) 个会话")
+            }
+        }
     }
 }
 

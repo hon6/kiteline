@@ -193,6 +193,19 @@ enum SelfTest {
             scratch.set(parts.count > 2 ? parts[2] : "l", forKey: "lookSize")
             Look.shared.use(scratch)
         }
+        if what == "bridgealert" {
+            // 设置里关后台送达插件前弹的确认框（系统提示框，不是 SwiftUI 视图）：排好版后把它的窗口内容画出来
+            let alert = SettingsBridgeWarning.alert()
+            alert.layout()
+            let view = alert.window.contentView!
+            alert.window.appearance = app.appearance
+            view.layoutSubtreeIfNeeded()
+            guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+            view.cacheDisplay(in: view.bounds, to: rep)
+            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+            print("已渲染 \(what) → \(path) (\(Int(view.bounds.width))×\(Int(view.bounds.height)))")
+            return
+        }
         let state = AppState.shared
         let localConfig = SourceConfig.local()
         let sshConfig = SourceConfig.ssh(host: "dev-vm", name: "虚拟机")
@@ -477,6 +490,8 @@ extension SelfTest {
         NativeConversation.setUp()
         KitelineKit.quietPanels { Log.write("[capture] \($0)") }   // 弹出的面板小窗不出现在用户屏幕上（截图照样截得到）
         KitelineKit.ropesInCapture = true   // 分屏里的信绳是图层，截图画不出来：让它直接画进截图
+        // 新任务里预选哪家 agent（列表取回后有它才选，看长名字、「无法新建」的说明）：同离屏自测的 TARS_RENDER_AGENT
+        if let agent = ProcessInfo.processInfo.environment["TARS_RENDER_AGENT"] { NewTaskSheet.initialAgent = agent }
         step(script.split(separator: ";").map(String.init)[...], window)
     }
 
@@ -656,6 +671,13 @@ extension SelfTest {
         case "pluginsoptin":
             // 设置 → 插件：只展开「接入方式」（默认不接的插件的说明）
             PluginStore.expandOptInForCapture = true
+        case "skill":
+            // 技能 / 节省 token 的开关，和设置窗口一样经 updatePreferences 存（会记修改时间，见 SkillSettings）：skill:images:1、skill:compact:300000
+            let bits = arg.split(separator: ":").map(String.init)
+            if bits.count == 2, let value = Int(bits[1]) {
+                AppState.shared.updatePreferences { SkillSettings.set(bits[0], value, in: &$0.mobile) }
+                Log.write("[capture] 技能开关 \(bits[0])=\(value)，修改时间 \(Int64(AppState.shared.config.mobile.skillTimes[bits[0]] ?? 0))")
+            }
         case "plugin":
             // 插件开关（不经确认框，同确认后）：plugin:<id>:on / plugin:<id>:off
             let bits = arg.split(separator: ":").map(String.init)
@@ -903,6 +925,9 @@ extension SelfTest {
             } else if name == "ghost" {
                 KitelineKit.previewDrop(item?.id, zone: bits.count > 1 ? bits[1] : "")
             }
+        case "deck":
+            // Mac 主包的对话列表（ChatDeck）每一列的状态：行数、建了 / 挂着 / 可见几行、内容高、滚动位置、贴没贴底、行的顺序
+            for state in KitelineKit.deckStates() { Log.write("[capture] 列表 \(arg) \(state)") }
         case "cols": Log.write("[capture] 分屏：\(KitelineKit.panes.summary)；左边栏选中 \(KitelineModel.shared.selection ?? "-")；当前项目 \(KitelineModel.shared.projectPane?.replacingOccurrences(of: "\n", with: "|") ?? "-")")
         case "fakeproject":
             // 另一台设备上的同名项目到了（fakeproject:<来源 id>|<目录>）：合成一项的 id 可能因此换掉（12-02 重启后多列被清的复现）
@@ -933,11 +958,51 @@ extension SelfTest {
         case "effort":
             // 和在「模型和思考等级」里点某一档一样：effort:high（连点几次看会不会重复发）
             Log.write("[capture] 思考等级 \(arg)：\(KitelineKit.setEffort(key: KitelineModel.shared.selection ?? "", arg))")
-        case "click", "drag", "vdrag", "deskclick", "panelclick":
-            // deskclick:x,y = 在工单窗口里点、panelclick:x,y = 在最上面那个面板里点（坐标从它左上角算；
+        case "realclick", "realvdrag", "realwheel":
+            // 真的鼠标（系统级事件，屏幕上的指针会动、窗口会显示到前面，做完把指针放回原处；只在用户没在用电脑时跑）：
+            // realclick:x,y / realvdrag:x,y,dy（按住上下拖）/ realwheel:x,y,距离（往下滚）。坐标从窗口左上角算。
+            // 窗口内合成的事件（click / vdrag）进不了 SwiftUI 的拖动手势，拖动只能这样测（12-12 调度中心日志抽屉）
+            let n = arg.split(separator: ",").compactMap { Double($0) }
+            if n.count >= 2, let screen = NSScreen.screens.first {
+                window.alphaValue = 1
+                window.ignoresMouseEvents = false
+                NSApp.activate(ignoringOtherApps: true)
+                window.makeKeyAndOrderFront(nil)
+                let frame = window.frame, top = screen.frame.maxY
+                let start = CGPoint(x: frame.minX + n[0], y: top - frame.maxY + n[1])
+                let amount = n.count > 2 ? n[2] : 0
+                let back = CGEvent(source: nil)?.location
+                func post(_ type: CGEventType, _ point: CGPoint, after: Double) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + after) {
+                        CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left)?.post(tap: .cghidEventTap)
+                    }
+                }
+                post(.mouseMoved, start, after: 0.4)
+                if name == "realwheel" {
+                    for i in 0..<12 {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7 + 0.05 * Double(i)) {
+                            CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: Int32(-amount / 12), wheel2: 0, wheel3: 0)?.post(tap: .cghidEventTap)
+                        }
+                    }
+                } else {
+                    let dy = name == "realvdrag" ? amount : 0
+                    post(.leftMouseDown, start, after: 0.7)
+                    for i in 1...12 where dy != 0 { post(.leftMouseDragged, CGPoint(x: start.x, y: start.y + dy * Double(i) / 12), after: 0.7 + 0.05 * Double(i)) }
+                    post(.leftMouseUp, CGPoint(x: start.x, y: start.y + dy), after: 1.5)
+                }
+                if let back { DispatchQueue.main.asyncAfter(deadline: .now() + 1.9) { CGWarpMouseCursorPosition(back) } }
+                Log.write("[capture] 真鼠标 \(name) 窗口 \(frame.integral) 屏幕点 \(start)")
+                delay = 2.6
+            }
+        case "popshot":
+            // popshot:路径 = 截最上面那个弹出框（状态栏负载详情这类 popover，12-15）
+            if let pop = Self.popover { capture(pop, to: arg) } else { Log.write("[capture] popshot：没有弹出框") }
+        case "click", "drag", "vdrag", "qvdrag", "deskclick", "panelclick", "sheetclick", "popclick":
+            // deskclick:x,y = 在工单窗口里点、panelclick:x,y = 在最上面那个面板里点、sheetclick:x,y = 在当前窗口挂着的系统确认框里点（坐标从它左上角算；
             // 工单窗口的按钮在测试实例里拿不到无障碍名字时用，12-06）
-            let win = name == "deskclick" ? (DeskWindowController.shared.window ?? window) : name == "panelclick" ? (KitelineKit.openPanels.last ?? window) : window
-            let kind = name == "deskclick" || name == "panelclick" ? "click" : name
+            let win = name == "deskclick" ? (DeskWindowController.shared.window ?? window) : name == "panelclick" ? (KitelineKit.openPanels.last ?? window) : name == "sheetclick" ? (window.attachedSheet ?? window) : name == "popclick" ? (Self.popover ?? window) : window
+            // qvdrag:x,y,dy = 上下拖，但按下、拖、松手全走 App 的事件队列（SwiftUI 的拖动手势按下后自己从队列里取后面的事件，直接塞给窗口的它收不到）
+            let kind = name == "deskclick" || name == "panelclick" || name == "sheetclick" || name == "popclick" ? "click" : name == "qvdrag" ? "vdrag" : name
             // 真的鼠标事件：click:x,y / drag:x,y,dx（左右拖）/ vdrag:x,y,dy（上下拖）（坐标从窗口左上角算）；drag:x,y,0,2 = 双击
             let n = arg.split(separator: ",").compactMap { Double($0) }
             if n.count >= 2 {
@@ -946,7 +1011,7 @@ extension SelfTest {
                 let dx = kind == "drag" && n.count > 2 ? n[2] : 0
                 let dy = kind == "vdrag" && n.count > 2 ? -n[2] : 0   // 窗口坐标 y 朝上
                 // 拖动直接交给窗口分发（不走系统事件队列）
-                let target = kind != "click" ? win.contentView?.hitTest(win.contentView?.convert(start, from: nil) ?? start) : nil
+                let target = kind != "click" && name != "qvdrag" ? win.contentView?.hitTest(win.contentView?.convert(start, from: nil) ?? start) : nil
                 func post(_ type: NSEvent.EventType, _ x: Double, _ y: Double, after: Double, clicks: Int = 1) {
                     DispatchQueue.main.asyncAfter(deadline: .now() + after) {
                         guard let event = NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
@@ -1311,6 +1376,50 @@ extension SelfTest {
             if let desk = DeskWindowController.shared.showForCapture(size: size.count == 2 ? NSSize(width: size[0], height: size[1]) : nil) { next = desk }
             Log.write("[capture] 工单窗口 \(DeskWindowController.shared.window?.frame.integral ?? .zero)")
             delay = 2
+        case "center":
+            // 调度中心窗口：center（打开，看不见）/ center:1180x740 / center:close / center:devices、center:browsers、center:storage（切页签）
+            // center:open:<第几项>（弹出放大的窗口，之后的 shot 对它）/ center:take、center:back（放大的那一项接管 / 交还）
+            // center:closeviewer（关掉放大的窗口）/ center:closeitem:<第几项>（关掉那个浏览器 / 模拟器）
+            if arg == "close" { CenterViewerWindowController.shared.close(); CenterWindowController.shared.close(); break }
+            if arg == "devices" || arg == "browsers" || arg == "storage" || arg == "inventory" || arg == "all" { KitelineKit.centerTab(arg == "devices" ? 1 : arg == "storage" ? 2 : arg == "inventory" ? 3 : arg == "all" ? 4 : 0); delay = 1; break }
+            // center:only:<第几台电脑>（顶栏只看这台；center:only:-1 看全部）
+            // center:log（展开底部的调度日志）/ center:log:hide（收起）
+            if arg.hasPrefix("log") { KitelineKit.centerLog(!arg.hasSuffix("hide")); delay = 1; break }
+            if arg.hasPrefix("only") { KitelineKit.centerOnly(Int(arg.split(separator: ":").last ?? "") ?? -1); delay = 1; break }
+            if arg == "take" || arg == "back" {
+                if let id = CenterViewerWindowController.shared.currentID { KitelineKit.browserStep(id, arg) }
+                delay = 1
+                break
+            }
+            if arg.hasPrefix("closeitem") { KitelineKit.centerClose(Int(arg.split(separator: ":").last ?? "") ?? 0); delay = 2; break }
+            if arg == "closeviewer" { CenterViewerWindowController.shared.close(); next = CenterWindowController.shared.window ?? next; delay = 1; break }
+            if arg.hasPrefix("open") {
+                let index = Int(arg.split(separator: ":").last ?? "") ?? 0
+                // center:open:name=<名字里的几个字>：按名字找，不按序号（列表里有别人的设备时用）
+                let named = arg.split(separator: ":").last.flatMap { $0.hasPrefix("name=") ? String($0.dropFirst(5)) : nil }
+                func pick() -> TarsCenterTarget? { named.map { KitelineKit.centerItem(named: $0) } ?? KitelineKit.centerItem(index) }
+                // center:open:<n> 弹我们自己的画面窗口（看不见）；center:openreal:<n> 走真实点击的路（本机 iOS 模拟器会弹出 Device Hub）
+                if arg.hasPrefix("openreal"), let item = pick() {
+                    CenterViewerWindowController.shared.open(item)
+                    Log.write("[capture] 调度中心点开 \(item.title)（设备 \(item.deviceID ?? "-")，Device Hub \(item.deviceID.flatMap { CenterViewerWindowController.deviceHubURL($0) }?.absoluteString ?? "无")）")
+                } else if let item = pick(),
+                   let viewer = CenterViewerWindowController.shared.showForCapture(id: item.id, title: item.title, portrait: item.device != nil) {
+                    next = viewer
+                    Log.write("[capture] 调度中心放大 \(item.title) \(viewer.frame.integral)")
+                } else {
+                    Log.write("[capture] 调度中心没有第 \(index) 项")
+                }
+                delay = 2
+                break
+            }
+            let centerSize = arg.split(separator: "x").compactMap { Double($0) }
+            if let win = CenterWindowController.shared.showForCapture(size: centerSize.count == 2 ? NSSize(width: centerSize[0], height: centerSize[1]) : nil) { next = win }
+            Log.write("[capture] 调度中心窗口 \(CenterWindowController.shared.window?.frame.integral ?? .zero)")
+            delay = 2
+        case "centershot":
+            // 调度中心窗口 / 放大的窗口离屏重画成图：centershot:<路径>（放大的窗口开着就画它）
+            let target = CenterViewerWindowController.shared.isVisible ? CenterViewerWindowController.shared.window : CenterWindowController.shared.window
+            if let target { write(target.contentView?.superview ?? target.contentView, to: arg) }
         case "deskshot":
             if let desk = DeskWindowController.shared.window {
                 write(desk.contentView?.superview ?? desk.contentView, to: arg)
@@ -1813,6 +1922,12 @@ extension SelfTest {
         } else { Log.write("[capture] 真实合成截图失败") }
     }
 
+    /// 正开着的弹出框（popover 的窗口）
+    @MainActor
+    private static var popover: NSWindow? {
+        NSApp.windows.last { $0.isVisible && String(describing: type(of: $0)).contains("Popover") }
+    }
+
     /// 把窗口（连标题栏、工具栏）画成 2 倍图；挂着的面板另存一张 -sheet.png
     @MainActor
     private static func capture(_ window: NSWindow, to path: String) {
@@ -2066,7 +2181,8 @@ extension SelfTest {
         }
         walk(root)
         // SwiftUI 的滚动视图（HostingScrollView）里最大的那个；macOS 26 起详情区铺满整个窗口（左边栏浮在上面）
-        return found.filter { String(describing: type(of: $0)).contains("Hosting") }
+        // Mac 主包的对话列表是自己的滚动区（DeckScrollView，见 ChatDeck.swift）
+        return found.filter { String(describing: type(of: $0)).contains("Hosting") || String(describing: type(of: $0)).contains("DeckScroll") }
             .max { $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height }
     }
 
@@ -2172,6 +2288,8 @@ enum MainBusy {
     static var step = ""
     private static var observer: CFRunLoopObserver?
     private static var spans: [(String, Double)] = []
+    /// 超过 4 毫秒的每一轮（perf:report 按档位打分布，看离 33 毫秒那条线还有多远）
+    private static var all: [Double] = []
 
     static func start() {
         guard observer == nil else { return }
@@ -2183,6 +2301,7 @@ enum MainBusy {
                 if activity == .afterWaiting { woke = now; return }
                 guard woke > 0 else { return }
                 let ms = (now - woke) * 1000
+                if ms > 4 { all.append(ms) }
                 if ms > 30 { spans.append((step, ms)); Log.write(String(format: "[capture] 主线程忙 %.0f 毫秒（%@）", ms, step)) }
             }
         }
@@ -2197,5 +2316,13 @@ enum MainBusy {
             Log.write(String(format: "[capture] 卡顿汇总 %@：%d 次，最长 %.0f 毫秒，合计 %.0f 毫秒", step, list.count, list.max() ?? 0, list.reduce(0, +)))
         }
         spans.removeAll()
+        let edges: [Double] = [4, 8, 16, 25, 33, 50, 100, 1e9]
+        var line = ""
+        for i in 0..<(edges.count - 1) {
+            let part = all.filter { $0 > edges[i] && $0 <= edges[i + 1] }
+            line += String(format: " %.0f~%.0f:%d次/%.0fms", edges[i], min(edges[i + 1], 999), part.count, part.reduce(0, +))
+        }
+        Log.write("[capture] 停顿分布" + line + String(format: " 最长 %.0f 合计 %.0f", all.max() ?? 0, all.reduce(0, +)))
+        all.removeAll()
     }
 }

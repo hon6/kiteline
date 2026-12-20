@@ -581,8 +581,10 @@ public static class TodoCard
 /// 系统提示（用量到上限、子任务回报、上下文已压缩……），居中小字；带详情的轻点查看（同 Mac 版 EventRow）
 public static class EventRow
 {
-    public static Control Make(ChatItem item)
+    public static Control Make(string key, ChatItem item)
     {
+        // 换个 Agent 接力的分隔行（带 relay 字段的 event）：两边细线 +「以下由 某某 接着做」（见 Views/RelayViews.cs）
+        if (item.Relay is { } relay) return RelayViews.Divider(relay);
         var text = item.Text ?? "";
         if (item.ResetAt is double reset)
             text = reset > Format.NowMs ? L("%@，%@ 恢复", text, Format.ResetTime(reset)) : L("%@（%@ 已恢复）", text, Format.ResetTime(reset));
@@ -598,7 +600,31 @@ public static class EventRow
         box.HorizontalAlignment = HorizontalAlignment.Center;
         box.Margin = new Thickness(40, 10);
         if (item.Detail is string detail) box.OnTap(() => Sheets.Text(item.Text ?? "", detail));
-        return box;
+        if (item.Level != "error") return box;
+        // 错误提示下面：会话停在这条错误上时给「换个 Agent 接力」（同 iOS 的 RelayButton）。
+        // 这一行往往比会话状态先到（先收到错误那条记录，再收到「出错停下」的状态），所以状态变了要再看一遍
+        var column = new StackPanel { Spacing = 0 };
+        column.Children.Add(box);
+        Control? button = null;
+        string? shownFor = null;
+        void Refresh()
+        {
+            var session = RelayViews.Offer(key, item);
+            if (session?.Key == shownFor) return;
+            if (button is not null) column.Children.Remove(button);
+            button = session is null ? null : RelayViews.Button(session);
+            shownFor = session?.Key;
+            if (button is not null) column.Children.Add(button);
+        }
+        void Changed(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName is nameof(AppModel.Sessions) or nameof(AppModel.Connected) or nameof(AppModel.Features))
+                Avalonia.Threading.Dispatcher.UIThread.Post(Refresh);
+        }
+        column.AttachedToVisualTree += (_, _) => { AppModel.Shared.PropertyChanged += Changed; Refresh(); };
+        column.DetachedFromVisualTree += (_, _) => AppModel.Shared.PropertyChanged -= Changed;
+        Refresh();
+        return column;
     }
 }
 

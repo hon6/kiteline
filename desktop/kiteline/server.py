@@ -21,6 +21,8 @@ import uuid
 from . import aggregate, bark, config, delivery, editor_windows, faces, guest, i18n, log, netinfo, setup_tools, storage, tls, tts
 from . import translate as translator
 from .httpd import Request, Response, StreamReply
+from .relay import OWN_PATHS as RELAY_OWN_PATHS
+from .store import display_title
 from .store import hostable as store_hostable
 
 AUDIO_TYPES = ("audio/wav", "audio/x-wav", "audio/wave", "audio/mp4", "audio/m4a", "audio/x-m4a", "audio/aac",
@@ -213,7 +215,7 @@ class MobileServer:
         return len(self.online_devices)
 
     def publish_state(self):
-        payload = self.app.state_payload()
+        payload = fingerprinted(self.app.state_payload())
         text = json.dumps(payload, ensure_ascii=False, sort_keys=True)
         with self._state_lock:
             if text == self._last_state:
@@ -224,7 +226,7 @@ class MobileServer:
             self._state_seq += 1
             # iPhone 锁屏 / 灵动岛上的实时活动跟着会话状态走
             self.app.live.update(payload.get("sessions") or [])
-            full = dict(payload, stateSeq=self._state_seq)
+            full = dict(payload, stateSeq=self._state_seq, digest=state_digest(payload))
             full_text = json.dumps(full, ensure_ascii=False, sort_keys=True)
             patch = state_patch(previous, payload, base, self._state_seq, len(full_text.encode("utf-8"))) if previous else None
             self._broadcast_state(full, full_text, patch)
@@ -285,10 +287,27 @@ class MobileServer:
         with self._lock:
             return {d for d, at in self._foreground.items() if stamp - at < 75 and d in online}
 
+    def relay_resume(self, key, text):
+        """交接回：把这段话发给 key 自己（不按接力链改发；还开着就直接发，关了就恢复它）。返回 (状态码, 回复)"""
+        body = json.dumps({"text": text, "submit": True}, ensure_ascii=False).encode("utf-8")
+        request = Request("POST", "/api/resume?key=" + urllib.parse.quote(key, safe=""), {}, body, "")
+        response = r_resume(self, request)
+        try:
+            return response.status, json.loads(response.body.decode("utf-8"))
+        except ValueError:
+            return response.status, {}
+
     def notify(self, kind, title, body, key=None, route=None, urgency="high", english=None):
         """english：源头按语言拼好的英文版 (标题, 正文)（日报、早安简报）；没给就在出口逐句查表"""
         """提醒：正开着 Kiteline 的设备只弹 App 里的横幅；在后台的设备收系统通知"""
         app = self.app
+        if key and app.relay.handed_at(key):
+            return   # 已经交给别的 agent 接着做的会话：原会话后来再出错、再停下都不提醒（见 relay.handed_at）
+        if key:
+            record = app.store.record(key)
+            if record and title == display_title(record.snap):
+                title = app.relay.original_title(key, title)   # 标题写的是接手的会话自己的：换成原会话的
+            key = app.relay.head_of(key) or key   # 接手的会话：提醒点开的是原会话那一行（见 relay.py）
         if key and key in app.store.hidden_keys:
             return   # 隐藏的项目里的会话：什么提醒都不发（见 aggregate.hidden_covers）
         in_app = self.in_app_devices()
@@ -533,6 +552,13 @@ class MobileServer:
             return self.app.peers.forward(request, target)
         if (method, path) == ("POST", "/api/viewed"):
             self.app.peers.note_viewed((request.json or {}).get("keys") or [])
+        # 接力过的会话（relay.py）：对原会话的操作转给链上现在接着干活的那个；记录、图片、撤回、接力本身按原会话处理
+        key = request.query.get("key")
+        if key and path not in RELAY_OWN_PATHS:
+            request.query["key"] = self.app.relay.target(key)
+        if path == "/api/relay":
+            status, result = self.app.relay.handle(method, request.query.get("key", ""), request.json)
+            return Response.json(result, status)
         handler = ROUTES.get((method, path))
         if handler:
             return handler(self, request, kind, who, device_id)
@@ -754,7 +780,7 @@ class MobileServer:
             return Response.json({"ok": False, "capExceeded": True, "error": reason}, 409)
         return None
 
-    def attach(self, stream, device_id, lang="zh", patch=False):
+    def attach(self, stream, device_id, lang="zh", patch=False, have=None):
         key = id(stream)
         with self._lock:
             self._streams[key] = (stream, device_id)
@@ -781,8 +807,16 @@ class MobileServer:
             self.publish_state()
             with self._lock:
                 self._pending_streams.discard(key)
-            state = dict(self._state, stateSeq=self._state_seq)
-            stream.send("event: state\ndata: %s\n\n" % json.dumps(i18n.localize(state) if lang == "en" else state, ensure_ascii=False, sort_keys=True))
+            state = dict(self._state, stateSeq=self._state_seq, digest=state_digest(self._state))
+            event, body = "state", state
+            # 手机带着上次那份的指纹重连（要增量的才认）：只补差异；补不了（太多、格式不对）照旧整份（同 Mac 版 attach）
+            if patch and have:
+                full_size = len(json.dumps(state, ensure_ascii=False, sort_keys=True).encode("utf-8"))
+                sync = state_sync(self._state, have, self._state_seq, full_size)
+                if sync is not None:
+                    event, body = "statesync", sync
+                    log.write("手机重连只补差异：%d 个会话（共 %d 个）" % (len(sync.get("upsert") or []), len(sync["order"])))
+            stream.send("event: %s\ndata: %s\n\n" % (event, json.dumps(i18n.localize(body) if lang == "en" else body, ensure_ascii=False, sort_keys=True)))
         # 再补上各台机器现在的性能（不然要等下一次 sys，最多 5 秒）
         for source_id, stats in list(self.app.machine_stats.items()):
             stream.send("event: sys\ndata: %s\n\n" % json.dumps({"id": source_id, "stats": stats}, ensure_ascii=False))
@@ -840,14 +874,58 @@ def _attachments(body):
 
 def r_state(s, request, kind, who, device_id):
     # 各台机器的性能只在这里附上（刚连上时用）：之后的变化走 sys 事件，不进推送的 state
-    payload = s.app.state_payload()
+    payload = fingerprinted(s.app.state_payload())   # 和推送的一样带指纹（手机刷新时拿到的这份也能用来重连补差异）
     payload["sys"] = dict(s.app.machine_stats)
     return Response.json(payload)
 
 
 def r_events(s, request, kind, who, device_id):
     return StreamReply({"Content-Type": "text/event-stream; charset=utf-8", "X-Accel-Buffering": "no"},
-                       lambda stream: s.attach(stream, device_id, i18n.lang_of(request), request.query.get("patch") == "1"))
+                       lambda stream: s.attach(stream, device_id, i18n.lang_of(request), request.query.get("patch") == "1",
+                                               request.headers.get("x-kiteline-have")))
+
+
+def _fp(value):
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()[:16]
+
+
+def fingerprinted(payload):
+    """每个会话加上 fp（整条内容的哈希取前 16 位），会话以外的部分算 restFp（同 Mac 版 MobileServer.fingerprinted）。
+    指纹只由电脑算、手机原样带回，所以两边算法不必逐字节一致；按整条内容算，任何字段变了都会变"""
+    out = dict(payload)
+    sessions = payload.get("sessions")
+    if isinstance(sessions, list):
+        marked = []
+        for session in sessions:
+            plain = {k: v for k, v in session.items() if k != "fp"} if isinstance(session, dict) else session
+            marked.append(dict(plain, fp=_fp(plain)) if isinstance(plain, dict) else plain)
+        out["sessions"] = marked
+    out["restFp"] = _fp({k: v for k, v in payload.items() if k not in ("sessions", "restFp")})
+    return out
+
+
+def state_digest(state):
+    """整份状态的摘要：restFp + "|" + 按顺序的各会话 fp 用逗号连起来再取哈希（手机合完自己算一遍核对，算法必须和 AppModel.stateDigest 一致）"""
+    fps = [s.get("fp") or "" if isinstance(s, dict) else "" for s in state.get("sessions") or []]
+    return hashlib.sha256(((state.get("restFp") or "") + "|" + ",".join(fps)).encode("utf-8")).hexdigest()[:16]
+
+
+def state_sync(state, have, seq, full_size):
+    """重连的手机带来手里那份的指纹（X-Kiteline-Have：restFp,会话fp,…）：只发它没有的会话和新顺序，会话以外变了才整块带上（rest）。
+    比整份小不了多少返回 None（同 Mac 版 MobileServer.stateSync）"""
+    parts = [p for p in (have or "").split(",")]
+    if not parts or not parts[0]:
+        return None
+    known = set(parts[1:])
+    sessions = [x for x in state.get("sessions") or [] if isinstance(x, dict)]
+    sync = {"seq": seq, "digest": state_digest(state), "order": [x.get("key") for x in sessions if x.get("key")]}
+    upsert = [x for x in sessions if x.get("fp") not in known]
+    if upsert:
+        sync["upsert"] = upsert
+    if parts[0] != state.get("restFp"):
+        sync["rest"] = {k: v for k, v in state.items() if k != "sessions"}
+    size = len(json.dumps(sync, ensure_ascii=False, sort_keys=True).encode("utf-8"))
+    return sync if size * 10 < full_size * 8 else None
 
 
 def state_patch(old, new, base, seq, full_size):
@@ -859,7 +937,7 @@ def state_patch(old, new, base, seq, full_size):
     old_list, new_list = old.get("sessions") or [], new.get("sessions") or []
     old_by_key = {key(s): s for s in old_list if key(s)}
     old_keys, new_keys = [key(s) for s in old_list if key(s)], [key(s) for s in new_list if key(s)]
-    patch = {"base": base, "seq": seq}
+    patch = {"base": base, "seq": seq, "digest": state_digest(new)}
     upsert = [s for s in new_list if key(s) and old_by_key.get(key(s)) != s]
     if upsert:
         patch["upsert"] = upsert
@@ -886,7 +964,10 @@ def localize_events(items):
 
 
 def r_history(s, request, kind, who, device_id):
-    target = s.app.store.resolve_any(request.query.get("key", ""))
+    key = request.query.get("key", "")
+    if not request.query.get("agent") and s.app.relay.head_of(key) == key:
+        return _relay_history(s, request, key)
+    target = s.app.store.resolve_any(key)
     if not target:
         return Response.error("会话不存在，或其所在机器离线", 404)
     session_id, source = target
@@ -908,6 +989,30 @@ def r_history(s, request, kind, who, device_id):
     return Response.json({"ok": True, "items": items, "hasMore": response.get("hasMore", False)})
 
 
+def _relay_history(s, request, head):
+    """接力过的会话：几段记录接成一条（见 relay.py 的 history）"""
+    def fetch(key, before, before_ts, limit):
+        target = s.app.store.resolve_any(key)
+        if not target:
+            raise RuntimeError("会话不存在，或其所在机器离线")
+        payload = {"cmd": "history", "sessionId": target[0], "limit": limit}
+        if before is not None:
+            payload["before"] = before
+        if before_ts:
+            payload["beforeTs"] = before_ts
+        return target[1].request(payload, timeout=30)
+    before = request.query.get("before") or ""
+    before_ts = request.query.get("beforeTs") or ""
+    try:
+        items, more = s.app.relay.history(head, int(before) if before.isdigit() else None, int(before_ts) if before_ts.isdigit() else None,
+                                          int(request.query.get("limit") or 60), fetch)
+    except Exception as exc:  # noqa: BLE001
+        return Response.error(str(exc), 502)
+    if i18n.lang_of(request) == "en":
+        items = localize_events(items)
+    return Response.json({"ok": True, "items": items, "hasMore": more})
+
+
 def r_agents(s, request, *_):
     return s.forward_any(request, {"cmd": "agents"})
 
@@ -927,7 +1032,14 @@ def r_rewind(s, request, *_):
     body = request.json or {}
     op = body.get("op") or "plan"
     cmd = {"apply": "rewind", "undo": "rewind_undo"}.get(op, "rewind_plan")
-    return s.forward_any(request, {"cmd": cmd, "offset": body.get("offset", ""), "undo": body.get("undo", "")})
+    offset = body.get("offset", "")
+    key = request.query.get("key", "")
+    if s.app.relay.head_of(key) == key and str(offset).isdigit():
+        # 接力过的会话：拼接后的偏移换回是哪一段、段里的偏移
+        request.query["key"], offset = s.app.relay.offset_target(key, int(offset))
+    elif key:
+        request.query["key"] = s.app.relay.target(key)
+    return s.forward_any(request, {"cmd": cmd, "offset": offset, "undo": body.get("undo", "")})
 
 
 def r_peers(s, request, *_):
@@ -952,6 +1064,8 @@ def r_media(s, request, *_):
     # 缓存里的 SVG 不用：客户端都显示不了，新版 watcher 会换成 PNG 给
     if hit and hit[1] != "image/svg+xml":
         return thumb_reply(hit[0], hit[1], request, cache_key)
+    if s.app.relay.head_of(key) == key:
+        key, ref = s.app.relay.media_target(key, ref)   # 接力过的会话：按引用里的偏移找是哪一段的图
     target = s.app.store.resolve_any(key)
     if not target:
         return Response.error("会话不存在，或其所在机器离线", 404)
@@ -1763,12 +1877,14 @@ def r_session_meta(s, request, *_):
     meta = response.get("session") or {}
     meta.update({"key": request.query["key"], "sourceId": source.id, "sourceName": source.name, "sourceKind": source.kind,
                  "live": s.app.store.record(request.query["key"]) is not None})
+    meta["title"] = s.app.relay.original_title(request.query["key"], meta.get("title"))   # 接手的会话显示原会话的标题
     return Response.json({"ok": True, "session": meta})
 
 
 def r_sessions(s, request, *_):
-    return Response.json(aggregate.past_sessions(s.app.store, request.query.get("source"), request.query.get("cwd"),
-                                                 request.query.get("project")))
+    reply = aggregate.past_sessions(s.app.store, request.query.get("source"), request.query.get("cwd"), request.query.get("project"))
+    reply["sessions"] = s.app.relay.relist(reply["sessions"])   # 接力过的：一条链一行，用原会话的标题
+    return Response.json(reply)
 
 
 def r_search(s, request, *_):
@@ -1787,7 +1903,10 @@ def r_search(s, request, *_):
         response.pop("event", None)
         response.pop("id", None)
         return Response.json(response)
-    return Response.json(aggregate.search(s.app.store, q))
+    reply = aggregate.search(s.app.store, q)
+    for item in reply["results"]:
+        item["title"] = s.app.relay.original_title(item.get("key"), item.get("title"))   # 接手的会话显示原会话的标题
+    return Response.json(reply)
 
 
 def r_finds(s, request, *_):

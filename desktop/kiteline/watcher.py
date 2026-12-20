@@ -122,6 +122,55 @@ def python_command():
 _ADOPT_LOCK = threading.Lock()   # LocalSource._adopt：几个重启线程同时起了进程时只认一个
 
 
+class SnapAssembler:
+    """会话列表只发变了的（watcher 的 snapdelta，12-15）在这里还原成整份 snapshots，上面照旧（同 Mac 版 WatcherLineReader）：
+    带序号的整份记下，之后的增量合进去；序号接不上就丢掉这条、要一份整份"""
+
+    def __init__(self, need_full):
+        self.need_full = need_full
+        self.sessions = []
+        self.seq = None
+
+    def feed(self, event):
+        kind = event.get("event")
+        if kind == "snapshots":
+            self.sessions = list(event.get("sessions") or [])
+            self.seq = event.get("seq")
+            return {k: v for k, v in event.items() if k != "seq"}
+        if kind != "snapdelta":
+            return event
+        if self.seq is None or event.get("base") != self.seq or not isinstance(event.get("seq"), int):
+            self.seq = None
+            self.need_full()
+            return None
+        self.sessions = merge_snapshots(self.sessions, event)
+        self.seq = event["seq"]
+        full = {"event": "snapshots", "sessions": self.sessions}
+        if "at" in event:
+            full["at"] = event["at"]
+        return full
+
+
+def merge_snapshots(old, delta):
+    """增量合进上一份：按 sessionId 整条换或加，去掉 remove 里的，有 order 就按它排"""
+    items = list(old)
+    index = {s.get("sessionId"): i for i, s in enumerate(items)}
+    for snap in delta.get("upsert") or []:
+        sid = snap.get("sessionId")
+        if sid in index:
+            items[index[sid]] = snap
+        else:
+            index[sid] = len(items)
+            items.append(snap)
+    gone = set(delta.get("remove") or [])
+    if gone:
+        items = [s for s in items if s.get("sessionId") not in gone]
+    if delta.get("order") is not None:
+        by_id = {s.get("sessionId"): s for s in items}
+        items = [by_id[sid] for sid in delta["order"] if sid in by_id]
+    return items
+
+
 class LocalSource:
     def __init__(self, source_config, on_event, on_state):
         self.config = source_config
@@ -359,7 +408,18 @@ class LocalSource:
                 if os.environ.get("KITELINE_WATCHER_DEBUG"):
                     log.write("[watcher] %s" % line)
 
+    def _request_full_snapshots(self):
+        """打开会话列表增量、或要 watcher 补一份整份：在后台线程里发（读输出的线程要接着读它的应答）"""
+        def ask():
+            try:
+                self.request({"cmd": "snapdelta", "on": True}, timeout=15)
+                log.write("会话列表改为只收变了的部分")
+            except Exception as exc:  # noqa: BLE001
+                log.write("打开会话列表增量失败：%s" % exc)
+        threading.Thread(target=ask, name="snapdelta", daemon=True).start()
+
     def _read_stdout(self, proc):
+        snaps = SnapAssembler(self._request_full_snapshots)   # 每个 watcher 进程一份
         for raw in iter(proc.stdout.readline, b""):
             raw = raw.strip()
             if not raw:
@@ -373,10 +433,15 @@ class LocalSource:
                 continue
             self._last_event = time.time()
             self._restart_attempt = 0
+            event = snaps.feed(event)
+            if event is None:
+                continue
             kind = event["event"]
             if kind == "response":
                 self._finish(event)
                 continue
+            if kind == "hello" and "snapdelta" in (event.get("features") or []):
+                self._request_full_snapshots()   # 新版 watcher：会话列表改成只发变了的（同 Mac 版 WatcherLineReader）
             if kind == "hello":
                 self.home = event.get("home") or self.home
                 self.host = event.get("host") or "本机"

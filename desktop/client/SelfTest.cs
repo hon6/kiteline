@@ -52,6 +52,8 @@ static class SelfTest
             {
                 case "wait": Pump(double.Parse(arg)); break;
                 case "select": main.Selection = arg.Length == 0 ? null : arg; break;
+                // selected：打印现在选中（右边打开）的是哪个会话、标题（测新建任务后自动打开的是不是这次开的那个）
+                case "selected": Console.WriteLine($"[capture] 选中 {main.Selection ?? "(无)"}「{(main.Selection is string selKey ? model.Session(selKey)?.Title : null) ?? ""}」"); break;
                 // 新版界面（同 Mac 的自测步骤）：layout:new|classic、sidetab:<sessions|projects|todos|favorites>、
                 // project:<项目名>（项目栏里选中它、分屏切到它那一套）/ project:off / project:file:<相对路径>（在分屏里开成文件标签）、popup:today|usage
                 case "layout": Model.Layout.Set(arg != "classic"); break;
@@ -80,6 +82,26 @@ static class SelfTest
                         Thread.Sleep(15);
                     }
                     Console.WriteLine($"[capture] 切到 {arg}：换好排好 {layoutMs:0}ms，连画一帧 {firstMs:0}ms，之后 2 秒里又忙 {later:0}ms（最长一轮 {worst:0}ms）");
+                    break;
+                }
+                // 多列卡顿（12-14）：mcbench:<秒>，同 wait 一样驱动界面线程，每一轮分开计「处理事件 + 排版」和「画一帧」，
+                // 打出超过 33 毫秒的轮数、最长一轮、合计（真窗口里画在渲染线程上，看「处理事件 + 排版」那一项）
+                case "mcbench":
+                {
+                    var mcw = System.Diagnostics.Stopwatch.StartNew();
+                    var until = DateTime.Now.AddSeconds(double.Parse(arg));
+                    var jobs = new List<double>(); var frames = new List<double>();
+                    while (DateTime.Now < until)
+                    {
+                        mcw.Restart(); Dispatcher.UIThread.RunJobs(); var j = mcw.Elapsed.TotalMilliseconds;
+                        mcw.Restart(); AvaloniaHeadlessPlatform.ForceRenderTimerTick(); Dispatcher.UIThread.RunJobs(); var f = mcw.Elapsed.TotalMilliseconds;
+                        jobs.Add(j); frames.Add(f);
+                        Thread.Sleep(15);
+                    }
+                    string Stat(List<double> v) =>
+                        $"超过 33ms {v.Count(x => x > 33)} 轮、超过 16ms {v.Count(x => x > 16)} 轮，最长 {(v.Count > 0 ? v.Max() : 0):0}ms，合计 {v.Where(x => x > 8).Sum():0}ms";
+                    var both = jobs.Zip(frames, (a, b) => a + b).ToList();
+                    Console.WriteLine($"[capture] 多列卡顿 {arg} 秒（{jobs.Count} 轮）：处理事件+排版 {Stat(jobs)}；画一帧 {Stat(frames)}；两项合计 {Stat(both)}");
                     break;
                 }
                 case "warm" when arg.StartsWith("limit:"): ChatPanes.WarmLimit = int.Parse(arg[6..]); break;
@@ -657,6 +679,9 @@ static class SelfTest
                         sendDialog.KeyRelease(Avalonia.Input.Key.Enter, Avalonia.Input.RawInputModifiers.Control, Avalonia.Input.PhysicalKey.None, null);
                     }
                     else Console.Error.WriteLine("[selftest] dialogsend：没有弹窗或输入框");
+                    break;
+                case "chatorder":   // 对话页的行和该显示的行对不对得上（行分组挂、只动变了的，12-14）
+                    foreach (var view in window.GetVisualDescendants().OfType<Views.ChatView>()) Console.WriteLine($"[capture] 行 {arg}：{view.SelfTestOrder()}");
                     break;
                 case "scrollpos":   // 对话区滚在哪：scrollpos:<标签>
                     foreach (var view in window.GetVisualDescendants().OfType<Views.ChatView>()) Console.Error.WriteLine($"[selftest] 滚动位置 {arg}：{view.SelfTestScroll()}");

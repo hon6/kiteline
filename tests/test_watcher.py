@@ -21,6 +21,7 @@ import queue
 import shutil
 import subprocess
 import sys
+import types
 import tempfile
 import threading
 import time
@@ -34,6 +35,12 @@ W = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(W)
 
 PASS, FAIL = [0], []
+
+
+def mod_alive_v(mod_ts):
+    """送达插件 alive 里写的版本号（几个会话各自往上加，测试只要求不低于某一版）"""
+    m = re.search(r"JSON\.stringify\(\{ at: startedAt, v: (\d+) \}\)", mod_ts)
+    return int(m.group(1)) if m else 0
 
 
 def check(name, cond, detail=""):
@@ -338,6 +345,23 @@ try:
         handle.write(ca_line(parentUuid="e", type="assistant", timestamp="2026-11-21T06:00:00Z",
                              message={"role": "assistant", "content": [{"type": "text", "text": "做完了"}]}))
     check("新消息时间：有了新回复就跟上", W.scan_transcript(ca_path)["contentAt"] == W.parse_ts("2026-11-21T06:00:00Z"))
+    # 扫描缓存（12-15）：文件和跨轮状态都没变就不重读；给出去的是副本；文件一变照旧完整读
+    sc_path = os.path.join(root, "scancache.jsonl")
+    with open(sc_path, "w") as handle:
+        handle.write(ca_line(parentUuid=None, type="user", timestamp="2026-11-20T01:00:00Z", message={"role": "user", "content": "你好"}))
+        handle.write(ca_line(parentUuid="a", type="assistant", timestamp="2026-11-20T01:00:05Z",
+                             message={"role": "assistant", "content": [{"type": "text", "text": "好的"}]}))
+    W.scan_transcript(sc_path); W.scan_transcript(sc_path)
+    _sc_entry = W._SCAN_CACHE.get(sc_path)
+    _sc_a = W.scan_transcript(sc_path)
+    check("扫描缓存：记录没变不重读，结果和完整读一样",
+          _sc_entry is not None and W._SCAN_CACHE.get(sc_path) is _sc_entry and _sc_a == W._scan_transcript_raw(sc_path), str(_sc_a))
+    _sc_a["message"] = "改过"
+    check("扫描缓存：调用方改了结果不影响下一次", W.scan_transcript(sc_path)["message"] == "好的")
+    with open(sc_path, "a") as handle:
+        handle.write(ca_line(parentUuid="b", type="assistant", timestamp="2026-11-20T01:00:09Z",
+                             message={"role": "assistant", "content": [{"type": "text", "text": "又改了一处"}]}))
+    check("扫描缓存：记录变了照旧完整读", W.scan_transcript(sc_path)["message"] == "又改了一处")
     with open(ca_path, "a") as handle:
         handle.write(ca_line(type="system", subtype="informational", timestamp="2026-11-21T07:00:00Z", content="kiteline: reloaded"))
         handle.write(ca_line(type="ai-title", aiTitle="标题"))
@@ -532,6 +556,42 @@ try:
     check("按天汇总（按传入的时区切日）", [d["day"] for d in resp["days"]] == ["2026-10-19"] and abs(resp["days"][0]["cost"] - 2.5) < 1e-6)
     resp = call({"cmd": "usage_report", "since": W.parse_ts(ts(0)), "tz": 14 * 60})
     check("时区不同切日不同", [d["day"] for d in resp["days"]] == ["2026-10-20"])
+
+    print("== 对话记录索引（只读新增部分、改写后重建、index-build 子进程）")
+    U3 = "eeeeeeee-1111-2222-3333-444444444444"
+    u3_path = os.path.join(transcript_dir, U3 + ".jsonl")
+    with open(u3_path, "w") as handle:
+        handle.write(json.dumps(usage_line(15, "x1", "claude-sonnet-5-5", 0, 10, 0, 0)) + "\n")
+        handle.write(json.dumps(usage_line(16, "x2", "claude-sonnet-5-5", 0, 20, 0, 0))[:40])   # 下一行只写了一半
+
+    def sonnet():
+        resp = call({"cmd": "usage_report", "since": W.parse_ts(ts(0)), "tz": 0})
+        return next((m for m in (resp or {}).get("models", []) if m["model"] == "claude-sonnet-5-5"), {})
+    got = sonnet()
+    check("索引：末尾写了一半的行先不算", got.get("requests") == 1 and got.get("output") == 10, str(got))
+    with open(u3_path, "w") as handle:   # 补完那一行，再追加一行
+        handle.write(json.dumps(usage_line(15, "x1", "claude-sonnet-5-5", 0, 10, 0, 0)) + "\n")
+        handle.write(json.dumps(usage_line(16, "x2", "claude-sonnet-5-5", 0, 20, 0, 0)) + "\n")
+        handle.write(json.dumps(usage_line(17, "x3", "claude-sonnet-5-5", 0, 40, 0, 0)) + "\n")
+    got = sonnet()
+    check("索引：接着上次读到的地方读新增的行", got.get("requests") == 3 and got.get("output") == 70, str(got))
+    with open(u3_path, "w") as handle:   # 改写成更短的另一份（像压缩过）
+        handle.write(json.dumps(usage_line(18, "y1", "claude-sonnet-5-5", 0, 5, 0, 0)) + "\n")
+    got = sonnet()
+    check("索引：记录被改写后整份重建", got.get("requests") == 1 and got.get("output") == 5, str(got))
+    check("索引存在数据目录下的 index/logs.db", os.path.exists(os.path.join(DATA, "index", "logs.db")))
+    build_data = os.path.join(root, "index-build-data")
+    built = subprocess.run([sys.executable, WATCHER, "index-build"], input=(u3_path + "\n").encode(), capture_output=True,
+                          timeout=60, env=dict(env, CCPULSE_DATA_DIR=build_data))
+    import sqlite3
+    try:
+        db = sqlite3.connect(os.path.join(build_data, "index", "logs.db"))
+        kinds = sorted(row[0] for row in db.execute("SELECT kind FROM states WHERE path=?", (u3_path,)))
+        db.close()
+    except sqlite3.Error:
+        kinds = []
+    check("index-build 子进程：先回 ready、建完回 done，各项结果都存进库",
+          built.stdout.split() == [b"ready", b"done"] and kinds == sorted(W.LOG_INDEX_KINDS), "%r %r" % (built.stdout, kinds))
 
     print("== 子 agent 的完整记录")
     rows = [{"type": "user", "isSidechain": True, "agentId": "a2b3c4", "timestamp": ts(20), "message": {"role": "user", "content": "调研一下扩展"}},
@@ -1332,6 +1392,69 @@ try:
     W.sync_stage_mod(mod_root, enabled=False)
     check("关掉任务阶段技能：提醒 mod 一起删掉", not os.path.exists(os.path.join(mod_root, "skills", "kiteline-stages")))
 
+    # 12-11 反馈：技能都关了就别显示「2/4 开发中」（推断的也不准），只显示「运行中」或正在调的工具「Bash ing」
+    plain = W.StageTracker()
+    saved_skills = os.environ.get("CCPULSE_SKILLS")
+
+    def plain_snap(activity="busy"):
+        snaps = [{"sessionId": "st-plain", "activity": activity, "cwd": CWD}]
+        plain.annotate(snaps)
+        return snaps[0]
+
+    def plain_view(activity="busy"):
+        return plain_snap(activity).get("doing")
+
+    plain.nudge_dir = os.path.join(root, "stage-plain-nudge")   # 技能开着那一步别往真实的 ~/.claude 里留提醒
+    os.environ["CCPULSE_SKILLS"] = "agent,stages"
+    plain.feed("st-plain", [{"t": "user", "ts": stage_at(0), "text": "做个功能"}])
+    plain_view()   # 先让它记下项目目录：在里面改文件才算动手
+    plain.feed("st-plain", [stage_tool(1, "Edit", file_path=CWD + "/a.py")])
+    on = plain_snap()
+    check("任务阶段技能开着：照旧显示推断的阶段，不给 doing", (on.get("stage") or {}).get("total") == 4 and "doing" not in on, str(on))
+    os.environ["CCPULSE_SKILLS"] = ""
+    off_snap = plain_snap()
+    off = off_snap.get("doing")
+    check("任务阶段技能关着：不给 stage（已发布的小程序会把它画成「0/0 Bash」），单独的 doing 说正在调哪个工具",
+          "stage" not in off_snap and off == {"tool": "Edit", "since": stage_at(1), "turnAt": stage_at(0)}, str(off_snap))
+    sig_a = W.signature(off_snap)
+    plain.feed("st-plain", [{"t": "result", "ts": stage_at(2), "toolId": None, "text": "ok"}])
+    idle_snap = plain_snap()
+    check("调用回来了、在等模型说下一步：工具名空（界面写「运行中」）", idle_snap["doing"]["tool"] == "")
+    check("工具变了快照签名跟着变（才会推给各端）", sig_a != W.signature(idle_snap))
+    plain.feed("st-plain", [dict(stage_tool(3, "Read", file_path="/a"), toolId="a"), dict(stage_tool(3, "mcp__easel__chart"), toolId="b"),
+                            {"t": "result", "ts": stage_at(4), "toolId": "a", "text": "ok"}])
+    check("同时发了几个调用：回来的不是最后那个就还显示最后那个；MCP 工具只留工具名", plain_view()["tool"] == "chart", str(plain_view()))
+    plain.feed("st-plain", [dict(stage_tool(4, "Grep", pattern="x"), toolId="c"), {"t": "result", "ts": stage_at(5), "toolId": "c", "text": "ok"}])
+    check("后发起的先回来：接着显示还在跑的那个，用时从它发起时算", plain_view() == {"tool": "chart", "since": stage_at(3), "turnAt": stage_at(0)}, str(plain_view()))
+    plain.feed("st-plain", [dict(stage_tool(5, "chart2"), toolId="b")])
+    check("同一次调用重复推来不重记", plain_view()["tool"] == "chart")
+    plain.feed("st-plain", [{"t": "result", "ts": stage_at(5), "toolId": "b", "text": "ok"}])
+    check("都回来了：运行中", plain_view() == {"tool": "", "since": stage_at(5), "turnAt": stage_at(0)}, str(plain_view()))
+    plain.feed("st-plain", [stage_tool(5, "shell"), stage_tool(5, "apply_patch"), {"t": "result", "ts": stage_at(6), "text": "ok"}])
+    check("不带调用 id 的（别家 agent）：按后进先出配", plain_view()["tool"] == "shell", str(plain_view()))
+    plain.feed("st-plain", [stage_tool(6, "Bash", command="sleep 100"), {"t": "text", "ts": stage_at(6), "text": "好了"}])
+    check("调用被中断、没留下结果，agent 接着说话：不再挂着那个工具", plain_view()["tool"] == "")
+    check("说话时：运行中", plain_view()["tool"] == "")
+    plain.feed("st-plain", [stage_tool(7, "Bash", command="ls"), {"t": "user", "ts": stage_at(8), "text": "顺便看下日志", "queued": True}])
+    check("忙时插的话（排队的）不打断正在调的工具", plain_view()["tool"] == "Bash")
+    plain.feed("st-plain", [{"t": "user", "ts": stage_at(9), "text": "换个做法"}])
+    check("用户发了新的一句：从「运行中」重新开始", plain_view() == {"tool": "", "since": stage_at(9), "turnAt": stage_at(9)}, str(plain_view()))
+    os.makedirs(W.STAGE_DIR, exist_ok=True)
+    with open(os.path.join(W.STAGE_DIR, "st-plain.json"), "w", encoding="utf-8") as handle:
+        json.dump({"steps": ["复现", "修复", "验证"], "plan": int(time.time() * 1000), "marks": [{"step": 2, "ts": int(time.time() * 1000)}]}, handle)
+    left = plain_snap()
+    check("关技能之前规划过、报过步骤的：关了以后也不显示那份进度", "stage" not in left and left.get("doing") is not None, str(left))
+    os.environ["CCPULSE_SKILLS"] = "stages"
+    back = plain_snap()
+    check("重新打开技能：之前报的进度接着显示，doing 不再给", (back.get("stage") or {}).get("step") == 2 and "doing" not in back, str(back))
+    os.environ["CCPULSE_SKILLS"] = ""
+    os.remove(os.path.join(W.STAGE_DIR, "st-plain.json"))
+    check("技能关着：等确认、空闲时不给", plain_view("waiting") is None and plain_view("idle") is None)
+    if saved_skills is None:
+        os.environ.pop("CCPULSE_SKILLS", None)
+    else:
+        os.environ["CCPULSE_SKILLS"] = saved_skills
+
     # 省 token：图片先缩小（mod kiteline-lean）、上下文自动整理（Claude Code 的 autoCompactWindow）
     lean_root = os.path.join(root, "claude-lean")
     os.makedirs(lean_root)
@@ -1721,7 +1844,7 @@ try:
     check("mod v3：不再往一轮中间插（session.append 的行 2.1.327 起被标成「不是用户说的」）",
           "$.session.append(" not in mod_ts and "classic.PostToolBatch" not in mod_ts)
     check("mod v4：Claude Code 不收的提交（你在电脑上按了停止，回 drop）放回队列；直发、强插被丢回 dropped，alive 标 v4；会话重开接着排",
-          "v: 10" in mod_ts and ".drop !== undefined" in mod_ts and "requeue($, q)" in mod_ts and mod_ts.count("result = 'dropped'") == 2
+          mod_alive_v(mod_ts) >= 11 and ".drop !== undefined" in mod_ts and "requeue($, q)" in mod_ts and mod_ts.count("result = 'dropped'") == 2
           and "startedAt - q.at < 1800 * 1000" in mod_ts and hasattr(W.Watcher, "bridge_dropped"))
     note = {"type": "attachment", "timestamp": ts(1), "attachment": {"type": "plugin_note", "plugin": "kiteline",
             "content": ["\u200b现在部署"], "sentAs": "system"}}
@@ -1735,7 +1858,7 @@ try:
           and not any(W.bridge_typeable(x) for x in ("/compact", "!ls", "# 记住", "@file", "看看 @src/ma", "", "  ")))
     check("mod：排队的话写进 <会话>.queue.json，认 queue 指令（move / edit / delete / now），alive 标 v2",
           "queue.json" in mod_ts and "item.op === 'queue'" in mod_ts and all("item.action === '%s'" % a in mod_ts for a in ("move", "edit", "delete", "now"))
-          and "v: 10" in mod_ts and set(W.BRIDGE_QUEUE_ACTIONS) == {"move", "edit", "delete", "now", "hold"} and "queue" in W.BRIDGE_OPS)
+          and mod_alive_v(mod_ts) >= 11 and set(W.BRIDGE_QUEUE_ACTIONS) == {"move", "edit", "delete", "now", "hold"} and "queue" in W.BRIDGE_OPS)
     # 忙时切模型 / 思考等级不排队（11-20）：记进 over，turn.step 里这一轮接下来的请求按新的发；这一轮做完先执行命令本身再交排着的话
     check("mod：忙时的 /model、/effort 不进排队列表，下一次模型请求起生效，这一轮做完再执行命令本身",
           "if (turn && slash && instant(slash))" in mod_ts and "on('turn.step', async function* ($, e, next)" in mod_ts
@@ -1745,8 +1868,92 @@ try:
     check("mod v7：正在生成的文字写进 live.json（只管主对话、原样 yield、结束清空、取回 stream.result）",
           "for await (const c of stream)" in mod_ts and "yield c" in mod_ts and "return await stream.result" in mod_ts
           and "if (e.agentId !== undefined || !dir) return yield* next(ev)" in mod_ts and "${sid}.live.json" in mod_ts
-          and "finally {\n      endLive()" in mod_ts and "$.clock.every(200, () => flushLive($))" in mod_ts
-          and mod_ts.index("ticking = true") < mod_ts.index("$.clock.every(200, () => flushLive($))"))
+          and "finally {\n      endLive()" in mod_ts and "$.clock.every(100, () => flushLive($))" in mod_ts
+          and mod_ts.index("ticking = true") < mod_ts.index("$.clock.every(100, () => flushLive($))"))
+    # 12-14：整段回复一起到的模型，正文刚到就被工具调用清空、一次都没写出去。说完的块在 done 里留一会儿，换块时上一块也留
+    check("mod v11：说完的块进 done 留一会儿再撤、换块先收上一块、alive 标 v11、不用 Date",
+          "liveDone.push({ step: live.step, block: live.block, kind: live.kind, text: live.text, at," in mod_ts
+          and "ms: Math.round(at - live.first), pieces: live.pieces" in mod_ts and "live.pieces += 1" in mod_ts
+          and "endLive()   // 上一块" in mod_ts and "done: liveDone.map(" in mod_ts and mod_alive_v(mod_ts) >= 11
+          and "Date.now()" not in mod_ts and "const LIVE_DONE_MS = 2000" in mod_ts)
+    lv_dir = tempfile.mkdtemp(prefix="kl-live-")
+    lv_out = []
+    lv_emit, W.emit = W.emit, lambda obj: lv_out.append(obj)
+    try:
+        def lv_write(body, sid="lv1"):
+            with open(os.path.join(lv_dir, sid + ".live.json"), "w", encoding="utf-8") as handle:
+                json.dump(body, handle)
+            lv_write.n += 1
+            os.utime(os.path.join(lv_dir, sid + ".live.json"), (time.time(), time.time() + lv_write.n * 0.001))   # 每次修改时间都不同
+        lv_write.n = 0
+        tap = W.LiveTap()
+        # 老写法（没有 done）：整段 → 新增 → 清空
+        lv_write({"step": "t:0", "block": 1, "kind": "text", "text": "你好"}); tap.tick(["lv1"], folder=lv_dir)
+        lv_write({"step": "t:0", "block": 1, "kind": "text", "text": "你好世界"}); tap.tick(["lv1"], folder=lv_dir)
+        lv_write({}); tap.tick(["lv1"], folder=lv_dir)
+        check("逐字：整段、新增、清空（老 mod 的写法照旧）",
+              [(e.get("text"), e.get("append"), e.get("clear")) for e in lv_out] == [("你好", None, None), (None, "世界", None), (None, None, True)], str(lv_out))
+        # 整段一起到：思考、正文都只在 done 里出现，各发一次整段再撤；同一份文件再看一遍不重发
+        del lv_out[:]
+        lv_write({"done": [{"step": "t:1", "block": 0, "kind": "thinking", "text": "想"}, {"step": "t:1", "block": 1, "kind": "text", "text": "整段正文"}]})
+        tap.tick(["lv1"], folder=lv_dir)
+        lv_write({"done": [{"step": "t:1", "block": 1, "kind": "text", "text": "整段正文"}]}); tap.tick(["lv1"], folder=lv_dir)
+        lv_write({}); tap.tick(["lv1"], folder=lv_dir)
+        check("逐字：整段一起到的回复不丢（done 里的块各发一次整段再撤，不重发）",
+              [(e.get("kind"), e.get("text"), e.get("clear")) for e in lv_out]
+              == [("thinking", "想", None), (None, None, True), ("text", "整段正文", None), (None, None, True)], str(lv_out))
+        # 显示到一半就说完了：补齐剩下的再撤，然后接着显示下一块
+        del lv_out[:]
+        lv_write({"step": "t:2", "block": 0, "kind": "text", "text": "前半"}); tap.tick(["lv1"], folder=lv_dir)
+        lv_write({"step": "t:2", "block": 2, "kind": "text", "text": "下一块",
+                  "done": [{"step": "t:2", "block": 0, "kind": "text", "text": "前半后半"}]}); tap.tick(["lv1"], folder=lv_dir)
+        check("逐字：显示到一半说完的补齐再撤，接着显示下一块",
+              [(e.get("id"), e.get("text"), e.get("append"), e.get("clear")) for e in lv_out]
+              == [("t:2.0", "前半", None, None), ("t:2.0", None, "后半", None), (None, None, None, True), ("t:2.2", "下一块", None, None)], str(lv_out))
+        # 进程没了留下的旧文件：done 不再拿出来
+        del lv_out[:]
+        lv_write({"done": [{"step": "t:9", "block": 0, "kind": "text", "text": "旧的"}]}, sid="lv2")
+        os.utime(os.path.join(lv_dir, "lv2.live.json"), (time.time() - 60, time.time() - 60))
+        W.LiveTap().tick(["lv2"], folder=lv_dir)
+        check("逐字：旧文件里说完的块不再显示", lv_out == [], str(lv_out))
+    finally:
+        W.emit = lv_emit
+        shutil.rmtree(lv_dir, ignore_errors=True)
+    # 12-14：主循环一秒一轮之间每 TAIL_TICK 秒推一次对话记录的新行（只比大小），插件自己推的那部分照旧一秒一次
+    pt_dir = tempfile.mkdtemp(prefix="kl-tail-")
+    pt_out = []
+    pt_emit, W.emit = W.emit, lambda obj: pt_out.append(obj)
+    try:
+        pt_path = os.path.join(pt_dir, "s1.jsonl")
+        with open(pt_path, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps({"type": "user", "message": {"role": "user", "content": "早先的话"}, "uuid": "u0"}) + "\n")
+
+        class PtPlugins(W.AgentPlugins):
+            calls = 0
+
+            def pump(self):
+                PtPlugins.calls += 1
+                return []
+        pt = W.Watcher(plugins=PtPlugins())
+        pt.tailers["s1"] = W.Tailer(pt_path)
+        pt.agents["s1"] = "claude-code"
+        pt.pump_tails()
+        quiet = [e for e in pt_out if e.get("event") == "entries"]
+        with open(pt_path, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"type": "assistant", "uuid": "a1", "timestamp": "2026-12-14T01:00:00.000Z",
+                                     "message": {"role": "assistant", "content": [{"type": "text", "text": "新写的一句"}]}}, ensure_ascii=False) + "\n")
+        pt.pump_tails()
+        got = [e for e in pt_out if e.get("event") == "entries" and e.get("sessionId") == "s1"]
+        check("pump_tails：记录新写的行马上推出、没变化不推、不碰插件推送",
+              not quiet and len(got) == 1 and "新写的一句" in json.dumps(got[0], ensure_ascii=False) and PtPlugins.calls == 0, (quiet, got, PtPlugins.calls))
+        pt.pump()
+        check("pump 仍会跑插件推送（一秒一次那条）", PtPlugins.calls == 1, PtPlugins.calls)
+        main_src = open(os.path.join(os.path.dirname(HERE), "remote", "watch", "560-main.py"), encoding="utf-8").read()
+        check("主循环等待期间按 TAIL_TICK 调 pump_tails", "watcher.pump_tails()" in main_src and "next_tail = now + TAIL_TICK" in main_src
+              and 0 < W.TAIL_TICK <= 0.25, W.TAIL_TICK)
+    finally:
+        W.emit = pt_emit
+        shutil.rmtree(pt_dir, ignore_errors=True)
     check("mod v5：正在编辑的那条（hold）和它后面的这一轮做完先不交，保存 / 取消 / 删除后空闲就交；编辑保留 n、at；到点放开",
           "item.action === 'hold'" in mod_ts and "later[at].held = now" in mod_ts and "delete later[at].held" in mod_ts
           and "const stop = later.findIndex(q => held(q, now))" in mod_ts and "if (release) await flushIdle($)" in mod_ts
@@ -1768,6 +1975,37 @@ try:
     check("排队列表：v2 的 mod 读出队列（坏条目跳过），v1（老 mod）回 None，快照 bridge 仍是真",
           W.bridge_queue("q-v2", q_started) == [{"id": "a1", "text": "先这个"}, {"id": "b2", "text": "再这个"}, {"id": "c3", "text": "/effort high", "cmd": True}]
           and W.bridge_queue("q-v1", q_started) is None and W.bridge_alive("q-v1", q_started) == 1 and W.bridge_alive("q-v2", q_started) == 2)
+    # 12-14：mod v12 记下现在的权限模式（mode.json），比记录里的新才用它；记录里的模式变了以后 mod 又记了一次才算 mod 的
+    with open(os.path.join(q_dir, "m-v12.alive"), "w") as handle:
+        json.dump({"at": q_started + 1000, "v": 12}, handle)
+    W._MODE_SEEN.pop("m-v12", None)
+    _m0 = W.bridge_mode("m-v12", q_started, "plan")          # 还没有 mode.json：照记录
+    with open(os.path.join(q_dir, "m-v12.mode.json"), "w") as handle:
+        json.dump({"mode": "auto", "at": int(time.time() * 1000) + 50}, handle)
+    _m1 = W.bridge_mode("m-v12", q_started, "plan")          # 在 VS Code 里批准计划选了自动：记录还是 plan，mod 记的是新的
+    time.sleep(0.12)
+    _m2 = W.bridge_mode("m-v12", q_started, "acceptEdits")   # 之后终端里按 ⇧Tab 切了（记录写了一行、mod 没触发）：记录的新
+    W._MODE_SEEN.pop("m-v11", None)
+    with open(os.path.join(q_dir, "m-v11.alive"), "w") as handle:
+        json.dump({"at": q_started + 1000, "v": 11}, handle)
+    with open(os.path.join(q_dir, "m-v11.mode.json"), "w") as handle:
+        json.dump({"mode": "auto", "at": int(time.time() * 1000) + 50}, handle)
+    check("权限模式：mod 记的比记录新才用它（VS Code 里批准计划切自动后跟上）；终端里后来切的以记录为准；v12 之前的 mod 不认",
+          _m0 == "plan" and _m1 == "auto" and _m2 == "acceptEdits" and W.bridge_mode("m-v11", q_started, "plan") == "plan"
+          and W._with_mode({"effort": "high", "mode": "plan"}, "m-v12", q_started) == {"effort": "high", "mode": "plan"},
+          (_m0, _m1, _m2))
+    check("mod v12：提交消息、工具跑完、一轮结束、确认请求时记下权限模式；允许时带上 updatedInput（新版对计划框不认裸的允许）",
+          mod_alive_v(mod_ts) >= 12 and "noteMode($, e)" in mod_ts and "${sid}.mode.json" in mod_ts
+          and "behavior: 'allow', updatedInput: e.tool_input }" in mod_ts
+          and "updatedPermissions: sessionRules(e.tool_name, e.tool_input, e.permission_suggestions ?? [])" in mod_ts)
+    check("mod v12：「本会话不再询问」不收切模式的建议（改文件类除外），命令没给放行规则时补「这个命令开头的」，复合命令不拼",
+          "rule?.type !== 'setMode' || EDIT_TOOLS.includes(tool)" in mod_ts and "ruleContent: `${head[1]}:*`" in mod_ts
+          and "/[;&|`$()<>\\n]/.test(command)" in mod_ts)
+    for name in ("m-v12.alive", "m-v12.mode.json", "m-v11.alive", "m-v11.mode.json"):
+        try:
+            os.remove(os.path.join(q_dir, name))
+        except OSError:
+            pass
     for name in ("q-v1.alive", "q-v2.alive", "q-v2.queue.json"):
         os.remove(os.path.join(q_dir, name))
     meta_row = {"type": "user", "isMeta": True, "timestamp": ts(1), "uuid": "m1",
@@ -1796,6 +2034,8 @@ try:
     try:
         inbox = W.bridge_dir()
         os.makedirs(inbox, exist_ok=True)
+        mod_dir = os.path.join(root, "claude", "skills", W.BRIDGE_MOD_NAME)   # mod 装着（删了 Claude Code 会当场卸载它）
+        os.makedirs(mod_dir, exist_ok=True)
         br_proc = subprocess.Popen(["sleep", "60"])
         BR_SID = "bbbbbbbb-5555-6666-7777-888888888888"
         started = int(time.time() * 1000)
@@ -1811,6 +2051,9 @@ try:
             json.dump({"at": started + 300}, handle)
         os.utime(alive, (time.time() + 1, time.time() + 1))
         check("这个进程启动后 mod 写的 alive：算", W.bridge_alive(BR_SID, started) and not W.bridge_alive("没有这个会话", started))
+        os.rename(mod_dir, mod_dir + ".off")
+        check("mod 文件夹删了（设置里关掉插件，Claude Code 当场卸载）：alive 还在也不算", not W.bridge_alive(BR_SID, started))
+        os.rename(mod_dir + ".off", mod_dir)
         snap = wait_for(lambda e: e["event"] == "snapshots" and any(x["sessionId"] == BR_SID and x.get("bridge") for x in e["sessions"]), timeout=12)
         check("快照带 bridge = true（电脑端据此不切前台）", snap is not None)
 
@@ -2132,7 +2375,7 @@ try:
         check("记录里没有、mod 写了在等的提问：快照带提问工具和编号、状态写问题本身，补一条提问对话项（子 agent 的不算）",
               snap_ask["pendingTool"] == "AskUserQuestion" and snap_ask["waitingFor"] == "要部署吗" and held and held["t"] == "tool"
               and held["name"] == "AskUserQuestion" and held["input"]["questions"][0]["options"][1]["label"] == "先不"
-              and snap_ask["pendingId"] == held["toolId"] and held["id"].endswith(".900"), str(snap_ask.get("pendingTool")))
+              and snap_ask["pendingId"] == held["toolId"] and re.match(r"^\d+\.9\d\d$", held["id"]), str(snap_ask.get("pendingTool")))
         W.snapshot_session(waiting)
         check("同一次提问再看一遍：对话项不变（客户端不会出两条）", W._ASK_ITEMS.get(BR_SID) is held)
         with open(asks, "w") as handle:
@@ -2346,6 +2589,228 @@ finally:
         else:
             os.environ[k] = v
     shutil.rmtree(la_root, ignore_errors=True)
+
+# 没装后台送达 mod 时从终端画面认确认框（12-11：用户关了插件，提问框只在画面上、记录里没有，卡片出不来）
+_SD_ASK = """● 现状已看完。
+──────────────────────────────────────────
+  Ask · 优化方向
+
+  │ 您想优化的是哪几处？（可多选）
+  ❯ 1. [ ] 计价方式补全
+           赠送业绩也能填固定金额；
+           支持按比例。
+    2. [✔] 多技师分法统一
+           统一成一种。
+    3. [ ] Type something else
+       Submit
+
+  ↑/↓ to navigate · space to toggle · esc to cancel"""
+_sd = W.screen_dialog(_SD_ASK)
+_sdq = ((_sd or {}).get("input") or {}).get("questions", [{}])[0]
+check("读屏认提问框：问句、标题、多选、选项和说明（跳过「其他」「Submit」，勾没勾不算进选项名）",
+      _sd and _sd["tool"] == "AskUserQuestion" and _sdq.get("question") == "您想优化的是哪几处？（可多选）" and _sdq.get("header") == "优化方向"
+      and _sdq.get("multiSelect") is True and [o["label"] for o in _sdq["options"]] == ["计价方式补全", "多技师分法统一"]
+      and _sdq["options"][0]["description"] == "赠送业绩也能填固定金额； 支持按比例。", _sd)
+_sd1 = W.screen_dialog("x\nAsk · 范围\n│ 先改哪端？\n❯ 1. 后台\n  2. 小程序\n  3. Type something else\n\nEnter to select · ↑/↓ to navigate · Esc to cancel")
+check("读屏认单选提问框", _sd1 and _sd1["input"]["questions"][0]["multiSelect"] is False
+      and [o["label"] for o in _sd1["input"]["questions"][0]["options"]] == ["后台", "小程序"], _sd1)
+_sd2 = W.screen_dialog("x\nBash command\n  rm -rf build\nDo you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel")
+check("读屏认权限确认：工具和命令", _sd2 and _sd2["tool"] == "Bash" and _sd2["input"] == {"command": "rm -rf build"}, _sd2)
+# 12-11 实测：框顶没有边线、框画在输入提示和对话下面时，别把上面的字算进来
+_sd3 = W.screen_dialog("● 好的\n> perm\n? for shortcuts\n>\nBash command\n  rm -rf build\nDo you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel")
+check("读屏认权限确认：框上面没边线时不把输入提示算进来", _sd3 and _sd3["tool"] == "Bash" and _sd3["input"] == {"command": "rm -rf build"}, _sd3)
+_sd4 = W.screen_dialog("──────────\n Bash command\n\n   rm -rf build\n   Remove build dir\n\n Do you want to proceed?\n ❯ 1. Yes\n"
+                       "   2. Yes, and don't ask again for rm commands in /tmp\n   3. No, and tell Claude what to do differently (esc)\n\n Esc to cancel")
+check("读屏认权限确认：真 Claude Code 的样子（命令下面一行说明、三个选项）", _sd4 and _sd4["tool"] == "Bash"
+      and _sd4["input"]["command"].startswith("rm -rf build"), _sd4)
+# Windows：命令行里跑的（后台运行也是开一个最小化控制台）读它的控制台；VS Code 里的不读；读完能忘掉
+_saved = (W.IS_WINDOWS, W.pid_alive, W.term_screen, dict(W._SCREEN_ASKS), W.HOSTED.by_pid)
+_read = []
+try:
+    W.IS_WINDOWS, W.pid_alive, W.HOSTED.by_pid = True, lambda pid: True, lambda pid: None
+    W.term_screen = lambda pane, lines=None: (_read.append(pane), "> \nBash command\n  dir\nDo you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel")[1]
+    _w1 = W.screen_ask(424242, console=True)
+    _w2 = W.screen_ask(424243, console=False)
+    check("读屏：Windows 控制台里的会话读它的控制台（console:进程号），VS Code 里的不读",
+          _w1 and _w1["tool"] == "Bash" and _w1["input"] == {"command": "dir"} and _w2 is None and _read == ["console:424242"], (_w1, _w2, _read))
+    W.screen_forget(424242, console=True)
+    check("读屏：不在等确认后忘掉这块屏幕的缓存", "console:424242" not in W._SCREEN_ASKS)
+finally:
+    W.IS_WINDOWS, W.pid_alive, W.term_screen = _saved[:3]
+    W._SCREEN_ASKS.clear(); W._SCREEN_ASKS.update(_saved[3])
+    del W.HOSTED.by_pid   # 去掉实例上的替身，回到类里的方法
+# 送字前看框：刚按过 Esc 时第一次读到的还是框（Windows 控制台重画慢），稍等再看；框一直在才拒绝（12-12 Windows 矩阵测出）
+_gate_saved = W.term_screen
+_BOX = "> ask\n──────\n  Ask · 确认\n  先做哪一步\n  ❯ 1. 继续\n    2. 取消\n  ↑/↓ to navigate · enter to select · esc to cancel"
+_IDLE = "● Declined to answer\n──────\n> \n──────\n  ⏸ manual mode on · ? for shortcuts"
+try:
+    _reads = []
+    W.term_screen = lambda pane, lines=None, fresh=False: (_reads.append(fresh), _BOX if len(_reads) < 2 else _IDLE)[1]
+    try:
+        W._screen_gate("console:1", "（回答你刚才的提问）")
+        _g1 = "ok"
+    except RuntimeError as exc:
+        _g1 = str(exc)
+    check("送字前看框：刚按过 Esc 第一次还读到框、随后框没了：照常送，而且读的是最新画面（不用缓存）", _g1 == "ok" and all(_reads), (_g1, _reads))
+    W.term_screen = lambda pane, lines=None, fresh=False: _BOX
+    _t0 = time.time()
+    try:
+        W._screen_gate("console:1", "一句话")
+        _g2 = "ok"
+    except RuntimeError as exc:
+        _g2 = str(exc)
+    check("送字前看框：框一直开着（约 2 秒）才拒绝", _g2 == W.DIALOG_REFUSED and 1.5 < time.time() - _t0 < 6, (_g2, time.time() - _t0))
+finally:
+    W.term_screen = _gate_saved
+_sd6 = W.screen_dialog("Teach auto mode about your environment?\n❯ 1. Yes\n  2. Not now\n  3. Don't show again\nEnter to confirm · Esc to cancel\n"
+                       "> perm\n> ⏵⏵ auto mode on (shift+tab to cycle)\nBash command\n  rm -rf build\nDo you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel")
+check("读屏认权限确认：上面还留着早先关掉的推广框时，只认最下面这个框", _sd6 and _sd6["tool"] == "Bash" and _sd6["input"] == {"command": "rm -rf build"}, _sd6)
+# 2.1.34x 的权限框：标题下先一行说明，命令夹在两条虚线中间（插件矩阵读出来的真实画面）
+_sd7 = W.screen_dialog("❯ run: touch a.txt\n  ⎿  $ touch a.txt\n" + "─" * 40 + "\n Bash command\n Run shell command\n\n" + "╌" * 40
+                       + "\n touch a.txt\n" + "╌" * 40 + "\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and always allow access to /tmp/p from this project\n"
+                       "   3. No\n\n tab to amend · esc to cancel")
+check("读屏认权限确认（新版虚线框）：命令只取虚线中间，上面那行当说明",
+      _sd7 and _sd7["tool"] == "Bash" and _sd7["input"] == {"command": "touch a.txt", "description": "Run shell command"}, _sd7)
+# 12-14：计划框以前被认成提问「请选择」，选了以后先 Esc（= 拒绝计划）再把选项当文字发（2.1.346 测试台读出来的真实画面）
+_sd8 = W.screen_dialog("❯ call\n" + "▔" * 40 + "\n   Ready to code?\n   Here is Claude's plan:\n  " + "╌" * 40 + "\n   修复计划\n   1. 改 mod\n  "
+                       + "╌" * 40 + "\n  " + "─" * 40 + "\n   Would you like to proceed?\n   ❯ 1. Yes, and use auto mode\n     2. Yes, manually approve edits\n"
+                       "     3. Tell Claude what to change\n        shift+tab to approve with this feedback\n   ctrl+g to edit in Vim · /x/plans/a.md · esc to cancel")
+_sd9 = W.screen_dialog("❯ call\n" + "▔" * 40 + "\n   Exit plan mode?\n   Claude wants to exit plan mode\n   ❯ 1. Yes, and switch to default (ask each time) for this session\n"
+                       "     2. No\n   enter to confirm · esc to cancel")
+check("读屏认计划框：有计划时取两条虚线之间的正文；没有计划内容的「Exit plan mode?」也认成计划",
+      _sd8 == {"tool": "ExitPlanMode", "input": {"plan": "修复计划\n1. 改 mod"}, "screen": True}
+      and _sd9 == {"tool": "ExitPlanMode", "input": {}, "screen": True}, (_sd8, _sd9))
+_sd5 = W.screen_dialog("● 我先问一下\n> 帮我改\n\n先改哪端？\n❯ 1. 后台\n  2. 小程序\n\nEnter to select · Esc to cancel")
+check("读屏认提问框：没有竖线和标题时只取选项正上方那段", _sd5 and _sd5["input"]["questions"][0]["question"] == "先改哪端？", _sd5)
+check("读屏：推广框、输入框、框底提示早滚上去了都不算",
+      W.screen_dialog("\n▔▔▔▔▔▔▔▔▔▔▔▔\nTeach auto mode about your environment?\n❯ 1. Yes\n  2. Not now\n  3. Don't show again\nEnter to confirm · Esc to cancel") is None
+      and W.screen_dialog("hello\n> \n? for shortcuts") is None
+      and W.screen_dialog(_SD_ASK + "\n● 好的\n\n\n\n\n> \n? for shortcuts") is None)
+
+# 12-12 反馈：几台电脑端连同一台电脑时技能开关以最后改的为准（老婆的 Mac 没开图片缩小，一连上虚拟机就把插件删掉，Mac Studio 隔几分钟又装回）
+_sk_saved = {k: os.environ.get(k) for k in ("CCPULSE_SKILLS", "CCPULSE_SKILLS_AT")}
+_sk_file = W.SKILL_SETTINGS_FILE
+W.SKILL_SETTINGS_FILE = os.path.join(root, "skill-settings.json")
+os.environ["CCPULSE_SKILLS"] = "screenshots,git"
+os.environ.pop("CCPULSE_SKILLS_AT", None)
+check("技能设置：老电脑端（不带修改时间）照带来的装、不碰存档", W.skills_enabled() == {"screenshots", "git"} and not os.path.exists(W.SKILL_SETTINGS_FILE))
+os.environ.update(CCPULSE_SKILLS="screenshots,terminal,browser,images,git", CCPULSE_SKILLS_AT="images:1000")
+check("技能设置：第一台电脑端存下并照它装", "images" in W.skills_enabled() and W.skill_settings_push() == {})
+os.environ.update(CCPULSE_SKILLS="screenshots,terminal,browser,git", CCPULSE_SKILLS_AT="")
+check("技能设置：设置更旧的电脑端连上不删，并让它改成新的", "images" in W.skills_enabled()
+      and W.skill_settings_push() == {"images": {"value": True, "at": 1000}}, str(W.skill_settings_push()))
+os.environ["CCPULSE_SKILLS_AT"] = "images:2000"
+check("技能设置：更晚改的覆盖", "images" not in W.skills_enabled() and W.skill_settings_push() == {})
+os.environ.update(CCPULSE_SKILLS="screenshots,terminal,browser,images,git", CCPULSE_SKILLS_AT="images:1000")
+check("技能设置：原来那台反过来被改", "images" not in W.skills_enabled() and W.skill_settings_push() == {"images": {"value": False, "at": 2000}})
+os.environ.update(CCPULSE_SKILLS="screenshots,compact:300000,nobridge,foo", CCPULSE_SKILLS_AT="compact:3000,bridge:3000,skills:3000,git:3000,images:3000")
+_sk = W.skills_enabled()
+check("技能设置：compact、nobridge、不认识的 id 原样带着", {"compact:300000", "nobridge", "foo", "screenshots"} <= _sk and "git" not in _sk, str(sorted(_sk)))
+W.sync_skills(data={"skills": [], "targets": []})
+time.sleep(0.02)
+_sk_doc = json.load(open(W.SKILL_SETTINGS_FILE))
+_sk_doc["items"]["git"] = {"value": True, "at": 9000}
+json.dump(_sk_doc, open(W.SKILL_SETTINGS_FILE, "w"))
+W.skills_enabled()   # 主循环里别处（任务阶段）也读设置、会刷新缓存：检出不能靠缓存
+check("技能设置：别的 watcher 改了存档，主循环检出、照新的装", W.skill_settings_changed() and "git" in W.skills_enabled())
+W.sync_skills(data={"skills": [], "targets": []})
+check("技能设置：照着装过一遍后不再算变了", not W.skill_settings_changed())
+with open(W.SKILL_SETTINGS_FILE, "w") as _h:
+    _h.write("{bad")
+check("技能设置：存档坏了照带来的重建", W.skills_enabled() >= {"screenshots"})
+W.SKILL_SETTINGS_FILE = _sk_file
+for _k, _v in _sk_saved.items():
+    os.environ.pop(_k, None) if _v is None else os.environ.__setitem__(_k, _v)
+
+print("== 会话列表只发变了的（snapdelta，12-15）")
+_sd_out, _sd_emit = [], W.emit
+W.emit = lambda obj: _sd_out.append(json.loads(json.dumps(obj)))
+try:
+    # 电脑端的还原：desktop/kiteline/watcher.py 的 SnapAssembler（Mac 版 WatcherLineReader 同一套规则）
+    import ast as _sd_ast
+    _sd_file = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "desktop", "kiteline", "watcher.py")
+    _sd_src = open(_sd_file, encoding="utf-8").read()
+    _sd_ns = {}
+    exec("\n\n".join(_sd_ast.get_source_segment(_sd_src, n) for n in _sd_ast.parse(_sd_src).body
+                     if isinstance(n, (_sd_ast.ClassDef, _sd_ast.FunctionDef)) and n.name in ("SnapAssembler", "merge_snapshots")), _sd_ns)
+    _sd_full = []
+    _sd_asm = _sd_ns["SnapAssembler"](lambda: _sd_full.append(1))
+    _sd = W.SnapDelta()
+    def _sd_snap(i, v=0):
+        return {"sessionId": "s%02d" % i, "title": "会话 %d" % i, "v": v, "startedAt": i}
+    def _sd_round(snaps):
+        _sd_out.clear()
+        _sd.publish(snaps, time.time())
+        got = [_sd_asm.feed(e) for e in _sd_out]
+        return list(_sd_out), [g for g in got if g]
+    lst = [_sd_snap(i) for i in range(6)]
+    ev, got = _sd_round(lst)
+    check("打开后先发一份带序号的整份", [e["event"] for e in ev] == ["snapshots"] and ev[0].get("seq") == 1 and got[0]["sessions"] == lst, str(ev)[:200])
+    ev, got = _sd_round(lst)
+    check("没变化什么都不发", ev == [], str(ev)[:200])
+    lst2 = [dict(x, v=1) if x["sessionId"] == "s02" else x for x in lst if x["sessionId"] != "s04"] + [_sd_snap(9)]
+    ev, got = _sd_round(lst2)
+    check("一个变了、一个没了、一个新的：只带这几条", len(ev) == 1 and ev[0]["event"] == "snapdelta" and [x["sessionId"] for x in ev[0].get("upsert", [])] == ["s02", "s09"]
+          and ev[0].get("remove") == ["s04"] and ev[0]["base"] == 1 and ev[0]["seq"] == 2, str(ev)[:300])
+    check("电脑端合完和整份一模一样", got and got[0]["sessions"] == lst2 and "seq" not in got[0], str(got)[:200])
+    lst3 = list(reversed(lst2))
+    ev, got = _sd_round(lst3)
+    check("只换了顺序：只带 order", len(ev) == 1 and "upsert" not in ev[0] and ev[0].get("order") == [x["sessionId"] for x in lst3] and got[0]["sessions"] == lst3, str(ev)[:200])
+    lst4 = [dict(x, extra={"note": "签名里没有的字段"}) if x["sessionId"] == "s00" else x for x in lst3]
+    ev, got = _sd_round(lst4)
+    check("签名里没有的字段变了也马上发（原来要等 5 秒的整份）", len(ev) == 1 and [x["sessionId"] for x in ev[0].get("upsert", [])] == ["s00"] and got[0]["sessions"] == lst4, str(ev)[:200])
+    _sd.full_at -= W.SNAP_FULL_SECONDS + 1
+    ev, got = _sd_round(lst4)
+    check("5 分钟兜底再发一份整份", [e["event"] for e in ev] == ["snapshots"] and got[0]["sessions"] == lst4, str(ev)[:200])
+    # 序号接不上：丢掉、要整份；补来整份后又接得上
+    gap = {"event": "snapdelta", "seq": 99, "base": 98, "upsert": [_sd_snap(1, 7)]}
+    check("序号接不上：不交出去、要一份整份", _sd_asm.feed(gap) is None and _sd_full == [1])
+    _sd.request_full()
+    ev, got = _sd_round(lst4)
+    check("要整份时下一轮发整份、之后照常增量", [e["event"] for e in ev] == ["snapshots"] and got[0]["sessions"] == lst4)
+    r = W.Watcher.handle(types.SimpleNamespace(), {"cmd": "snapdelta", "on": True}) if hasattr(W, "Watcher") else {"snapdelta": True}
+    check("snapdelta 命令打开增量", r.get("snapdelta") is True and W.SNAP_DELTA["on"] is True, str(r))
+    check("hello 里声明 snapdelta", "snapdelta" in W.FEATURES)
+finally:
+    W.emit = _sd_emit
+    W.SNAP_DELTA["on"] = False
+
+print("== 接力的交接文件（write_handoff）")
+import tempfile
+_ho_dir = tempfile.mkdtemp(prefix="kl-handoff-")
+_ho_sid = "11111111-2222-3333-4444-555555555555"
+_ho_path = os.path.join(_ho_dir, _ho_sid + ".jsonl")
+def _ho_row(kind, text, ago):
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - ago))
+    if kind == "user":
+        return {"type": "user", "timestamp": stamp, "userEmail": "someone@example.com", "message": {"role": "user", "content": [{"type": "text", "text": text}]}}
+    return {"type": "assistant", "timestamp": stamp, "requestId": "req_011CXabcdefghijklmnop", "message": {"role": "assistant", "id": "msg_01ABCDEFGHIJKLMNOPQRST",
+            "content": [{"type": "thinking", "thinking": "内部推理", "signature": "EqQBCkYIBxgCKkBsignature"}, {"type": "text", "text": text}]}}
+with open(_ho_path, "w", encoding="utf-8") as _h:
+    _rows = [_ho_row("user", "任务：把首页改成深色主题，邮箱 someone@example.com 收报告", 5000)]
+    for _i in range(300):
+        _rows.append(_ho_row("assistant", "第 %d 步：改了一个组件，记下 msg_01ABCDEFGHIJKLMNOPQRST 和会话 %s。" % (_i, _ho_sid) + "说明" * 200, 4000 - _i))
+    _rows.append(_ho_row("user", "<command-name>/compact</command-name>", 30))
+    _rows.append(_ho_row("user", "接着把按钮也改了", 20))
+    for _r in _rows:
+        _h.write(json.dumps(_r, ensure_ascii=False) + "\n")
+_ho_saved = W.DATA_DIR
+try:
+    W.DATA_DIR = _ho_dir
+    _ho_w = W.Watcher()
+    _ho_w.sessions[_ho_sid] = {"transcriptPath": _ho_path, "cwd": "/work/site"}
+    _ho_file = _ho_w.write_handoff(_ho_sid, "claude-code")
+    _ho_text = open(_ho_file, encoding="utf-8").read()
+    check("交接文件不写原会话编号（文件名、正文都没有）", _ho_sid not in _ho_text and _ho_sid not in _ho_file, _ho_file)
+    check("交接文件抹掉接口编号、账号邮箱，不带思考和签名",
+          "msg_01ABC" not in _ho_text and "req_011C" not in _ho_text and "someone@example.com" not in _ho_text
+          and "内部推理" not in _ho_text and "signature" not in _ho_text, _ho_text[:300])
+    check("最开始的任务一定留着，太多时省略中间、留最近的", "把首页改成深色主题" in _ho_text and "接着把按钮也改了" in _ho_text
+          and "中间省略了" in _ho_text and len(_ho_text) <= 62000, str(len(_ho_text)))
+    check("跳过斜杠命令这类系统内容", "/compact" not in _ho_text)
+finally:
+    W.DATA_DIR = _ho_saved
+    shutil.rmtree(_ho_dir, ignore_errors=True)
 
 # watcher 拆成了 remote/watch/ 下的分文件（tools/watch_build.py）：测的单文件必须是分文件拼出来的那份
 _wb_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

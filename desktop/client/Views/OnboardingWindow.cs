@@ -317,9 +317,9 @@ public sealed class OnboardingWindow : Window
             ("installAgentSkill", L("截图、终端与浏览器"), L("agent 回复时把截图一并发到手机；需要开终端、操作网页时，使用 Kiteline 的会话终端和浏览器，手机上可以看到实时画面。"), L("不安装：手机上收不到 agent 主动发来的截图，也看不到它开的终端和网页的实时画面。")),
             ("installTestSkill", L("网页功能实测报告"), L("agent 做完网页功能后，在浏览器里实际操作一遍，把每一步的截图整理成测试报告发到手机。"), L("不安装：没有自动生成的测试报告。")),
             ("installTodoSkill", L("待办与关键信息"), L("agent 把以后要做的事记进待办，把账号、密码这类关键信息单独发来，方便收藏。"), L("不安装：agent 不会主动记待办和发送关键信息；手机上仍可把 agent 的提问加入待办。")),
-            ("installStageSkill", L("任务阶段进展"), L("agent 规划步骤并在每一步报告，会话列表据此显示「2/4 开发中」。"), L("不安装：会话列表仍会按 agent 的操作自动推断阶段，只是没有它主动规划的步骤。")),
+            ("installStageSkill", L("任务阶段进展"), L("agent 规划步骤并在每一步报告，会话列表据此显示「2/4 开发中」。"), L("不安装：不显示任务阶段，会话列表只显示 Agent 当前的动作，例如「运行中」「Bash ing」。")),
             // 下面两个是 Claude Code 的插件（mod），原来一直装，12-08 起也由用户勾选（agent_skill.BRIDGE_MOD / USAGE_MOD）
-            ("installBridgeMod", L("后台送达（Claude Code 插件）"), L("手机发来的消息、中断、确认和回答直接交给 Claude Code 会话，不切换窗口、不占用键盘鼠标，你在电脑上做别的事不受打扰。"), L("不安装：送达时会切到 VS Code 或终端粘贴并提交，短暂占用前台窗口。")),
+            ("installBridgeMod", L("后台送达（Claude Code 插件）"), L("手机发来的消息、中断、确认和回答直接交给 Claude Code 会话，不切换窗口、不占用键盘鼠标，你在电脑上做别的事不受打扰。"), L("不安装：Claude Code 在 VS Code 等编辑器里弹出的提问和权限确认可能无法在手机上显示，只能回到电脑上处理；送达时会切到 VS Code 或终端粘贴并提交，短暂占用前台窗口。建议安装。")),
             ("installUsageMod", L("订阅额度记录（Claude Code 插件）"), L("每次回复后记下 Claude Code 的 5 小时和每周额度用量，在状态栏和手机首页查看。"), L("不安装：看不到 Claude Code 的订阅额度。")),
         ];
         var stack = new StackPanel { Spacing = 0 };

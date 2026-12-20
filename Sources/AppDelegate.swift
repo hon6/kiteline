@@ -13,8 +13,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let state = AppState.shared
     private let model = KitelineModel.shared
     private var glyphState: TarsGlyph.State = .idle
-    private var glyphTimer: Timer?
-    private var glyphFrame = 0
 
     /// 自检开关：由命令行参数设置
     var drillNotificationsOnLaunch = false
@@ -26,6 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         ShareInbox.prepare()   // 共享扩展的收件目录（扩展的沙盒只能写这里）；顺手清掉一天前没处理的
+        MemoryWatch.start()    // 内存冲高时记一行日志，好查是什么操作引起的
         NSApp.mainMenu = Self.makeMainMenu()
         // 设置里换了界面语言：菜单栏是 AppKit 建的，不会跟着 SwiftUI 换，重建一份（右键菜单每次点开现建，不用管）
         NotificationCenter.default.addObserver(forName: Lang.didChange, object: nil, queue: .main) { _ in
@@ -170,17 +169,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         button.toolTip = "Kiteline — \(model.summary)"
         guard glyph != glyphState || button.image == nil else { return }
         glyphState = glyph
-        glyphTimer?.invalidate()
-        glyphTimer = nil
-        button.image = TarsGlyph.image(state: glyph)
-        if glyph == .busy {
-            // 工作中：风筝随风轻轻摆
-            glyphTimer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in
-                guard let self = self else { return }
-                self.glyphFrame += 1
-                self.statusItem.button?.image = TarsGlyph.image(state: .busy, frame: self.glyphFrame)
-            }
-        }
+        button.image = TarsGlyph.image(state: glyph)   // 静止（12-15 反馈：不用动）
     }
 
     // MARK: - 点击

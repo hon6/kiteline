@@ -76,7 +76,8 @@ struct SessionItem: Identifiable, Equatable {
             return head.isEmpty || head.count > 24 ? nil : head
         }
         switch s.act {
-        case .waiting: return tool(s.pendingTool).map { L("待确认 · %@", $0) } ?? L("待确认")
+        // 提问、计划不露工具名（AskUserQuestion / ExitPlanMode），说人话
+        case .waiting: return tool(s.pendingTool).map { L("待确认 · %@", $0 == "AskUserQuestion" ? L("提问") : $0 == "ExitPlanMode" ? L("计划") : $0) } ?? L("待确认")
         case .busy:
             if let minutes = StuckWatch.quietMinutes(s, now: Date()) { return L("可能停滞：%@ 分钟无进展", "\(minutes)") }
             return tool(s.activityText).map { L("正在运行 %@", $0) } ?? L("正在工作…")
@@ -587,47 +588,76 @@ applyLayoutToPanes()
 
     func newTask(in item: SessionItem? = nil) {
         newTaskPreset = item.map { ($0.sourceId, $0.cwd) }
+        newTaskLink = nil
+        newTaskShare = nil
         showNewTask = true
     }
 
     func newTask(sourceId: String, cwd: String) {
         newTaskPreset = (sourceId, cwd)
+        newTaskLink = nil
+        newTaskShare = nil
         showNewTask = true
     }
 
-    /// 从提示词链接来的：提示词先填好、链接里的项目对得上就选中（NewTaskSheet 打开时取走）
+    /// 从提示词链接来的：提示词先填好、链接里的项目对得上就选中（NewTaskSheet 打开时读，面板关掉时才清，见 newTaskClosed）
     var newTaskLink: PromptLink?
-    /// 从「发送到会话」面板选了「新建会话」来的：文字、图、文件先放进去（NewTaskSheet 打开时取走）
+    /// 从「发送到会话」面板选了「新建会话」来的：文字、图、文件先放进去（同上，读了不清）。
+    /// 12-11 反馈：转发的 zip 到了「新任务」里是空的——面板刚弹出来主窗口那块被系统重建，又弹了一份新的（旧的当重复收掉），
+    /// 原来打开时就取走清空，新的那份什么也拿不到
     var newTaskShare: (text: String, images: [TarsTaskImage], files: [NewTaskSheet.SharedFile])?
 
-    /// 系统共享菜单发来的、还没被「发送到会话」面板取走的（见 ShareInbox.swift）
+    /// 「新任务」真关了（开始、取消、红色按钮、Esc）：带进来的东西清掉。被重建顶替收掉的那份不算（showNewTask 还开着）
+    func newTaskClosed() {
+        guard !showNewTask else { return }
+        newTaskPreset = nil
+        newTaskLink = nil
+        newTaskShare = nil
+    }
+
+    /// 系统共享菜单发来的、还没发出去的那批（「发送到会话」面板读它，发出、取消、关掉面板时清；见 ShareInbox.swift）
     @Published var sharedPayload: SharedPayload?
     @Published var showShare = false
 
     func receiveShare(_ payload: SharedPayload) {
+        if let old = sharedPayload, old.id != payload.id { ShareInbox.discard(old) }
         sharedPayload = payload
         showShare = true
     }
 
+    /// 「发送到会话」真关了（红色按钮、Esc）：没发出去的那批删掉。被重建顶替收掉的那份不算（showShare 还开着）
+    func shareClosed() {
+        guard !showShare, let payload = sharedPayload else { return }
+        sharedPayload = nil
+        ShareInbox.discard(payload)
+    }
+
     func newTask(share: (text: String, images: [TarsTaskImage], files: [NewTaskSheet.SharedFile])) {
-        newTaskPreset = nil
-        newTaskLink = nil
-        newTaskShare = share
-        // 先收起「发送到会话」面板，再弹「新任务」（两个面板同时弹会叠在一起）
+        // 先收起「发送到会话」面板，再弹「新任务」（两个面板同时弹会叠在一起）。
+        // 带的内容等旧的「新任务」关完（newTaskClosed 会清）再放上去
         showShare = false
         if showNewTask { showNewTask = false }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { self.showNewTask = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            self.newTaskPreset = nil
+            self.newTaskLink = nil
+            self.newTaskShare = share
+            self.showNewTask = true
+        }
     }
 
     func newTask(link: PromptLink) {
-        newTaskPreset = nil
-        newTaskLink = link
+        func open() {
+            newTaskPreset = nil
+            newTaskShare = nil
+            newTaskLink = link
+            showNewTask = true
+        }
         if showNewTask {
             // 面板已经开着：关了重开，带上新链接
             showNewTask = false
-            DispatchQueue.main.async { self.showNewTask = true }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { open() }
         } else {
-            showNewTask = true
+            open()
         }
     }
 

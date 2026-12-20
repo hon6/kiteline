@@ -21,6 +21,8 @@ struct MarkdownListItem: Hashable {
 enum Markdown {
     private static let cache = NSCache<NSString, Box>()
     private final class Box { let blocks: [MarkdownBlock]; init(_ b: [MarkdownBlock]) { blocks = b } }
+    /// 清掉解析过的缓存（释放内存时）：再显示时重新解析
+    static func purge() { cache.removeAllObjects() }
 
     static func blocks(_ source: String) -> [MarkdownBlock] {
         if let hit = cache.object(forKey: source as NSString) { return hit.blocks }

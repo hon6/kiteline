@@ -152,6 +152,20 @@ def removed_secrets(before, after):
     return sorted(ids(before) - ids(after)) + sorted("q:" + n for n in names(before) - names(after))
 
 
+
+
+def started_since(started_at, sent_at):
+    """会话是不是 sent_at 之后才起的（startedAt 是毫秒）。没有启动时间的照旧认。发出后头 20 秒只认发送前 5 秒以后起的
+    （列表没收全时，两分钟内在同一目录开的上一个会话会先到），之后才放宽到两分钟（留给两台电脑的钟差）"""
+    try:
+        raw = float(started_at or 0)
+    except (TypeError, ValueError):
+        return True
+    if raw <= 0:
+        return True
+    return (raw / 1000 if raw > 1e11 else raw) >= sent_at - (5 if time.time() - sent_at < 20 else 120)
+
+
 class Desk:
     def __init__(self, app):
         self.app = app
@@ -451,6 +465,7 @@ class Desk:
         if ticket.get("images"):
             prompt += "\n（提问人还发了截图，在 Kiteline 的工单详情里能看到。）"
         before = {r.key for r in list(self.app.store.records)}
+        sent_at = time.time()
         log.write("工单 %s：%s改在 VS Code 里开处理会话（%s:%s）" % (ticket_id, "后台没起来（%s），" % why[:80] if why else "", source.name, cwd))
         sent = {}
         finished = threading.Event()
@@ -479,7 +494,8 @@ class Desk:
             return path.lower() if path[1:2] == ":" else path
         for _ in range(200):   # 远端面板慢的要一两分钟：每 3 秒找一次，最多 10 分钟
             fresh = [r for r in list(self.app.store.records)
-                     if r.source_id == source.id and norm(r.snap.get("cwd")) == norm(cwd) and r.key not in before]
+                     if r.source_id == source.id and norm(r.snap.get("cwd")) == norm(cwd) and r.key not in before
+                     and started_since(r.snap.get("startedAt"), sent_at)]   # 交出去之后才起的（列表没收全时老会话会被当成新的，12-15）
             named = [r for r in fresh if any(ticket_id in (x or "") for x in [r.snap.get("title"), r.snap.get("name")] + list(r.snap.get("tabNames") or []))]
             record = named[0] if named else (fresh[0] if len(fresh) == 1 else None)
             if record:

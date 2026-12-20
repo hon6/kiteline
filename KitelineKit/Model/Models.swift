@@ -29,6 +29,8 @@ struct SessionInfo: Decodable, Identifiable, Hashable {
     var reason: String?
     var preview: String?
     var pendingTool: String?
+    /// 在等确认、手机上却拿不出确认的内容时为什么（off / stale / unknown，见电脑端 Snapshot.askHidden）：确认卡片上照它写提醒
+    var askHidden: String?
     var canReply: Bool
     var cwd: String?
     var updatedAt: Double?
@@ -68,6 +70,8 @@ struct SessionInfo: Decodable, Identifiable, Hashable {
     var queue: [QueuedItem]? = nil
     /// 额度用完停下后的接续（见 LimitResumeViews.swift）：到点自动继续 / 已移交；老版本电脑端没有
     var autoResume: AutoResume? = nil
+    /// 换个 Agent 接力过（见 RelayViews.swift）：这一行是原会话，内容取链上现在接着干活的那个；老版本电脑端没有
+    var relay: RelayInfo? = nil
     /// 远端电脑上、在 VS Code 里跑的 Claude Code，能转到后台运行（会话页提示「支持后台托管」，见 HostedViews.swift）
     var hostable: Bool
     /// Claude Code 是从哪儿起的：claude-vscode（VS Code 插件里）/ cli（终端、后台运行）……；老版本电脑端没有（当 VS Code 算，同 Mac 的 isVSCode）
@@ -101,9 +105,9 @@ struct SessionInfo: Decodable, Identifiable, Hashable {
 
     enum CodingKeys: String, CodingKey {
         case key, title, name, sourceId, sourceName, sourceKind, activity, activityText, blocking, reason, preview
-        case pendingTool, canReply, cwd, updatedAt, startedAt, usage, error, effort, ultracode, permissionMode, cwdShort, subagents, terminals
-        case agent, readOnly, readOnlyReason, caps, pendingOptions, sessionId, branch, worktree, stage, goal, hostable, hostedIssue, viewedAt, fromPeer, queue
-        case browser, entrypoint, seatOf, autoResume
+        case pendingTool, askHidden, canReply, cwd, updatedAt, startedAt, usage, error, effort, ultracode, permissionMode, cwdShort, subagents, terminals
+        case agent, readOnly, readOnlyReason, caps, pendingOptions, sessionId, branch, worktree, stage, doing, goal, hostable, hostedIssue, viewedAt, fromPeer, queue
+        case browser, entrypoint, seatOf, autoResume, relay
     }
 
     init(from decoder: Decoder) throws {
@@ -120,6 +124,7 @@ struct SessionInfo: Decodable, Identifiable, Hashable {
         reason = try? c.decodeIfPresent(String.self, forKey: .reason)
         preview = try? c.decodeIfPresent(String.self, forKey: .preview)
         pendingTool = try? c.decodeIfPresent(String.self, forKey: .pendingTool)
+        askHidden = try? c.decodeIfPresent(String.self, forKey: .askHidden)
         canReply = (try? c.decodeIfPresent(Bool.self, forKey: .canReply)) ?? nil ?? false
         cwd = try? c.decodeIfPresent(String.self, forKey: .cwd)
         updatedAt = try? c.decodeIfPresent(Double.self, forKey: .updatedAt)
@@ -141,7 +146,9 @@ struct SessionInfo: Decodable, Identifiable, Hashable {
         queue = (try? c.decodeIfPresent([QueuedItem].self, forKey: .queue)) ?? nil
         branch = ((try? c.decodeIfPresent(String.self, forKey: .branch)) ?? nil).flatMap { $0.isEmpty ? nil : $0 }
         worktree = ((try? c.decodeIfPresent(String.self, forKey: .worktree)) ?? nil).flatMap { $0.isEmpty ? nil : $0 }
-        stage = ((try? c.decodeIfPresent(StageInfo.self, forKey: .stage)) ?? nil).flatMap { $0.valid ? $0 : nil }
+        stage = ((try? c.decodeIfPresent(StageInfo.self, forKey: .stage)) ?? nil).flatMap { $0.valid && !$0.doing ? $0 : nil }
+        // 没有阶段、只有「正在调哪个工具」（电脑上任务阶段技能关着）：同一个位置画「Bash ing」/「运行中」
+        if stage == nil, let doing = (try? c.decodeIfPresent(DoingInfo.self, forKey: .doing)) ?? nil { stage = StageInfo(doing: doing) }
         goal = ((try? c.decodeIfPresent(GoalInfo.self, forKey: .goal)) ?? nil).flatMap { $0.valid ? $0 : nil }
         hostable = ((try? c.decodeIfPresent(Bool.self, forKey: .hostable)) ?? nil) ?? false
         entrypoint = (try? c.decodeIfPresent(String.self, forKey: .entrypoint)) ?? nil
@@ -151,7 +158,31 @@ struct SessionInfo: Decodable, Identifiable, Hashable {
         fromPeer = ((try? c.decodeIfPresent(Bool.self, forKey: .fromPeer)) ?? nil) ?? false
         browser = (try? c.decodeIfPresent(BrowserInfo.self, forKey: .browser)) ?? nil
         autoResume = (try? c.decodeIfPresent(AutoResume.self, forKey: .autoResume)) ?? nil
+        relay = (try? c.decodeIfPresent(RelayInfo.self, forKey: .relay)) ?? nil
     }
+}
+
+/// 换个 Agent 接力过的会话：先后干过活的 agent（第一个是原会话的）、最近一次接力的时间
+struct RelayInfo: Decodable, Hashable {
+    /// 能交接回去的会话：前面干过、现在不是它在干、所在电脑连着的；label 如「Claude Code · 虚拟机」
+    struct Back: Decodable, Hashable, Identifiable {
+        var key: String
+        var agent: String
+        var sourceId: String
+        var label: String
+        var id: String { key }
+    }
+    var agents: [String]
+    var at: Double?
+    var back: [Back]? = nil   // 老版本电脑端没有
+}
+
+/// 对话里接力分隔行带的：接手的 agent、交出去的 agent、接手的 agent 叫什么、发给它的交接提示
+struct RelayMark: Codable, Hashable {
+    var agent: String?
+    var from: String?
+    var name: String?
+    var prompt: String?
 }
 
 /// 额度用完后的接续：at 自动发「继续」的时间（毫秒）；state = waiting 到点自动继续 / off 不自动继续 / sent 已发 / handoff 已移交给 to
@@ -325,6 +356,8 @@ struct ChatItem: Codable, Identifiable, Hashable {
     var goalStats: GoalStats?
     /// 工具调用要留意的地方（watcher 的 tool_risk：delete、push……），见 Views/Transparency.swift 的 RiskTag
     var risk: [String]?
+    /// 换个 Agent 接力的分隔行「以下由 某某 接着做」（电脑端 Relay 插的 event）：接手的是谁、交接提示（见 Views/RelayViews.swift）
+    var relay: RelayMark?
 
     /// 排序：时间 → transcript 里的偏移 → 同一行里的第几块（id 形如「偏移.序号」，Claude 发图的是 o 开头）
     var offset: Int { id.hasPrefix("o") ? 0 : Int(id.split(separator: ".").first ?? "") ?? 0 }

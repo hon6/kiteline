@@ -111,8 +111,24 @@ public static class PromptCard
         var stack = new StackPanel { Spacing = 10 };
         stack.Children.Add(Title("exclamationmark.triangle.fill", L("需要确认")));
         stack.Children.Add(Ui.Text(session.Blocking ?? session.Reason ?? "", 13, color: "Text2", lines: 3).Wrap());
+        if (HiddenHint(session.AskHidden) is string hint)
+            stack.Children.Add(Ui.Text(hint, 12, color: "Orange", lines: 0).Wrap());
         stack.Children.Add(Keys(session, chat, signature, (L("取消"), "esc"), (L("确认"), "enter")));
         return stack;
+    }
+
+    /// 在等确认、却拿不出确认的内容时（后台快照 askHidden）卡片上的提醒：为什么看不到、该去哪处理、「确认」按下去是什么
+    /// （同 iPhone / Mac 的 PromptHint.hidden、小程序 lib/prompt-hint.js）
+    public static string? HiddenHint(string? code)
+    {
+        if (string.IsNullOrEmpty(code)) return null;
+        var why = code switch
+        {
+            "off" => L("后台送达插件已关闭，这次确认的内容无法在这里显示。请到运行这个会话的电脑上（VS Code 或终端窗口）处理，或在 Kiteline 电脑端的设置中开启「安装后台送达插件」。"),
+            "stale" => L("这个会话启动时后台送达插件还没装上，这次确认的内容无法在这里显示。请到运行这个会话的电脑上处理；重新打开这个会话后，确认即可在这里处理。"),
+            _ => L("这次确认的内容无法在这里显示，请到运行这个会话的电脑上（VS Code 或终端窗口）处理。"),
+        };
+        return why + L("点「确认」等同于在那台电脑上直接按回车（选中默认选项）。");
     }
 
     /// 卡片上的按键：发给后台，成功后这张卡片先收起，等后台的状态更新。

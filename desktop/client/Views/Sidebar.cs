@@ -34,6 +34,8 @@ public sealed class SidebarView : Panel
     public SidebarView(bool embedded = false)
     {
         this.embedded = embedded;
+        content.Children.Add(head);
+        content.Children.Add(body);
         // 底色由 MainWindow 里垫在下面的 SidebarGlass 画（玻璃 / 模糊壁纸 / 不透明）
         search = SearchField();
         scroll = new ScrollViewer
@@ -143,7 +145,34 @@ public sealed class SidebarView : Panel
         _ => "sessions",
     };
 
+    /// 列表上面那几样（入口格子、页签、筛选条、搜索时的群）每次都新建，放在 head 里；下面的组头和会话行放在 body 里，
+    /// 行复用、只动变了的。以前每次会话列表一变就把整列清空再挂回去（行虽然复用，也全部摘下重挂、整列重排），
+    /// 6 列同时有输出时占界面线程近一成（12-14 取样）；Avalonia 的容器子项一变就把合成层子项整组重挂，所以每次都新建的放到另一个容器里
+    readonly StackPanel head = new(), body = new();
+    readonly List<Control> headNext = [], bodyNext = [];
+    readonly Dictionary<string, Control> headers = new();
+    readonly HashSet<string> headersUsed = [];
+
     void Rebuild()
+    {
+        headersUsed.Clear();
+        Compose();
+        head.Children.Clear();
+        head.Children.AddRange(headNext);
+        Ui.PatchChildren(body.Children, bodyNext);
+        foreach (var gone in headers.Keys.Where(k => !headersUsed.Contains(k)).ToList()) headers.Remove(gone);
+    }
+
+    /// 组头：内容没变就用原来那个（见 Rebuild）
+    Control Header(Group group, string name)
+    {
+        var sig = string.Join("\u0001", group.Marked, group.Agent, name, group.Sub, group.Source, group.Items.Count, Lang.Current);
+        headersUsed.Add(sig);
+        if (!headers.TryGetValue(sig, out var view) || bodyNext.Contains(view)) headers[sig] = view = GroupHeader(group, name);
+        return view;
+    }
+
+    void Compose()
     {
         var searching = main.Query.Trim().Length > 0;
         var tab = searching ? "sessions" : CurrentTab;
@@ -154,9 +183,9 @@ public sealed class SidebarView : Panel
         var project = ActiveProject;
         var baseList = sorted.Where(s => (sourceId is null || s.SourceId == sourceId) && (project is null || s.Folder == project)).ToList();
         var shown = baseList.Where(s => Matches(s, Status)).ToList();
-        content.Children.Clear();
-        if (!searching && !embedded) content.Children.Add(Tiles().Margin(0, 15, 0, 0));
-        content.Children.Add(TabRow(tab, searching, shown.Count).Margin(0, embedded ? 4 : 12, 0, 0));
+        headNext.Clear(); bodyNext.Clear();
+        if (!searching && !embedded) headNext.Add(Tiles().Margin(0, 15, 0, 0));
+        headNext.Add(TabRow(tab, searching, shown.Count).Margin(0, embedded ? 4 : 12, 0, 0));
         if (tab == "groups")
         {
             GroupsTab();
@@ -174,35 +203,35 @@ public sealed class SidebarView : Panel
         {
             // 新用户（12-05）：没有 agent / 设备时引导添加，没有项目时引导打开项目（居中显示，同 Mac 版）
             if (searching)
-                content.Children.Add(Ui.H(6, Ui.Sym("moon.stars", 11.5, "Text2"),
+                headNext.Add(Ui.H(6, Ui.Sym("moon.stars", 11.5, "Text2"),
                     Ui.Text(L("没有运行中的会话"), 11.5, color: "Text2", lines: 3).Wrap().Shrink()).Margin(4, 14, 0, 0));
             else
-                content.Children.Add(EmptySessionsGuide.Make().Margin(8, 90, 8, 0));
-            if (groupSection is not null) content.Children.Add(groupSection);
+                headNext.Add(EmptySessionsGuide.Make().Margin(8, 90, 8, 0));
+            if (groupSection is not null) headNext.Add(groupSection);
             return;
         }
         if (filtered.Count == 0 && searching && groupSection is null)
         {
-            content.Children.Add(Empty.State("magnifyingglass", L("没有匹配的会话")).Margin(0, 60, 0, 0));
+            headNext.Add(Empty.State("magnifyingglass", L("没有匹配的会话")).Margin(0, 60, 0, 0));
             return;
         }
-        content.Children.Add(Controls(baseList, sorted));
-        if (groupSection is not null) content.Children.Add(groupSection);
+        headNext.Add(Controls(baseList, sorted));
+        if (groupSection is not null) headNext.Add(groupSection);
         var used = new HashSet<string>();
         foreach (var group in Groups(shown))
         {
             // 不分组时会话没有组头：上面有会话群一组时写个「会话」，免得看着像群里的
-            if ((group.Name ?? (groupSection is not null ? L("会话") : null)) is string name) content.Children.Add(GroupHeader(group, name));
+            if ((group.Name ?? (groupSection is not null ? L("会话") : null)) is string name) bodyNext.Add(Header(group, name));
             foreach (var s in group.Items)
             {
                 if (!rows.TryGetValue(s.Key, out var row)) rows[s.Key] = row = new SessionRowView(model, main);
                 row.Update(s);
                 used.Add(s.Key);
-                content.Children.Add(row);
+                bodyNext.Add(row);
             }
         }
         foreach (var gone in rows.Keys.Where(k => !used.Contains(k)).ToList()) rows.Remove(gone);
-        if (shown.Count == 0) content.Children.Add(EmptyFilter());
+        if (shown.Count == 0) bodyNext.Add(EmptyFilter());
     }
 
     /// 「会话 N | 群 N」页签（同 Mac 版 SidebarTabs）：选中的字加粗、下面一条主题色短线。
@@ -233,12 +262,12 @@ public sealed class SidebarView : Panel
         var live = GroupState.Shared.Items.Where(g => g.Live).ToList();
         var past = GroupState.Shared.Items.Count - live.Count;
         // 第一行：创建多 Agent 协作群（12-03 用户要放在顶部第一个，原来是页签右边的小「建群」按钮）
-        content.Children.Add(NewTeamRow().Margin(0, 10, 0, 2));
+        bodyNext.Add(NewTeamRow().Margin(0, 10, 0, 2));
         if (live.Count == 0)
-            content.Children.Add(Ui.Text(L("还没有会话群。点上面的「创建多 Agent 协作群」，或把一个会话拖到另一个会话上，让它们互相沟通。"), 11.5, color: "Text2", lines: 0).Wrap().Margin(4, 14, 4, 0));
-        foreach (var group in live) content.Children.Add(new GroupRowView(group, main));
+            bodyNext.Add(Ui.Text(L("还没有会话群。点上面的「创建多 Agent 协作群」，或把一个会话拖到另一个会话上，让它们互相沟通。"), 11.5, color: "Text2", lines: 0).Wrap().Margin(4, 14, 4, 0));
+        foreach (var group in live) bodyNext.Add(new GroupRowView(group, main));
         if (past > 0)
-            content.Children.Add(new Tap(Ui.H(6, Ui.Sym("clock.arrow.circlepath", 11, "Text2"), Ui.Text(L("历史群 %@ 个", past), 11.5, color: "Text2")).Pad(7, 4),
+            bodyNext.Add(new Tap(Ui.H(6, Ui.Sym("clock.arrow.circlepath", 11, "Text2"), Ui.Text(L("历史群 %@ 个", past), 11.5, color: "Text2")).Pad(7, 4),
                 () => main.Selection = MainModel.GroupsId, 6).Keys("Transparent", "Fill05").Tip(L("成员会话都已关闭的群。在群里发消息，会在原来的项目里恢复它们接着协作。")));
     }
 
@@ -571,7 +600,7 @@ public sealed class SessionRowView : Tap
         if (s.ListGoal is GoalInfo goal) lineView = Ui.HTop(5, GoalBadge.Make(goal, 10.5).Margin(0, 1, 0, 0), lineView.Shrink());
         var text = Ui.VFill(2, title, lineView, meta);
         meta.ClipToBounds = true;
-        Avatar = new SessionAvatar(s.Title, s.Activity, 34, SessionFace.Make(s.Key, 34, 0.28)).Margin(0, 1, 0, 0);
+        Avatar = new SessionAvatar(s.Title, s.Activity, 34, SessionFace.Make(s.Key, 34, 0.28), failed: s.Error is not null).Margin(0, 1, 0, 0);
         Child = Ui.HTop(10, Avatar, text.Grow());
     }
 
@@ -624,6 +653,9 @@ public static class SessionLine
     {
         if (string.IsNullOrWhiteSpace(text)) return null;
         var head = text.Split(':', 2)[0].Trim();
+        // 提问、计划不露工具名（同 Mac 版 KitelineModel.status）
+        if (head == "AskUserQuestion") return L("提问");
+        if (head == "ExitPlanMode") return L("计划");
         return head.Length == 0 || head.Length > 24 ? null : head;
     }
 

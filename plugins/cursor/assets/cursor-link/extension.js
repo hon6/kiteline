@@ -8,7 +8,8 @@
 //   req-<编号>.json  watcher 放进来的请求 {id, cmd, composerId, pids?, ts}；pids 是心跳里开着这个对话的窗口（本扩展进程），
 //                    不在里面的窗口不管；没给 pids 时每个窗口都执行一遍（对话不在本窗口时 Cursor 的命令什么也不做）；20 秒前的不管
 //   ack-<编号>-<本进程>.json  做完的回执 {ok, error}
-//   win-<本进程>.json  每 5 秒一次：本窗口还在、开着哪些对话、打开的项目目录
+//   win-<本进程>.json  每 5 秒一次：本窗口还在、开着哪些对话、打开的项目目录、工作区名（窗口标题里显示的那个，
+//                    多根工作区是「Untitled (Workspace)」这类，标题里没有项目目录名，电脑端靠它找窗口）
 'use strict';
 const vscode = require('vscode');
 const fs = require('fs');
@@ -50,6 +51,10 @@ function folders() {
 /** 把文字放进这个对话的输入框（不提交）：打开 → 聚焦 → 借剪贴板粘贴，1.5 秒后还原（同 VS Code 配套扩展）。
  *  电脑端先把这个窗口切到前台才叫这一步：Wayland 上后台窗口写不了剪贴板，会粘出剪贴板里的旧内容（11-01 实测） */
 async function sendText(composerId, text) {
+  // 电脑端按窗口标题切前台：同名的窗口（几个「Untitled (Workspace)」）可能切到了别的窗口，本窗口不在前台就不填，
+  // 免得回车按进别的窗口
+  for (let i = 0; i < 10 && !vscode.window.state.focused; i++) await sleep(200);
+  if (!vscode.window.state.focused) throw new Error('window not focused');
   await vscode.commands.executeCommand('composer.openComposer', composerId);
   await sleep(350);
   await vscode.commands.executeCommand('composer.focusComposer');
@@ -69,7 +74,7 @@ async function beat() {
   try {
     writeJson(path.join(dir, 'win-' + process.pid + '.json'),
       {pid: process.pid, ts: Date.now(), open: await openIds(), folders: folders(), focused: vscode.window.state.focused,
-        version: vscode.version, app: vscode.env.appName});
+        name: vscode.workspace.name || '', version: vscode.version, app: vscode.env.appName});
   } catch (e) { /* 目录被删了：下次再写 */ }
 }
 

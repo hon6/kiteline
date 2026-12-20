@@ -137,6 +137,20 @@ def short_path(path):
     return path
 
 
+def ro_connect(url, timeout=2):
+    """只读打开别的程序的库（url 是 file:… 不带参数）。WAL 模式的库在那个程序退出后没有 -wal / -shm，较新的系统 SQLite
+    （macOS 27 自带的 3.54）只读方式打不开，报 unable to open database file：这时库没人在写，按不可变的读"""
+    db = sqlite3.connect(url + "?mode=ro", uri=True, timeout=timeout)
+    try:
+        db.execute("select 1 from sqlite_master limit 1").fetchall()
+        return db
+    except sqlite3.OperationalError as error:
+        db.close()
+        if "unable to open" not in str(error):
+            raise
+    return sqlite3.connect(url + "?immutable=1", uri=True, timeout=timeout)
+
+
 def create(kl):
     CURSOR = os.path.join(kl.HOME, ".cursor")
     HOOKS_JSON = os.path.join(CURSOR, "hooks.json")
@@ -173,7 +187,7 @@ def create(kl):
         out = {}
         if os.path.isfile(STATE_DB):
             try:
-                db = sqlite3.connect("file:%s?mode=ro" % STATE_DB.replace("\\", "/").replace("?", "%3f"), uri=True, timeout=1)
+                db = ro_connect("file:%s" % STATE_DB.replace("\\", "/").replace("?", "%3f"), timeout=1)
                 try:
                     marks = ",".join("?" * len(keys))
                     for key, value in db.execute("select key, value from ItemTable where key in (%s)" % marks, tuple(keys)):
@@ -682,7 +696,7 @@ def create(kl):
             out = {}
             if os.path.isfile(STATE_DB):
                 try:
-                    db = sqlite3.connect("file:%s?mode=ro" % STATE_DB.replace("\\", "/").replace("?", "%3f"), uri=True, timeout=1)
+                    db = ro_connect("file:%s" % STATE_DB.replace("\\", "/").replace("?", "%3f"), timeout=1)
                     try:
                         for cid, archived, value in db.execute("select composerId, isArchived, value from composerHeaders"):
                             try:
@@ -895,6 +909,8 @@ def create(kl):
                 raise RuntimeError("Kiteline 的配套扩展需要更新：请重启一次 Grok Build（Cursor）后重试")
             if "clipboard" in str(ack.get("error") or ""):
                 raise RuntimeError("Grok Build（Cursor）没能把文字粘进输入框（剪贴板暂时写不进去），请重试")
+            if "not focused" in str(ack.get("error") or ""):   # 同名窗口切错了：没填字，电脑端不会按回车
+                raise RuntimeError("切到前台的不是这个对话所在的窗口（Grok Build（Cursor）中有几个同名窗口），请关掉多余的窗口后重试")
             if not ack.get("ok"):
                 raise RuntimeError("Grok Build（Cursor）没能执行：%s" % (ack.get("error") or "未知原因"))
             return ack
@@ -947,7 +963,12 @@ def create(kl):
             beat = self.beats().get(window) or {}
             folders = [f for f in beat.get("folders") or [] if within(info["cwd"], f)] or list(beat.get("folders") or [])
             self.fills[sid] = {"text": text, "window": window, "ts": time.time()}
-            return {"message": "已发送", "ui": [{"do": "focus", "app": "cursor", "folder": folders[0] if folders else info["cwd"]},
+            focus = {"do": "focus", "app": "cursor", "folder": folders[0] if folders else info["cwd"]}
+            if beat.get("name"):
+                # 窗口标题里显示的工作区名：多根工作区（「Untitled (Workspace)」）的标题里没有项目目录名，按目录找不到窗口（12-11）。
+                # 只有新扩展报这个名字，新扩展填字前会核对自己的窗口在前台，同名窗口切错了也不会按错
+                focus["title"] = beat["name"]
+            return {"message": "已发送", "ui": [focus,
                                                 {"do": "plugin", "step": "fill"}, {"do": "key", "name": "enter"}]}
 
         def ui_step(self, sid, step):

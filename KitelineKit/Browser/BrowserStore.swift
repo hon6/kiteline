@@ -27,6 +27,14 @@ struct BrowserInfo: Decodable, Hashable {
     var device: String?
 
     enum CodingKeys: String, CodingKey { case url, title, last, actions, ask, since, closed, recs, errors, warns, device }
+
+    /// 调度中心里的一项（不是从会话数据里解出来的）
+    init(url: String, title: String, last: String = "", actions: Int = 0, ask: String? = nil, since: Double? = nil,
+         errors: Int = 0, device: String? = nil) {
+        self.url = url; self.title = title; self.last = last; self.actions = actions
+        self.ask = ask.flatMap { $0.isEmpty ? nil : $0 }
+        self.since = since; closed = false; recs = 0; self.errors = errors; warns = 0; self.device = device
+    }
     private struct Device: Decodable { var kind: String?; var name: String? }
 
     init(from decoder: Decoder) throws {
@@ -151,6 +159,21 @@ final class BrowserStore: KLObservable {
     }
 
     weak var model: AppModel?
+    /// 调度中心（CenterStore）里的浏览器：会话 key → 调度中心里那一项的编号。画面事件是按会话 key 来的，也记到那一项名下
+    var centerAlias: [String: String] = [:]
+
+    /// 调度中心里的条目（编号以 center| 开头）走 /api/center：按「哪台电脑上的哪一个」找，不经会话；
+    /// 看画面的标识另起（center: 开头），和会话小窗各续各的
+    static func isCenter(_ key: String) -> Bool { key.hasPrefix("center|") }
+
+    static func call(_ api: MacAPI, _ key: String, _ body: [String: Any]) async throws -> [String: Any] {
+        guard isCenter(key) else { return try await api.post("/api/browser", ["key": key], body: body) }
+        var body = body
+        body["id"] = key
+        if let viewer = body["viewer"] as? String { body["viewer"] = "center:" + viewer }
+        return try await api.post("/api/center", [:], body: body)
+    }
+
     /// 正在看的会话 → 看的档位（几处同时看取最高的）
     private var viewers: [String: [UUID: String]] = [:]
     private var leases: [String: Task<Void, Never>] = [:]
@@ -205,7 +228,7 @@ final class BrowserStore: KLObservable {
             leases[key] = nil
             Task { [weak self] in
                 guard let api = self?.model?.api, let viewer = self?.viewerId else { return }
-                _ = try? await api.post("/api/browser", ["key": key], body: ["op": "unwatch", "viewer": viewer])
+                _ = try? await Self.call(api, key, ["op": "unwatch", "viewer": viewer])
             }
         } else {
             ensureLease(key, first: false)
@@ -224,8 +247,7 @@ final class BrowserStore: KLObservable {
             while !Task.isCancelled {
                 guard let self, let api = self.model?.api else { return }
                 do {
-                    let reply = try await api.post("/api/browser", ["key": key],
-                                                   body: ["op": "watch", "viewer": self.viewerId, "level": self.level(key), "first": initial])
+                    let reply = try await Self.call(api, key, ["op": "watch", "viewer": self.viewerId, "level": self.level(key), "first": initial])
                     initial = false
                     self.apply(key, reply)
                 } catch {
@@ -257,21 +279,25 @@ final class BrowserStore: KLObservable {
     /// 有新指令（会话数据里的 last 变了）：刷新列表
     func refreshActions(_ key: String, force: Bool = false) async {
         guard force || viewers[key] != nil, let api = model?.api else { return }
-        if let reply = try? await api.post("/api/browser", ["key": key], body: ["op": "actions"]) { apply(key, reply) }
+        if let reply = try? await Self.call(api, key, ["op": "actions"]) { apply(key, reply) }
     }
 
     /// 实时连接上的 browser_frame（browser_ask 由会话数据里的 ask 反映）
     func receive(_ event: String, _ data: Data) {
-        guard event == "browser_frame",
+        guard event == "browser_frame" || event == "center_frame",
               let raw = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let key = raw["key"] as? String, viewers[key] != nil,
-              let seq = raw["seq"] as? Int, seq > (frames[key]?.seq ?? -1) || frames[key] == nil,
+              let key = raw["key"] as? String, let seq = raw["seq"] as? Int else { return }
+        // 同一帧可能两处在看：会话里的小窗 / 大画面，和调度中心里的那一项
+        let targets = [key, centerAlias[key]].compactMap { $0 }
+            .filter { viewers[$0] != nil && (frames[$0] == nil || seq != frames[$0]?.seq) }
+        guard !targets.isEmpty,
               let blob = (raw["data"] as? String).flatMap({ Data(base64Encoded: $0) }),
               let image = PlatformImage(data: blob) else { return }
-        frames[key] = Frame(image: image, seq: seq,
-                            cssWidth: (raw["cssW"] as? Double) ?? Double(raw["cssW"] as? Int ?? 0),
-                            cssHeight: (raw["cssH"] as? Double) ?? Double(raw["cssH"] as? Int ?? 0),
-                            url: raw["url"] as? String ?? "", title: raw["title"] as? String ?? "")
+        let frame = Frame(image: image, seq: seq,
+                          cssWidth: (raw["cssW"] as? Double) ?? Double(raw["cssW"] as? Int ?? 0),
+                          cssHeight: (raw["cssH"] as? Double) ?? Double(raw["cssH"] as? Int ?? 0),
+                          url: raw["url"] as? String ?? "", title: raw["title"] as? String ?? "")
+        for target in targets { frames[target] = frame }
     }
 
     // MARK: 接管
@@ -297,7 +323,7 @@ final class BrowserStore: KLObservable {
     }
 
     func selectTab(_ key: String, _ id: String) async {
-        if let api = model?.api, let reply = try? await api.post("/api/browser", ["key": key], body: ["op": "tab", "tab": id]) {
+        if let api = model?.api, let reply = try? await Self.call(api, key, ["op": "tab", "tab": id]) {
             apply(key, reply)
         }
     }
@@ -310,7 +336,7 @@ final class BrowserStore: KLObservable {
     private func post(_ key: String, _ body: [String: Any], quiet: Bool = false) async {
         guard let api = model?.api else { return }
         do {
-            _ = try await api.post("/api/browser", ["key": key], body: body)
+            _ = try await Self.call(api, key, body)
         } catch {
             if !quiet { model?.flash(error.localizedDescription) }
         }
@@ -332,7 +358,7 @@ final class BrowserStore: KLObservable {
     }
 
     func recordings(_ key: String) async -> [Recording] {
-        guard let api = model?.api, let reply = try? await api.post("/api/browser", ["key": key], body: ["op": "recordings"]) else { return [] }
+        guard let api = model?.api, let reply = try? await Self.call(api, key, ["op": "recordings"]) else { return [] }
         return (reply["recordings"] as? [[String: Any]] ?? []).compactMap { row in
             guard let id = row["id"] as? String else { return nil }
             return Recording(id: id, started: row["started"] as? Double ?? 0, ended: row["ended"] as? Double ?? 0,
@@ -342,7 +368,7 @@ final class BrowserStore: KLObservable {
 
     /// 一段录像的帧时刻（不变的时候不存帧：相邻两帧的时间差就是画面停了多久）和结束时刻
     func recording(_ key: String, _ id: String) async -> (frames: [RecFrame], end: Double)? {
-        guard let api = model?.api, let reply = try? await api.post("/api/browser", ["key": key], body: ["op": "recording", "rec": id]) else { return nil }
+        guard let api = model?.api, let reply = try? await Self.call(api, key, ["op": "recording", "rec": id]) else { return nil }
         let frames = (reply["frames"] as? [[Any]] ?? []).map { row in
             RecFrame(time: (row.first as? Double) ?? Double(row.first as? Int ?? 0), url: row.count > 3 ? row[3] as? String ?? "" : "")
         }
@@ -351,7 +377,7 @@ final class BrowserStore: KLObservable {
 
     func recFrames(_ key: String, _ id: String, from: Int, count: Int) async -> [Int: PlatformImage] {
         guard let api = model?.api,
-              let reply = try? await api.post("/api/browser", ["key": key], body: ["op": "rframes", "rec": id, "from": from, "count": count]) else { return [:] }
+              let reply = try? await Self.call(api, key, ["op": "rframes", "rec": id, "from": from, "count": count]) else { return [:] }
         var out: [Int: PlatformImage] = [:]
         for row in reply["frames"] as? [[String: Any]] ?? [] {
             if let index = row["i"] as? Int, let data = (row["data"] as? String).flatMap({ Data(base64Encoded: $0) }), let image = PlatformImage(data: data) {

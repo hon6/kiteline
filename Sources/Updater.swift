@@ -553,6 +553,29 @@ final class Updater: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { NSApp.terminate(nil) }
     }
 
+    /// 不换版本、只把自己重启一次（状态栏负载详情的「重新启动」，12-15）：峰值过后 malloc 留着不还的内存只有重启能放掉。
+    /// 同 restart：脚本等这份退出再打开，测试实例带上自己的环境变量；主窗口开着就照样开着，标签和分屏照常恢复
+    func relaunchSelf() {
+        let app = Bundle.main.bundleURL.path
+        func quote(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+        let windowOpen = MainWindowController.shared.window?.isVisible == true
+        let script = """
+        unset TARS_CAPTURE_STEPS
+        pid=\(ProcessInfo.processInfo.processIdentifier)
+        for i in $(seq 1 300); do kill -0 $pid 2>/dev/null || break; sleep 0.2; done
+        \(relaunchCommand(app, quote: quote, quiet: false, background: !windowOpen))
+        """
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/bash")
+        process.arguments = ["-c", script]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        Log.write("重新启动以释放内存（当前 \(MemoryWatch.footprintMB()) MB）")
+        try? process.run()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { NSApp.terminate(nil) }
+    }
+
     /// 退出时（applicationWillTerminate）：装好了但没点重启的，这时换上，下次打开就是新版本
     func installIfPendingOnQuit() {
         guard installOnQuit, phase == .ready, staged != nil else { return }

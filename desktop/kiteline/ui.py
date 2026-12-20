@@ -285,6 +285,8 @@ class Console:
                 (top if key in self.TOP_LEVEL else changes)[key] = value
             if changes or top:
                 def apply(data):
+                    from . import agent_skill
+                    agent_skill.stamp(data["mobile"], changes)   # 技能开关记下修改时间（几台电脑端以最后改的为准）
                     data["mobile"].update(changes)
                     data.update(top)
                 try:
@@ -298,15 +300,7 @@ class Console:
                 if {"installAgentSkill", "installTestSkill", "installTodoSkill", "installStageSkill", "installBridgeMod", "installUsageMod", "shrinkAgentImages", "compactWindow", "gitAuto"} & set(changes):
                     # 技能开关、节省 token 的两项：在线的 watcher（本机、远端）马上照着装上 / 删掉
                     from . import agent_skill
-                    agent_skill.ENABLED = bool(changes.get("installAgentSkill", agent_skill.ENABLED))
-                    agent_skill.TEST_ENABLED = bool(changes.get("installTestSkill", agent_skill.TEST_ENABLED))
-                    agent_skill.TODO_ENABLED = bool(changes.get("installTodoSkill", agent_skill.TODO_ENABLED))
-                    agent_skill.STAGE_ENABLED = bool(changes.get("installStageSkill", agent_skill.STAGE_ENABLED))
-                    agent_skill.BRIDGE_MOD = bool(changes.get("installBridgeMod", agent_skill.BRIDGE_MOD))
-                    agent_skill.USAGE_MOD = bool(changes.get("installUsageMod", agent_skill.USAGE_MOD))
-                    agent_skill.SHRINK_IMAGES = bool(changes.get("shrinkAgentImages", agent_skill.SHRINK_IMAGES))
-                    agent_skill.COMPACT_WINDOW = agent_skill.compact_window(changes.get("compactWindow", agent_skill.COMPACT_WINDOW))
-                    agent_skill.GIT_AUTO = bool(changes.get("gitAuto", agent_skill.GIT_AUTO))
+                    agent_skill.apply_mobile(app.cfg.mobile)
                     agent_skill.sync_live(app.store.sources.values())
                 if {"storageAuto", "storageDays"} & set(changes):
                     from . import watcher as watcher_module

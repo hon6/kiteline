@@ -960,46 +960,30 @@ struct ProjectsView: KLView {
             }
         }
         #else
-        // 11-29 反馈：顶栏同会话页——左边头像 + 大标题，右边搜索、筛选（同一个图标、同一套菜单写法），再加「新建项目」
-        .modifier(TabRootTitle(on: tabRoot, title: L("项目")))
+        // 11-29 反馈：顶栏同会话页——左边头像 + 大标题，右边搜索、筛选（同一个图标、同一套菜单写法），再加「新建项目」。
+        // iPhone 页签根页面：顶栏画在页面里、不用系统导航栏（同会话页 pageTopBar）。放在系统工具栏里时「筛选」「新建」两个菜单
+        // 被系统换成自己的按钮、各撑宽十几到二十点，三个按钮的间距比会话页大（12-09 用户两次指出，改按钮样式也去不掉）
+        .barAbove(pageBar) {
+            HStack(spacing: 10) {
+                TabTitle(title: L("项目"))
+                Spacer(minLength: 0)
+                topButtons(devices: devices, source: source, mode: mode)
+            }
+            .padding(.horizontal, 16)
+            .frame(height: 44)
+            .frame(maxWidth: .infinity)
+            .environment(\.coveredByPush, false)
+            .background(Theme.pageBackground.ignoresSafeArea(edges: .top))
+        }
+        .modifier(TabRootTitle(on: tabRoot, title: L("项目")))   // 导航栏藏着时也留着标题：推进去的页面返回钮用它
+        .toolbar(pageBar ? .hidden : .automatic, for: .navigationBar)
         .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button {
-                    withAnimation(.klSnappy) { searching.toggle() }
-                    if searching { queryFocused = true } else { query = "" }
-                } label: { Image(systemName: "magnifyingglass") }
-                    .accessibilityLabel(Text("搜索"))
-                    .fadeWhenCovered()
-                Menu {
-                    if devices.count > 1 {
-                        Menu {
-                            Picker("设备", selection: $sourceFilter.animation(.klSnappy)) {
-                                Text("全部设备").tag("")
-                                ForEach(devices) { d in Text(d.name).tag(d.id) }
-                            }
-                        } label: { Label("设备", systemImage: "desktopcomputer") }
-                    }
-                    Menu {
-                        Picker("排序", selection: $sort) {
-                            Label("最近活动", systemImage: "clock").tag("recent")
-                            Label("名称", systemImage: "textformat").tag("name")
-                            Label("设备", systemImage: "desktopcomputer").tag("device")
-                        }
-                    } label: { Label("排序", systemImage: "arrow.up.arrow.down") }
-                    if sort != "recent" || !source.isEmpty || mode != "all" {
-                        Section {
-                            Button {
-                                withAnimation(.klSnappy) { sort = "recent"; sourceFilter = ""; filter = "all" }
-                            } label: { Label("恢复默认", systemImage: "arrow.counterclockwise") }
-                        }
-                    }
-                } label: {
-                    Image(systemName: sort == "recent" && source.isEmpty && mode == "all" ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
-                }
-                .accessibilityLabel("筛选与排序")
-                .fadeWhenCovered()
-                if tabRoot { NewProjectMenu(browsing: $openingFolder, creating: $creatingProject).fadeWhenCovered() }
-            }.glassHidden(coveredByPush)
+            if !pageBar {
+                ToolbarItem(placement: .primaryAction) {
+                    topButtons(devices: devices, source: source, mode: mode)
+                        .fadeWhenCovered()
+                }.titleBare()
+            }
         }
         .navigationDestination(item: $openingFolder) { source in
             OpenFolderPage(source: source, start: FolderStart.usual(projects.filter { $0.sourceId == source.id }.map(\.cwd))) { openingFolder = nil }
@@ -1146,6 +1130,53 @@ struct ProjectsView: KLView {
     }
 
     /// 项目所在的设备（按设置里电脑的顺序），连着几台时显示成一排筛选
+    #if !KITELINE_MAC
+    /// iPhone 底部「项目」页签的根页面：顶栏画在页面里（见 klBody 里 barAbove）
+    private var pageBar: Bool { tabRoot && UIDevice.current.userInterfaceIdiom == .phone }
+
+    /// 右上角搜索、筛选、新建一组（会话页同款 TopBarCapsule）
+    @ViewBuilder
+    private func topButtons(devices: [ProjectDevice], source: String, mode: String) -> some View {
+                TopBarCapsule {
+                Button {
+                    withAnimation(.klSnappy) { searching.toggle() }
+                    if searching { queryFocused = true } else { query = "" }
+                } label: { Image(systemName: "magnifyingglass").topBarIcon().probeSize("项目页搜索") }
+                    .accessibilityLabel(Text("搜索"))
+                Menu {
+                    if devices.count > 1 {
+                        Menu {
+                            Picker("设备", selection: $sourceFilter.animation(.klSnappy)) {
+                                Text("全部设备").tag("")
+                                ForEach(devices) { d in Text(d.name).tag(d.id) }
+                            }
+                        } label: { Label("设备", systemImage: "desktopcomputer") }
+                    }
+                    Menu {
+                        Picker("排序", selection: $sort) {
+                            Label("最近活动", systemImage: "clock").tag("recent")
+                            Label("名称", systemImage: "textformat").tag("name")
+                            Label("设备", systemImage: "desktopcomputer").tag("device")
+                        }
+                    } label: { Label("排序", systemImage: "arrow.up.arrow.down") }
+                    if sort != "recent" || !source.isEmpty || mode != "all" {
+                        Section {
+                            Button {
+                                withAnimation(.klSnappy) { sort = "recent"; sourceFilter = ""; filter = "all" }
+                            } label: { Label("恢复默认", systemImage: "arrow.counterclockwise") }
+                        }
+                    }
+                } label: {
+                    Image(systemName: sort == "recent" && source.isEmpty && mode == "all" ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
+                        .topBarIcon()
+                        .probeSize("项目页筛选")
+                }
+                .accessibilityLabel("筛选与排序")
+                if tabRoot { NewProjectMenu(browsing: $openingFolder, creating: $creatingProject) }
+                }
+    }
+    #endif
+
     private var deviceList: [ProjectDevice] {
         var seen = Set<String>()
         let ids = projects.map(\.sourceId).filter { seen.insert($0).inserted }

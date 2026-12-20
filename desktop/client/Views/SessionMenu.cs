@@ -68,6 +68,15 @@ public static class SessionMenu
                 yield return Ui.Item(L("压缩上下文（/compact）") + (item.Usage?.Percent is int p ? L(" · 已用 %@%", p) : "") + "…", () => ChatActions.Perform(key, SessionAction.Compact));
         }
         if (item.IsBusy) yield return Ui.Item(L("中断 %@", item.Speaker), () => _ = model.Press(key, "esc", L("已中断")));
+        // 接力过的会话交接回去、带着内容给别的 agent 另开一个会话（见 RelayViews）
+        foreach (var back in RelayViews.Backs(item)) yield return Ui.Item(L("交接回 %@", back.Label), () => _ = RelayViews.HandBack(key, back));
+        var forks = RelayViews.ForkTargets(item);
+        if (forks.Count > 0)
+        {
+            var sub = new MenuItem { Header = L("带着内容新开会话") };
+            foreach (var target in forks) sub.Items.Add(Ui.Item(target.Label, () => _ = RelayViews.Fork(key, target)));
+            yield return sub;
+        }
         // 重启会话：关掉再接着这段对话打开，让 Agent 读到新的设置和技能（如 Kiteline 浏览器）；正在工作的等这一轮做完（同 Mac 版）
         if (model.Features.Contains("restart") && item.CanReply && item.Can("close"))
         {

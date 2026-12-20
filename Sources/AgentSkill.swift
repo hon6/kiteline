@@ -63,6 +63,9 @@ enum AgentSkill {
     /// 远端会话的浏览器开在用户这台电脑上（远端 watcher 不起浏览器，经 ssh 反向转发接回来）
     static var browserOnClient: Bool { browser.on != "server" }
 
+    /// 各项开关的修改时间（MobileConfig.skillTimes），和技能一起带给 watcher（见 SkillSettings）
+    static var times: [String: Double] = [:]
+
     /// 开着的技能（id 同 watcher 的技能数据）
     static var skillIds: [String] {
         // 在会话终端里跑命令（term run）、用 Kiteline 的浏览器（browser，也让 Playwright MCP 连它）跟着主技能开关：不另设开关
@@ -83,7 +86,10 @@ enum AgentSkill {
     static var watcherEnvironment: [String: String] {
         // 设置 → 插件里关掉的插件也随环境变量带过去（本机、远端都走这里）
         var env = (openCodePlugin ? [:] : ["CCPULSE_OPENCODE_PLUGIN": "0"]).merging(PluginStore.shared.watcherEnvironment) { _, new in new }
-        if manages { env["CCPULSE_SKILLS"] = skillIds.joined(separator: ",") }
+        if manages {
+            env["CCPULSE_SKILLS"] = skillIds.joined(separator: ",")
+            env["CCPULSE_SKILLS_AT"] = SkillSettings.encode(times)   // 可以是空的：空 = 都没改过，也要带（不带 = 老电脑端，照旧各装各的）
+        }
         env["CCPULSE_BROWSER_MAX"] = String(browser.max)
         env["CCPULSE_BROWSER_IDLE"] = String(browser.idle)
         env["CCPULSE_BROWSER_REC"] = browser.record ? "1" : "0"
@@ -106,10 +112,90 @@ enum AgentSkill {
         guard manages else { return }
         DispatchQueue.main.async {
             for source in AppState.shared.liveSources {
-                source.request(["cmd": "skills", "enabled": skillIds], timeout: 20) { result in
-                    if case .failure(let error) = result { Log.write("[\(source.config.displayName)] 同步技能失败：\(error)") }
+                source.request(["cmd": "skills", "enabled": skillIds, "at": times.mapValues { Int64($0) }], timeout: 20) { result in
+                    switch result {
+                    case .failure(let error): Log.write("[\(source.config.displayName)] 同步技能失败：\(error)")
+                    case .success(let reply):
+                        // 那台电脑上存的设置比我们新（别的电脑端改得更晚）：照它改
+                        if let items = reply["settings"] as? [String: Any], !items.isEmpty { AppState.shared.adoptSkillSettings(items, from: source) }
+                    }
                 }
             }
         }
+    }
+}
+
+/// 技能开关以最后改的为准（12-12）：几台电脑端连着同一台电脑时，原来各按各的设置装 / 删，开着的一台装上、关着的一台一连上就删掉，来回打架
+/// （每删一次、装一次，Claude Code 都给那台电脑上所有开着的会话发一条插件重载通知）。现在每项记下修改时间、随技能带给 watcher，
+/// 那台电脑上存一份每项最新的，装 / 删按它来；存的比这里新时 watcher 发 skill_settings，这里照着改（连同修改时间，不会再顶回去），
+/// 改完再经 syncLive 带给连着的其他电脑，几台电脑、几个电脑端最后都是最新那份。
+enum SkillSettings {
+    /// 项名同 watcher 的 SKILL_SETTING_KEYS；值一律折成整数比较（开关 1 / 0，compact 是自动整理的窗口）
+    static let defaults: [String: Int] = ["skills": 1, "playwright": 1, "todos": 1, "stages": 1, "bridge": 1, "usage": 1,
+                                          "images": 0, "compact": 0, "git": 1]
+
+    static func values(_ m: MobileConfig) -> [String: Int] {
+        ["skills": m.installAgentSkill ? 1 : 0, "playwright": m.installTestSkill ? 1 : 0, "todos": m.installTodoSkill ? 1 : 0,
+         "stages": m.installStageSkill ? 1 : 0, "bridge": m.installBridgeMod ? 1 : 0, "usage": m.installUsageMod ? 1 : 0,
+         "images": m.shrinkAgentImages ? 1 : 0, "compact": m.compactWindow, "git": m.gitAuto ? 1 : 0]
+    }
+
+    static func set(_ key: String, _ value: Int, in m: inout MobileConfig) {
+        switch key {
+        case "skills": m.installAgentSkill = value != 0
+        case "playwright": m.installTestSkill = value != 0
+        case "todos": m.installTodoSkill = value != 0
+        case "stages": m.installStageSkill = value != 0
+        case "bridge": m.installBridgeMod = value != 0
+        case "usage": m.installUsageMod = value != 0
+        case "images": m.shrinkAgentImages = value != 0
+        case "compact": m.compactWindow = [200_000, 300_000, 400_000].contains(value) ? value : 0
+        case "git": m.gitAuto = value != 0
+        default: break
+        }
+    }
+
+    static var nowMs: Double { (Date().timeIntervalSince1970 * 1000).rounded() }
+
+    /// 保存设置前：值变了、修改时间没被一起改（不是照别的电脑改的）的项记成现在
+    static func stamp(old: MobileConfig, new: inout MobileConfig) {
+        let before = values(old), after = values(new)
+        let now = nowMs
+        for (key, value) in after where before[key] != value && old.skillTimes[key] == new.skillTimes[key] {
+            new.skillTimes[key] = now
+        }
+    }
+
+    /// 升级到带修改时间的版本：和默认值不一样的项是用户改过的，记成现在（比别的电脑端没改过的默认值新）。返回是否改了
+    static func migrate(_ m: inout MobileConfig) -> Bool {
+        let now = nowMs
+        var changed = false
+        for (key, value) in values(m) where value != defaults[key] && m.skillTimes[key] == nil {
+            m.skillTimes[key] = now
+            changed = true
+        }
+        return changed
+    }
+
+    /// watcher 发来的 {项: {value, at}}：比我们记的不旧的项照着改。返回改了哪些（项名 → 新值）
+    static func adopt(_ items: [String: Any], into m: inout MobileConfig) -> [String: Int] {
+        var changed: [String: Int] = [:]
+        let current = values(m)
+        for (key, raw) in items {
+            guard defaults[key] != nil, let row = raw as? [String: Any] else { continue }
+            let value = (row["value"] as? Bool).map { $0 ? 1 : 0 } ?? (row["value"] as? NSNumber)?.intValue
+            let at = (row["at"] as? NSNumber)?.doubleValue ?? 0
+            guard let value, at >= (m.skillTimes[key] ?? 0), current[key] != value else { continue }
+            set(key, value, in: &m)
+            if at > 0 { m.skillTimes[key] = at } else { m.skillTimes.removeValue(forKey: key) }
+            changed[key] = value
+        }
+        return changed
+    }
+
+    /// 带给 watcher 的写法：images:<毫秒>,git:<毫秒>（没改过的项不写）
+    static func encode(_ times: [String: Double]) -> String {
+        times.filter { defaults[$0.key] != nil && $0.value > 0 }.sorted { $0.key < $1.key }
+            .map { "\($0.key):\(Int64($0.value))" }.joined(separator: ",")
     }
 }

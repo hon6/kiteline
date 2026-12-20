@@ -408,12 +408,15 @@ struct BrowserViewer: KLView {
                 Image(systemName: "stop.circle").frame(width: 30, height: 30)
             }
             .buttonStyle(.plain)
-            .help(L("关闭浏览器"))
-            .accessibilityLabel(L("关闭浏览器"))
-            .confirmationDialog(L("关闭这个会话的浏览器？"), isPresented: $confirmClose) {
-                Button("关闭浏览器", role: .destructive) { Task { await store.closeBrowser(key) } }
+            .help(info.device != nil ? L("关闭模拟器") : L("关闭浏览器"))
+            .accessibilityLabel(info.device != nil ? L("关闭模拟器") : L("关闭浏览器"))
+            .confirmationDialog(info.device != nil ? L("关闭这台模拟器？") : L("关闭这个会话的浏览器？"), isPresented: $confirmClose) {
+                Button(info.device != nil ? L("关闭模拟器") : L("关闭浏览器"), role: .destructive) {
+                    Task { await store.closeBrowser(key) }
+                }
             } message: {
-                Text("Agent 正在进行的网页操作会中断，它再次使用浏览器时会重新打开（登录状态保留）。")
+                Text(info.device != nil ? L("Agent 正在这台模拟器上进行的操作会中断，它再次申请时会重新开机。")
+                     : L("Agent 正在进行的网页操作会中断，它再次使用浏览器时会重新打开（登录状态保留）。"))
             }
         }
         .padding(.horizontal, 10).padding(.vertical, 7)
@@ -675,7 +678,7 @@ struct BrowserViewer: KLView {
     // 窄的时候输入框单独占一行（原来和五个键挤在一行，只剩一个字宽），键和交还在第二行，留言另起一行
     private func controlBar(roomy: Bool) -> some View {
         let store = model.browsers
-        let asking = model.session(key)?.browser?.ask != nil
+        let asking = info.ask != nil
         return VStack(spacing: 6) {
             HStack(spacing: 8) {
                 TextField(L("输入文字，回车发送到网页"), text: $typing)
@@ -917,7 +920,7 @@ struct DevLogSheet: KLView {
             }
         }
         .task {
-            if let reply = try? await model.api.post("/api/browser", ["key": key], body: ["op": "devlog"]) {
+            if let reply = try? await BrowserStore.call(model.api, key, ["op": "devlog"]) {
                 entries = (reply["entries"] as? [[String: Any]]) ?? []
             }
             loaded = true

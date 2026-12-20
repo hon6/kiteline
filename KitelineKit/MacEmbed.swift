@@ -197,6 +197,14 @@ public enum KitelineKit {
     public static func flash(_ text: String) { model?.flash(text) }
     /// 自测用：模拟的滑动直接交给滚动视图、不经过事件队列，先记成「人在滚」（见 MacScrollInput）
     public static func noteScrollInput() { MacScrollInput.note() }
+    /// 自测用：Mac 主包对话列表各列的状态（见 DeckDocument.debugState）；兼容包没有这个列表，回空
+    public static func deckStates() -> [String] {
+        #if KL_MODERN
+        DeckDocument.allStates()
+        #else
+        []
+        #endif
+    }
     /// 自测截图用：正显示着的底部小提示
     public static var toastView: NSView? { MacToast.view }
 

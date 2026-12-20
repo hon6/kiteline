@@ -1088,6 +1088,27 @@ dsh = FakeDsh()
 port = dsh.server_address[1]
 check("探测：DSH 的网页服务（不带 cookie 回 401 和固定提示）认得出", W.dsh_probe(port))
 check("探测：端口没人听 → 不是 DSH", not W.dsh_probe(1))
+
+
+class _Dsh03Page(http.server.BaseHTTPRequestHandler):
+    """DSH 0.3 起不带 cookie 访问首页回的是登录网页，提示词在 8 KB 之后"""
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        body = (b"<!doctype html><html><head><title>Connect to this Host</title><style>" + b"x" * 8000 +
+                b"</style></head><body><dsh-device-pairing></dsh-device-pairing></body></html>")
+        self.send_response(401)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+_page = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Dsh03Page)
+threading.Thread(target=_page.serve_forever, daemon=True).start()
+check("探测：DSH 0.3 的登录网页（401 + <dsh-device-pairing>）也认得出", W.dsh_probe(_page.server_address[1]))
+_page.shutdown()
 check("进程候选：桌面版后台、npm 装的 dsh（包路径或 PATH 里的 dsh 命令）都算，别的不算",
       all(W.DSH_PROCESS.search(c) for c in (
           "/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness --expose-internals /x/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/index.js",
@@ -2311,7 +2332,29 @@ zS.own.add("sess_1")
 zS._read(_ZProc())
 zfail = [i["text"] for sid, items in zc.pump() if sid == "sess_1" for i in items if i.get("t") == "event"]
 check("ZCode：从手机发起的那一轮失败时对话里提示原因", "sess_1" not in zS.own and any("没能完成" in t and "Select a model" in t for t in zfail), zfail)
+# 回归（12-12 出错邮件 unable to open database file）：ZCode 的库是 WAL 模式，它退出后没有 -wal / -shm，
+# macOS 27 自带的 SQLite 只读方式打不开 → 按不可变的读（老系统、Linux 上只读本来就能开，这条在 Mac 上才真起作用）
+zdb.execute("pragma journal_mode=wal")
+zdb.commit()
 zdb.close()
+_zfile = os.path.join(ZHOME, "cli", "db", "db.sqlite")
+for _side in ("-wal", "-shm"):
+    if os.path.exists(_zfile + _side):
+        os.remove(_zfile + _side)
+with open(_zfile, "rb") as _zf:
+    _zwal = _zf.read(20)[18:20] == b"\x02\x02"
+try:
+    _zagain = [i["t"] for i in zc.history("sess_1", None, 60)[0]]
+except sqlite3.Error as _zerror:
+    _zagain = repr(_zerror)
+check("ZCode：WAL 库在 ZCode 退出后（没有 -wal / -shm）照样读得出记录", _zwal and _zagain == ["user", "tool", "result", "text"], (_zwal, _zagain))
+try:
+    _zro = W.sqlite_ro(_zfile)
+    _zcount = _zro.execute("select count(*) from session").fetchone()[0]
+    _zro.close()
+except sqlite3.Error as _zerror:
+    _zcount = repr(_zerror)
+check("中台 sqlite_ro：同样的库（Codex、OpenCode 的库也是这种）读得出", _zcount == 2, _zcount)
 del os.environ["ZCODE_HOME"]
 
 print("\n== Antigravity 插件（plugins/antigravity：~/.gemini/antigravity-cli 的会话库 + transcript_full.jsonl + tmux；单独下发）")
@@ -2684,10 +2727,13 @@ check("Cursor：这时从手机发消息 → 同样说明要重启 Cursor", "重
 os.makedirs(os.path.join(CSTATE, "ide"), exist_ok=True)
 
 
-def cbeat(opened, folders=("/p/proj",)):
-    """扮演编辑器窗口里扩展的心跳：开着哪些对话、打开了哪些项目"""
+def cbeat(opened, folders=("/p/proj",), name=None):
+    """扮演编辑器窗口里扩展的心跳：开着哪些对话、打开了哪些项目（name：新版扩展报的工作区名）"""
+    beat = {"pid": 4242, "ts": int(time.time() * 1000), "open": list(opened), "folders": list(folders)}
+    if name is not None:
+        beat["name"] = name
     with open(os.path.join(CSTATE, "ide", "win-4242.json"), "w") as handle:
-        json.dump({"pid": 4242, "ts": int(time.time() * 1000), "open": list(opened), "folders": list(folders)}, handle)
+        json.dump(beat, handle)
 
 
 def csnap(sid="cur-1"):
@@ -2766,6 +2812,11 @@ try:
 except RuntimeError as exc:
     refused = str(exc)
 check("Cursor：电脑端不会按键（旧版本）→ 提示更新 Kiteline，不往 Cursor 里填字", "更新" in refused and seen_reqs[-1]["text"] != "旧电脑端", refused)
+cbeat([], folders=("/q/other", "/p/proj"), name="Untitled (Workspace)")   # 多根工作区：窗口标题里只有工作区名
+multi = hub_cursor.handle("cursor", {"cmd": "agent_send", "sessionId": "cur-1", "text": "多根工作区", "ui": ["keys"]})
+hub_cursor.handle("cursor", {"cmd": "agent_ui", "sessionId": "cur-1", "step": "fill"})
+check("Cursor：多根工作区（标题「Untitled (Workspace)」没有目录名）→ 切窗口这一步带上扩展报的工作区名，电脑端按它找窗口",
+      (multi.get("ui") or [{}])[0] == {"do": "focus", "app": "cursor", "folder": "/p/proj", "title": "Untitled (Workspace)"}, multi)
 cbeat([], folders=("/somewhere/else",))
 cs = csnap()
 check("Cursor：项目没在任何编辑器窗口里开着（如只用 Agents 窗口）→ 只读，提示点「IDE」切到编辑器窗口",

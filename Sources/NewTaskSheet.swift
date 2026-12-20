@@ -240,7 +240,9 @@ struct NewTaskSheet: KLView {
                     }
                     .labelsHidden()
                     .pickerStyle(.menu)
-                    .fixedSize()
+                    // 限宽、长名字省略（12-12：原来 fixedSize 按最长的选项定宽，远端列出「xxx（无法新建）」这类长名字时整页被撑宽、左右被裁）
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: Lang.shared.isEnglish ? 140 : 160)
                     .help("除 Claude Code 外，也可选择这台电脑上已安装的其他命令行 Agent，由 Kiteline 在后台运行")
                 }
             }
@@ -471,12 +473,11 @@ struct NewTaskSheet: KLView {
 
     private func load() {
         // 从提示词链接来的：提示词先填进去（用户看过、改好再开始）
+        // 只读不清（面板关了才清，见 KitelineModel.newTaskClosed）：面板被系统重建再弹一份时，新的那份照样带得上
         let link = model.newTaskLink
-        model.newTaskLink = nil
         if let link, text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { text = link.prompt }
         // 系统共享菜单发来的（「发送到会话」里选了「新建会话」）：文字、图、文件放进来
         if let share = model.newTaskShare {
-            model.newTaskShare = nil
             text = share.text
             images = share.images
             files = share.files
@@ -596,7 +597,7 @@ struct NewTaskSheet: KLView {
     }
 
     private func close() {
-        model.newTaskPreset = nil
         model.showNewTask = false
+        model.newTaskClosed()
     }
 }

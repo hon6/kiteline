@@ -454,7 +454,15 @@ struct GeneralPane: KLView {
                 Toggle("安装网页测试技能", isOn: binding(\.mobile.installTestSkill))
                 Toggle("安装待办与关键信息技能", isOn: binding(\.mobile.installTodoSkill))
                 Toggle("安装任务阶段技能", isOn: binding(\.mobile.installStageSkill))
-                Toggle("安装后台送达插件（Claude Code）", isOn: binding(\.mobile.installBridgeMod))
+                Toggle("安装后台送达插件（Claude Code）", isOn: Binding(get: { config.mobile.installBridgeMod }, set: { on in
+                    // 关掉前先讲清后果（12-11 用户关了它，提问卡片出不来、手机上没法选）
+                    if !on && !SettingsBridgeWarning.confirmOff() { return }
+                    binding(\.mobile.installBridgeMod).wrappedValue = on
+                }))
+                if !config.mobile.installBridgeMod {
+                    Label(SettingsBridgeWarning.text, systemImage: "exclamationmark.triangle.fill")
+                        .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                }
                 Toggle("安装额度记录插件（Claude Code）", isOn: binding(\.mobile.installUsageMod))
                 KLLabeledContent("其他编程 agent") {
                     Button("在「插件」中管理") { SettingsWindowController.shared.show(tab: .plugins) }
@@ -1117,6 +1125,29 @@ struct PhonePane: KLView {
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         AppState.shared.resetMobileToken()
         reload()
+    }
+}
+
+/// 关后台送达插件的后果（同客户端 SettingsWindow.BridgeOffWarning）：开关下的常驻提醒、关之前的确认框
+enum SettingsBridgeWarning {
+    static var text: String {
+        L("关闭后，Claude Code 在 VS Code 等编辑器里弹出的提问和权限确认可能无法在手机上显示，手机上无法作出选择，只能回到电脑上处理；手机发来的消息也要切换到 VS Code 或终端才能送达。建议保持开启。")
+    }
+
+    /// 关之前的确认框（--render bridgealert 也用它出图核对）
+    static func alert() -> NSAlert {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = L("关闭后台送达插件？")
+        alert.informativeText = text
+        alert.addButton(withTitle: L("保持开启"))
+        alert.addButton(withTitle: L("仍要关闭"))
+        return alert
+    }
+
+    /// 点「仍要关闭」才返回 true；「保持开启」（默认按钮，回车就是它）返回 false
+    static func confirmOff() -> Bool {
+        alert().runModal() == .alertSecondButtonReturn
     }
 }
 

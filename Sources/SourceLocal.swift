@@ -121,6 +121,7 @@ final class LocalSource: SourceConnection {
             }
         )
         self.reader = reader
+        reader.needFull = { [weak self] in self?.requestFullSnapshots() }
 
         stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
@@ -218,6 +219,14 @@ final class LocalSource: SourceConnection {
         rpc.send(payload, timeout: timeout, completion: completion)
     }
 
+    /// 打开会话列表增量、或要 watcher 补一份整份（读取器序号接不上时）
+    private func requestFullSnapshots() {
+        rpc.send(["cmd": "snapdelta", "on": true], timeout: 15) { [weak self] result in
+            guard let self, case .success = result else { return }
+            self.delegate?.source(self, didLog: "会话列表改为只收变了的部分")
+        }
+    }
+
     private func handle(_ event: WatcherEvent) {
         lastEventAt = Date()
         restartAttempt = 0
@@ -225,6 +234,10 @@ final class LocalSource: SourceConnection {
         if event.kind == "hello" {
             if let home = event.raw["home"] as? String { hostHome = home }
             rpc.release()   // 换进程期间排着的请求发给新进程
+            // 新版 watcher：会话列表改成只发变了的（还原在 WatcherLineReader 里）。老版不认就照旧每 5 秒整份
+            if (event.raw["features"] as? [String] ?? []).contains("snapdelta") {
+                requestFullSnapshots()
+            }
             update(state: .live(host: event.host ?? "本机", watcher: event.watcherVersion, sessionCount: 0),
                    features: Set(event.raw["features"] as? [String] ?? []))
             delegate?.source(self, didLog: "本机 watcher v\(event.watcherVersion ?? "?") 就绪")

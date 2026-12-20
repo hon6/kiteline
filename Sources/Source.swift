@@ -278,10 +278,23 @@ final class WatcherRPC {
 }
 
 /// 把 watcher 的 JSON Lines 解析成事件（本机与 SSH 两种来源共用同一套解析与拆行逻辑）
+///
+/// 会话列表只发变了的（watcher 的 snapdelta，12-15）也在这里还原：收到带序号的整份 snapshots 记下来，
+/// 之后的 snapdelta 合进去、照旧当一份整份 snapshots 交出去，上面的会话列表、电脑互联转发都不用变。
+/// 序号接不上（不该发生：标准输入输出是一条有序的管道）就丢掉这条、调 needFull 让 watcher 补一份整份
 final class WatcherLineReader {
     private var buffer = Data()
     private let onEvent: (WatcherEvent) -> Void
     private let onGarbage: (String) -> Void
+    /// 多大的一行算「特别大」要记日志：默认 4 MB，KL_BIGLINE_MB 改（测试用）
+    private static let bigLine: Int = {
+        let mb = Double(ProcessInfo.processInfo.environment["KL_BIGLINE_MB"] ?? "") ?? 4
+        return max(1, Int(mb * 1_048_576))
+    }()
+    /// 要 watcher 再发一份整份（来源设：经请求通道发 {"cmd": "snapdelta"}）
+    var needFull: (() -> Void)?
+    private var sessions: [[String: Any]] = []
+    private var seq: Int?
 
     init(onEvent: @escaping (WatcherEvent) -> Void, onGarbage: @escaping (String) -> Void) {
         self.onEvent = onEvent
@@ -294,8 +307,15 @@ final class WatcherLineReader {
             let line = buffer.subdata(in: buffer.startIndex..<newline)
             buffer.removeSubrange(buffer.startIndex...newline)
             guard !line.isEmpty else { continue }
-            if let event = WatcherEvent(line: line) {
-                onEvent(event)
+            // 特别大的一条（统计、搜索之类的结果）：记下大小和种类，内存冲高时对着日志好查是哪一条（见 MemoryWatch）
+            if line.count >= Self.bigLine {
+                let kind = line.prefix(200).range(of: Data("\"event\": \"".utf8)).map { range in
+                    String(decoding: line[range.upperBound...].prefix(40).prefix { $0 != 0x22 }, as: UTF8.self)
+                } ?? "?"
+                Log.write(String(format: "watcher 发来一条 %.1f MB 的 %@ 事件", Double(line.count) / 1_048_576, kind))
+            }
+            if let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any], object["event"] is String {
+                if let full = assemble(object), let event = WatcherEvent(json: full) { onEvent(event) }
             } else {
                 let raw = String(data: line, encoding: .utf8) ?? "<binary>"
                 onGarbage(String(raw.prefix(160)))
@@ -305,5 +325,52 @@ final class WatcherLineReader {
 
     func reset() {
         buffer.removeAll()
+        sessions = []
+        seq = nil
+    }
+
+    /// snapshots 记下（带序号的才能接增量），snapdelta 合成整份 snapshots；别的事件原样。接不上返回 nil
+    private func assemble(_ object: [String: Any]) -> [String: Any]? {
+        switch object["event"] as? String {
+        case "snapshots":
+            sessions = object["sessions"] as? [[String: Any]] ?? []
+            seq = object["seq"] as? Int
+            var plain = object
+            plain.removeValue(forKey: "seq")
+            return plain
+        case "snapdelta":
+            guard let have = seq, object["base"] as? Int == have, let next = object["seq"] as? Int else {
+                seq = nil
+                needFull?()
+                return nil
+            }
+            sessions = Self.merge(sessions, delta: object)
+            seq = next
+            var full: [String: Any] = ["event": "snapshots", "sessions": sessions]
+            full["at"] = object["at"]
+            return full
+        default:
+            return object
+        }
+    }
+
+    /// 增量合进上一份：按 sessionId 整条换或加，去掉 remove 里的，有 order 就按它排
+    static func merge(_ old: [[String: Any]], delta: [String: Any]) -> [[String: Any]] {
+        func id(_ s: [String: Any]) -> String? { s["sessionId"] as? String }
+        var list = old
+        var index = Dictionary(list.enumerated().compactMap { i, s in id(s).map { ($0, i) } }, uniquingKeysWith: { a, _ in a })
+        for session in delta["upsert"] as? [[String: Any]] ?? [] {
+            guard let key = id(session) else { continue }
+            if let i = index[key] { list[i] = session } else { index[key] = list.count; list.append(session) }
+        }
+        if let remove = delta["remove"] as? [String], !remove.isEmpty {
+            let gone = Set(remove)
+            list.removeAll { id($0).map(gone.contains) ?? false }
+        }
+        if let order = delta["order"] as? [String] {
+            let byId = Dictionary(list.compactMap { s in id(s).map { ($0, s) } }, uniquingKeysWith: { a, _ in a })
+            list = order.compactMap { byId[$0] }
+        }
+        return list
     }
 }

@@ -28,6 +28,15 @@ USAGE_MOD = True
 SHRINK_IMAGES = False
 COMPACT_WINDOW = 0
 GIT_AUTO = True   # 使用 Git 控制版本：随 CCPULSE_SKILLS 里的 git 带给 watcher
+# 各项开关的修改时间（mobile.skillTimes，毫秒，没改过的不记）：几台电脑端连同一台电脑时以最后改的为准（同 Mac 版 SkillSettings）。
+# 随技能带给 watcher（CCPULSE_SKILLS_AT），那台电脑上存一份每项最新的，装 / 删按它来；存的比这里新时 watcher 发 skill_settings，这里照着改
+TIMES = {}
+# 项名（同 watcher 的 SKILL_SETTING_KEYS）→ （配置里的键, 默认值）
+FIELDS = {"skills": ("installAgentSkill", True), "playwright": ("installTestSkill", True), "todos": ("installTodoSkill", True),
+          "stages": ("installStageSkill", True), "bridge": ("installBridgeMod", True), "usage": ("installUsageMod", True),
+          "images": ("shrinkAgentImages", False), "compact": ("compactWindow", 0), "git": ("gitAuto", True)}
+CONFIG_KEYS = {field for field, _ in FIELDS.values()}
+APP = [None]   # app 启动时放进来：照电脑上的设置改完要存配置、再带给其他在线的电脑
 
 
 def compact_window(value):
@@ -37,6 +46,103 @@ def compact_window(value):
     except (TypeError, ValueError):
         return 0
     return value if value in (200000, 300000, 400000) else 0
+
+
+def _num(key, value):
+    """项的值折成整数比较（开关 1 / 0，compact 是窗口大小）"""
+    return compact_window(value) if key == "compact" else (1 if value else 0)
+
+
+def values(mobile):
+    return {key: _num(key, mobile.get(field, default)) for key, (field, default) in FIELDS.items()}
+
+
+def apply_mobile(mobile):
+    """按配置设这些开关（启动、改了设置、照别的电脑改了之后）"""
+    global ENABLED, TEST_ENABLED, TODO_ENABLED, STAGE_ENABLED, BRIDGE_MOD, USAGE_MOD, SHRINK_IMAGES, COMPACT_WINDOW, GIT_AUTO, TIMES
+    ENABLED = bool(mobile.get("installAgentSkill", True))
+    TEST_ENABLED = bool(mobile.get("installTestSkill", True))
+    TODO_ENABLED = bool(mobile.get("installTodoSkill", True))
+    STAGE_ENABLED = bool(mobile.get("installStageSkill", True))
+    BRIDGE_MOD = bool(mobile.get("installBridgeMod", True))
+    USAGE_MOD = bool(mobile.get("installUsageMod", True))
+    SHRINK_IMAGES = bool(mobile.get("shrinkAgentImages", False))
+    COMPACT_WINDOW = compact_window(mobile.get("compactWindow"))
+    GIT_AUTO = bool(mobile.get("gitAuto", True))
+    times = mobile.get("skillTimes")
+    TIMES = {k: v for k, v in (times.items() if isinstance(times, dict) else []) if k in FIELDS and isinstance(v, (int, float))}
+
+
+def stamp(mobile, changes, now=None):
+    """改设置前：changes 里值真的变了的项把修改时间记成现在（原地改 mobile["skillTimes"]）"""
+    before = values(mobile)
+    after = values(dict(mobile, **changes))
+    times = dict(mobile.get("skillTimes")) if isinstance(mobile.get("skillTimes"), dict) else {}
+    now = int(now if now is not None else time.time() * 1000)
+    for key in FIELDS:
+        if before[key] != after[key]:
+            times[key] = now
+    mobile["skillTimes"] = times
+
+
+def migrate(mobile, now=None):
+    """升级到带修改时间的版本：和默认值不一样的项是用户改过的，记成现在（比别的电脑端没改过的默认值新）。返回是否改了"""
+    times = dict(mobile.get("skillTimes")) if isinstance(mobile.get("skillTimes"), dict) else {}
+    now = int(now if now is not None else time.time() * 1000)
+    changed = False
+    for key, (field, default) in FIELDS.items():
+        if _num(key, mobile.get(field, default)) != _num(key, default) and key not in times:
+            times[key] = now
+            changed = True
+    mobile["skillTimes"] = times
+    return changed
+
+
+def adopt_into(mobile, items):
+    """watcher 发来的 {项: {value, at}}：比我们记的不旧的项照着改（原地改 mobile）。返回改了哪些（项名 → 新值）"""
+    changed = {}
+    times = dict(mobile.get("skillTimes")) if isinstance(mobile.get("skillTimes"), dict) else {}
+    current = values(mobile)
+    for key, row in (items or {}).items():
+        if key not in FIELDS or not isinstance(row, dict) or "value" not in row:
+            continue
+        value = _num(key, row["value"])
+        at = row.get("at") if isinstance(row.get("at"), (int, float)) else 0
+        if at < times.get(key, 0) or current[key] == value:
+            continue
+        field, default = FIELDS[key]
+        mobile[field] = value if key == "compact" else bool(value)
+        if at > 0:
+            times[key] = int(at)
+        else:
+            times.pop(key, None)
+        changed[key] = value
+    mobile["skillTimes"] = times
+    return changed
+
+
+def adopt(items, source_name=""):
+    """照某台电脑上存的技能设置改本机的、存盘，再带给其他在线的电脑（几台最后都是最新那份）"""
+    app = APP[0]
+    if app is None or not isinstance(items, dict) or not items:
+        return {}
+    probe = adopt_into(app.cfg.mobile, items)
+    if not probe:
+        return {}
+    log.write("[%s] 技能设置按那台电脑上更晚改的同步：%s" % (source_name, " ".join("%s=%s" % kv for kv in sorted(probe.items()))))
+    try:
+        app.cfg.update(lambda data: adopt_into(data["mobile"], items))
+    except OSError as exc:
+        log.write("保存设置失败：%s" % exc)
+        return {}
+    apply_mobile(app.cfg.mobile)
+    sync_live(app.store.sources.values())
+    return probe
+
+
+def encode_times():
+    """带给 watcher 的写法：images:<毫秒>,git:<毫秒>（没改过的项不写）"""
+    return ",".join("%s:%d" % (k, int(v)) for k, v in sorted(TIMES.items()) if v > 0)
 
 
 _SAVERS = {"at": 0.0, "data": None, "thread": None}
@@ -131,7 +237,8 @@ def local_env(watcher_path):
     """本机 watcher 的环境变量：开着的技能；Windows 另给技能正文里的命令写法。隔离的测试实例不带（watcher 就不装也不删）"""
     if _isolated():
         return {}
-    env = {"CCPULSE_SKILLS": ",".join(skill_ids())}
+    # 修改时间可以是空的：空 = 都没改过，也要带（不带 = 老电脑端，watcher 照旧各装各的）
+    env = {"CCPULSE_SKILLS": ",".join(skill_ids()), "CCPULSE_SKILLS_AT": encode_times()}
     if config.IS_WINDOWS:
         env["CCPULSE_SELF_COMMAND"] = local_command(watcher_path)
     return env
@@ -141,7 +248,7 @@ def remote_env(python):
     """Remote-SSH 远端 watcher 的环境变量（拼在远端命令前面，值里没有空格）：开着的技能；远端不是 python3 时告诉它"""
     if _isolated():
         return {}
-    env = {"CCPULSE_SKILLS": ",".join(skill_ids()) or "''"}
+    env = {"CCPULSE_SKILLS": ",".join(skill_ids()) or "''", "CCPULSE_SKILLS_AT": encode_times() or "''"}
     if python and python != "python3" and " " not in python:
         env["CCPULSE_PYTHON"] = python
     return env
@@ -152,13 +259,16 @@ def sync_live(sources):
     if _isolated():
         return
     ids = skill_ids()
+    at = {k: int(v) for k, v in TIMES.items()}
 
     def run():
         for source in list(sources):
             if not getattr(source, "live", False):
                 continue
             try:
-                source.request({"cmd": "skills", "enabled": ids}, timeout=20)
+                reply = source.request({"cmd": "skills", "enabled": ids, "at": at}, timeout=20)
+                if isinstance(reply, dict) and reply.get("settings"):   # 那台电脑上存的比我们新：照它改
+                    adopt(reply["settings"], getattr(source, "name", ""))
             except Exception as exc:   # 一台出错不影响别的
                 log.write("[%s] 同步技能失败：%s" % (getattr(source, "name", "?"), exc))
 

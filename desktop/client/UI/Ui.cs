@@ -10,6 +10,25 @@ namespace Kiteline.UI;
 /// 写界面用的小工具：照 SwiftUI 的写法一层层套（Text、HStack、VStack、padding、background……），Mac 版的界面逐段照搬
 public static class Ui
 {
+    /// 把一个容器的子控件改成 next 的样子，只动变了的那一段（前后没变的不摘不挂）：
+    /// 摘下再挂回去，控件要重新进界面树（样式、继承属性）、重新排版，复用的控件也一样
+    public static void PatchChildren(Avalonia.Controls.Controls kids, List<Control> next)
+    {
+        if (kids.Count == next.Count && kids.SequenceEqual(next)) return;
+        var keep = new HashSet<Control>(next);
+        var drop = 0;
+        foreach (var kid in kids) if (!keep.Contains(kid)) drop++;
+        if (drop > kids.Count / 2) { kids.Clear(); kids.AddRange(next); return; }
+        for (var i = kids.Count - 1; i >= 0 && drop > 0; i--)
+            if (!keep.Contains(kids[i])) { kids.RemoveAt(i); drop--; }
+        var head = 0;
+        while (head < kids.Count && head < next.Count && ReferenceEquals(kids[head], next[head])) head++;
+        var tail = 0;
+        while (tail < kids.Count - head && tail < next.Count - head && ReferenceEquals(kids[kids.Count - 1 - tail], next[next.Count - 1 - tail])) tail++;
+        if (kids.Count - head - tail > 0) kids.RemoveRange(head, kids.Count - head - tail);
+        if (next.Count - head - tail > 0) kids.InsertRange(head, next.GetRange(head, next.Count - head - tail));
+    }
+
     /// 跟着资源走（深浅色切换、换主题色自动变）
     public static T Res<T>(this T c, AvaloniaProperty property, string key) where T : Control
     {

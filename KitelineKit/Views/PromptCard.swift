@@ -270,8 +270,26 @@ private struct ConfirmCard: KLView {
         VStack(alignment: .leading, spacing: 10) {
             CardTitle(symbol: "exclamationmark.triangle.fill", text: L("需要确认"))
             Text(session.blocking ?? session.reason ?? "").font(.ui(.subheadline)).foregroundStyle(.secondary)
+            if let hint = PromptHint.hidden(session.askHidden) {
+                Text(hint).font(.ui(.footnote)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
             KeyButtons(session: session, chat: chat, signature: signature, cancel: (L("取消"), "esc"), confirm: (L("确认"), "enter"))
         }
+    }
+}
+
+/// 在等确认、却拿不出确认的内容时（电脑端快照 askHidden）卡片上的提醒：为什么看不到、该去哪处理、「确认」按下去是什么
+/// （同电脑客户端 PromptCard.HiddenHint、小程序 lib/prompt-hint.js）
+enum PromptHint {
+    static func hidden(_ code: String?) -> String? {
+        guard let code, !code.isEmpty else { return nil }
+        let why: String
+        switch code {
+        case "off": why = L("后台送达插件已关闭，这次确认的内容无法在这里显示。请到运行这个会话的电脑上（VS Code 或终端窗口）处理，或在 Kiteline 电脑端的设置中开启「安装后台送达插件」。")
+        case "stale": why = L("这个会话启动时后台送达插件还没装上，这次确认的内容无法在这里显示。请到运行这个会话的电脑上处理；重新打开这个会话后，确认即可在这里处理。")
+        default: why = L("这次确认的内容无法在这里显示，请到运行这个会话的电脑上（VS Code 或终端窗口）处理。")
+        }
+        return why + L("点「确认」等同于在那台电脑上直接按回车（选中默认选项）。")
     }
 }
 

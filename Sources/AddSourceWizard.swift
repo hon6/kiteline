@@ -369,6 +369,7 @@ struct EmptySessionsGuide: KLView {
             Image(systemName: symbol).font(.app(size: 26, weight: .light)).foregroundStyle(.secondary)
             Text(title).font(.app(size: 13.5, weight: .semibold))
             Text(text).font(.app(size: 11.5)).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                .lineLimit(nil)   // 经典版排在侧栏列表里（列表行默认只排一行）也要看全
                 .fixedSize(horizontal: false, vertical: true)
             Button(action, action: perform).tarsButton(prominent: true).padding(.top, 2)
         }

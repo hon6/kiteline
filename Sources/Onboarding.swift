@@ -519,11 +519,11 @@ private struct SkillsStep: KLView {
                  without: L("不安装：agent 不会主动记待办和发送关键信息；手机上仍可把 agent 的提问加入待办。")),
             Item(id: "stage", path: \.mobile.installStageSkill, title: L("任务阶段进展"),
                  detail: L("agent 规划步骤并在每一步报告，会话列表据此显示「2/4 开发中」。"),
-                 without: L("不安装：会话列表仍会按 agent 的操作自动推断阶段，只是没有它主动规划的步骤。")),
+                 without: L("不安装：不显示任务阶段，会话列表只显示 Agent 当前的动作，例如「运行中」「Bash ing」。")),
             // 下面两个是 Claude Code 的插件（mod），原来一直装，12-08 起也由用户勾选（AgentSkill.bridgeMod / usageMod）
             Item(id: "bridge", path: \.mobile.installBridgeMod, title: L("后台送达（Claude Code 插件）"),
                  detail: L("手机发来的消息、中断、确认和回答直接交给 Claude Code 会话，不切换窗口、不占用键盘鼠标，你在电脑上做别的事不受打扰。"),
-                 without: L("不安装：送达时会切到 VS Code 或终端粘贴并提交，短暂占用前台窗口。")),
+                 without: L("不安装：Claude Code 在 VS Code 等编辑器里弹出的提问和权限确认可能无法在手机上显示，只能回到电脑上处理；送达时会切到 VS Code 或终端粘贴并提交，短暂占用前台窗口。建议安装。")),
             Item(id: "usage", path: \.mobile.installUsageMod, title: L("订阅额度记录（Claude Code 插件）"),
                  detail: L("每次回复后记下 Claude Code 的 5 小时和每周额度用量，在状态栏和手机首页查看。"),
                  without: L("不安装：看不到 Claude Code 的订阅额度。")),

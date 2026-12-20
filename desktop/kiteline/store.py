@@ -425,7 +425,8 @@ class Store:
                     or (snap.get("agent") or "claude-code") != "claude-code"),
             }
             for src, dst in (("reason", "reason"), ("activityText", "activityText"), ("message", "preview"),
-                             ("pendingTool", "pendingTool"), ("startedAt", "startedAt"), ("branch", "branch"), ("worktree", "worktree")):
+                             ("pendingTool", "pendingTool"), ("startedAt", "startedAt"), ("branch", "branch"), ("worktree", "worktree"),
+                             ("askHidden", "askHidden")):
                 if snap.get(src) is not None:
                     item[dst] = snap[src]
             effort = snap.get("effort") or {}
@@ -438,6 +439,10 @@ class Store:
             stage = snap.get("stage")
             if isinstance(stage, dict) and record.activity in ("busy", "waiting") and stage.get("step") and stage.get("total"):
                 item["stage"] = stage   # 这一轮任务做到第几步（「2/4 开发中」，watcher 推断或 agent 报的）
+            doing = snap.get("doing")
+            if isinstance(doing, dict) and record.activity == "busy" and "stage" not in item:
+                # 任务阶段技能关着：watcher 只给正在调哪个工具（界面画「Bash ing」/「运行中」，见 StageTracker.doing_view）
+                item["doing"] = {"tool": str(doing.get("tool") or ""), "since": doing.get("since"), "turnAt": doing.get("turnAt")}
             if snap_goal(snap):
                 item["goal"] = snap["goal"]   # 目标（/goal）：在做的、结束不久的（watcher 给）
             if isinstance(snap.get("queue"), list):

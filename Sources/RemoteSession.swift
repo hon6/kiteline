@@ -368,6 +368,7 @@ final class RemoteSession: SourceConnection {
                         self.delegate?.source(self, didLog: "忽略无法解析的行：\(raw)")
                     }
                 )
+                self.reader?.needFull = { [weak self] in self?.requestFullSnapshots() }
             }
             self.reader?.feed(data)
         }
@@ -378,6 +379,14 @@ final class RemoteSession: SourceConnection {
         rpc.send(payload, timeout: timeout, completion: completion)
     }
 
+    /// 打开会话列表增量、或要 watcher 补一份整份（读取器序号接不上时）
+    private func requestFullSnapshots() {
+        rpc.send(["cmd": "snapdelta", "on": true], timeout: 15) { [weak self] result in
+            guard let self, case .success = result else { return }
+            self.delegate?.source(self, didLog: "会话列表改为只收变了的部分")
+        }
+    }
+
     private func handle(_ event: WatcherEvent) {
         lastEventAt = Date()
         reconnectAttempt = 0
@@ -385,6 +394,10 @@ final class RemoteSession: SourceConnection {
         if event.kind == "hello" {
             if let home = event.raw["home"] as? String { hostHome = home }
             rpc.release()   // 换进程期间排着的请求发给新进程
+            // 新版 watcher：会话列表改成只发变了的（还原在 WatcherLineReader 里）。老版不认就照旧每 5 秒整份
+            if (event.raw["features"] as? [String] ?? []).contains("snapdelta") {
+                requestFullSnapshots()
+            }
             update(state: .live(host: event.host, watcher: event.watcherVersion, sessionCount: 0),
                    features: Set(event.raw["features"] as? [String] ?? []))
             delegate?.source(self, didLog: "远端 \(event.host ?? "?") watcher v\(event.watcherVersion ?? "?")")
@@ -434,7 +447,9 @@ final class RemoteSession: SourceConnection {
     /// 会话浏览器反向转发在远端用的端口：按这台电脑和远端算出的固定值（20000～49999），重连时不变。
     /// 不用 -R 0 让 ssh 分配：复用 ControlMaster 时 ssh 不打印分到的端口，读不出来
     private var browserTunnelPort: Int {
+        // 隔离的测试实例把自己的入口端口也算进去：不然和正式版算出同一个端口，转发占不上，远端会话的浏览器会开到正式版那边（12-12）
         let seed: String = (Host.current().localizedName ?? "mac") + "|" + (config.sshHost ?? "") + "|" + String(config.sshPort ?? 22)
+            + (AppConfig.isolated ? "|" + String(BrowserRelay.gatePort) : "")
         var hash: UInt32 = 5381
         for byte in seed.utf8 { hash = (hash &* 33) &+ UInt32(byte) }
         return 20000 + Int(hash % 30000)
@@ -444,7 +459,8 @@ final class RemoteSession: SourceConnection {
         let dir = NSHomeDirectory() + "/.ssh/ccpulse"
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         let safeHost = (config.sshHost ?? "unknown").replacingOccurrences(of: "/", with: "_")
-        return "\(dir)/\(safeHost).sock"
+        // 隔离的测试实例用自己的连接，不复用正式版的（复用的话反向转发加不上，见 browserTunnelPort）
+        return "\(dir)/\(safeHost)\(AppConfig.isolated ? "-t\(BrowserRelay.gatePort)" : "").sock"
     }
 
     private func remoteShellCommand() -> String {

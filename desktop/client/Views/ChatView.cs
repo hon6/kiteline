@@ -262,8 +262,7 @@ public sealed class ChatView : Grid
         foreach (var gone in views.Keys.Where(k => !used.Contains(k)).ToList()) views.Remove(gone);
         if (!next.SequenceEqual(order))
         {
-            list.Children.Clear();
-            list.Children.AddRange(next);
+            Patch(next);
             order.Clear();
             order.AddRange(next);
         }
@@ -285,6 +284,73 @@ public sealed class ChatView : Grid
             lastRowId = last;
         }
     }
+
+    /// 对话列表分成一小组一小组（每组 Chunk 行）挂在 list 下面，只动变了的那几行。
+    /// 两层原因（12-14 kl-ubuntu 真窗口 6 列取样）：
+    /// 1. 以前一有变化就整列清空再全部挂回去，上百行每行都要脱离、重新挂进界面树再整列重排：占界面线程 52%，50 秒里卡了 32 秒；
+    /// 2. 只动变了的行也不够：Avalonia 的合成层在一个容器的子项有任何增删时，会把这个容器的合成子项全部清空再挂回
+    ///    （Visual.SynchronizeCompositionChildVisuals 里 compositionChildren.Clear()），并递归遍历每个子树两遍。
+    ///    行都直接挂在一个容器下，来一行就要把整列几千个界面元素走两遍；分组后只牵动新行所在那一组。
+    /// 外层（组的列表）一变也是整列走一遍，所以组用完时一次补好几个空组，前面空了的组攒多了才清
+    const int Chunk = 12, Spares = 8;
+
+    void Patch(List<Control> next)
+    {
+        var chunks = list.Children.Cast<StackPanel>().ToList();
+        var keep = new HashSet<Control>(next);
+        int total = 0, drop = 0;
+        foreach (var c in chunks) foreach (var kid in c.Children) { total++; if (!keep.Contains(kid)) drop++; }
+        // 刚打开、窗口宽度变了整列重画（大半都换了）：整列重新分组
+        if (total == 0 || drop > total / 2) { Fill(next); return; }
+        foreach (var c in chunks)
+            for (var i = c.Children.Count - 1; i >= 0; i--)
+                if (!keep.Contains(c.Children[i])) c.Children.RemoveAt(i);
+        // 留下的行顺序要和 next 一致（行只会增、删、原地换），对不上就整列重来
+        var existing = chunks.SelectMany(c => c.Children).ToList();
+        var have = new HashSet<Control>(existing);
+        if (!existing.SequenceEqual(next.Where(have.Contains))) { Fill(next); return; }
+        // 新行插在它前面那行的后面（同一组）；排到最后一组满了，用下一个空组
+        var cur = 0; var at = 0;
+        foreach (var c in next)
+        {
+            if (have.Contains(c)) { cur = chunks.IndexOf((StackPanel)c.Parent!); at = chunks[cur].Children.IndexOf(c) + 1; continue; }
+            if (at >= Chunk && at == chunks[cur].Children.Count && chunks.Skip(cur + 1).All(x => x.Children.Count == 0))
+            {
+                if (cur + 1 >= chunks.Count) { var more = Enumerable.Range(0, Spares).Select(_ => new StackPanel()).ToList(); list.Children.AddRange(more); chunks.AddRange(more); }
+                cur++; at = 0;
+            }
+            chunks[cur].Children.Insert(at++, c);
+        }
+        // 最前面空了的组（只显示最后 100 行时前面的行陆续挤掉）：攒多了一次清掉
+        var empty = chunks.TakeWhile(c => c.Children.Count == 0).Count();
+        if (empty > 2 * Spares) list.Children.RemoveRange(0, empty);
+    }
+
+    void Fill(List<Control> next)
+    {
+        foreach (var c in list.Children.Cast<StackPanel>()) c.Children.Clear();
+        list.Children.Clear();
+        for (var i = 0; i < next.Count; i += Chunk)
+        {
+            var chunk = new StackPanel();
+            chunk.Children.AddRange(next.GetRange(i, Math.Min(Chunk, next.Count - i)));
+            list.Children.Add(chunk);
+        }
+        for (var i = 0; i < Spares; i++) list.Children.Add(new StackPanel());
+    }
+
+    /// 自测：界面上的行和该显示的行是不是一一对上（分组挂的，见 Patch）
+    internal string SelfTestOrder()
+    {
+        var shown = list.Children.SelectMany(c => ((Panel)c).Children).ToList();
+        var want = chat.Rows(Session?.Activity);
+        var expect = want.Count > limit ? want.GetRange(want.Count - limit, limit) : want;
+        var ids = expect.Select(r => views.TryGetValue(r.Id, out var v) ? v.View : null).ToList();
+        return $"{Key[..Math.Min(8, Key.Length)]}：显示 {shown.Count} 行、应显示 {expect.Count} 行，{(shown.SequenceEqual(ids!) ? "顺序一致" : "不一致")}，分 {list.Children.Count} 组";
+    }
+
+    /// 显示了几行（自测用）
+    int ShownCount => list.Children.Sum(c => ((Panel)c).Children.Count);
 
     Control Build(ChatRow row, string agent) => RowView(Key, row, agent, lastWidth > 0 ? lastWidth : 880, OpenLink);
 
@@ -325,7 +391,7 @@ public sealed class ChatView : Grid
             case StepsRow st:
                 return new MessageRow(false, st.First, st.Steps.LastOrDefault()?.Item.Ts, StepsCard.Make(key, st), agent, width, key: key);
             case Kiteline.Model.EventRow e:
-                return Views.EventRow.Make(e.Item);
+                return Views.EventRow.Make(key, e.Item);
             case PendingRow p:
                 return new MessageRow(true, p.First, null, PendingMessage.Make(key, p.Pending, p.First), agent, width);
         }
@@ -335,9 +401,11 @@ public sealed class ChatView : Grid
     /// 正在工作：小纸鸢 + 状态词 + 用时 · 在做什么（同 Mac 版 WorkingView）；很久没动静变红
     void UpdateWorking(SessionInfo? session)
     {
-        working.Children.Clear();
-        if (session is not { IsBusy: true } || !model.Connected) return;
+        if (session is not { IsBusy: true } || !model.Connected) { working.Children.Clear(); return; }
         var since = (chat.TurnStart ?? session.UpdatedAt ?? Format.NowMs) / 1000;
+        // 还是这一轮：原来那行接着用，只换会话（「在做什么」）。以前每次会话状态一来就扔掉重建（一次更新要来两三回），小纸鸢动画也跟着重起
+        if (working.Children is [WorkingView shown] && shown.Reuse(since, session)) return;
+        working.Children.Clear();
         working.Children.Add(new WorkingView(since, session));
     }
 
@@ -353,7 +421,8 @@ public sealed class ChatView : Grid
         var session = Session;
         composer.Update(session);
         goalStrip.Update(Key, model.Connected ? session?.Goal : null);
-        stageStrip.Update(model.Connected ? session?.LiveStage : null, Bounds.Height);
+        // 只知道在调哪个工具的（任务阶段技能关着）不放进展条：对话里本来就看得到，只在会话列表上标（12-11 反馈：多余、占高度）
+        stageStrip.Update(model.Connected && session?.LiveStage is { Doing: false } live ? live : null, Bounds.Height);
         limitStrip.Update(model.Connected ? session : null);
         UpdateQueue();
         UpdateHostedTip();
@@ -395,7 +464,7 @@ public sealed class ChatView : Grid
 
     /// 自测：对话区离顶 / 离底多远、显示了几行
     internal string SelfTestScroll() =>
-        $"离顶 {(int)scroll.Offset.Y}，离底 {(int)(scroll.Extent.Height - scroll.Offset.Y - scroll.Viewport.Height)}，内容高 {(int)scroll.Extent.Height}，可视高 {(int)scroll.Viewport.Height}，显示 {list.Children.Count} 行";
+        $"离顶 {(int)scroll.Offset.Y}，离底 {(int)(scroll.Extent.Height - scroll.Offset.Y - scroll.Viewport.Height)}，内容高 {(int)scroll.Extent.Height}，可视高 {(int)scroll.Viewport.Height}，显示 {ShownCount} 行";
 
     /// 自测：把对话区滚到某处（top / bottom / 离顶多少）；user = 当成人在滚，不带 = 系统挪的位置
     internal void SelfTestScrollTo(string where, bool user)
@@ -523,7 +592,8 @@ public sealed class WorkingView : Panel
         "Wandering", "Whirring", "Wibbling", "Working", "Wrangling"];
 
     readonly double since;
-    readonly SessionInfo session;
+    SessionInfo session;
+    readonly bool stuck;
     readonly TextBlock verb, detail;
     DispatcherTimer? timer;
 
@@ -534,7 +604,8 @@ public sealed class WorkingView : Panel
         MinHeight = ChatType.Size * 1.85;
         // 和气泡左边对齐（24 边距 + 30 头像 + 10 间隔）
         Margin = new Thickness(64, 4, 24, 8);
-        var stuck = session.UpdatedAt is double u ? (int)((Format.NowMs - u) / 60000) : 0;
+        var stuck = Stuck(session);
+        this.stuck = stuck >= 20;
         if (stuck >= 20)
         {
             var quiet = stuck >= 120 ? L("%@ 小时", stuck / 60) : L("%@ 分钟", stuck);
@@ -548,6 +619,17 @@ public sealed class WorkingView : Panel
         detail = Ui.Text("", ChatType.Size, color: "Text2").Shrink();
         Children.Add(Ui.H(6, new KiteSpinner(ChatType.Size * 1.25).Width(18), verb, detail));
         Tick();
+    }
+
+    static int Stuck(SessionInfo session) => session.UpdatedAt is double u ? (int)((Format.NowMs - u) / 60000) : 0;
+
+    /// 同一轮、也都没停滞：换上新的会话状态接着用（见 ChatView.UpdateWorking）
+    public bool Reuse(double since, SessionInfo now)
+    {
+        if (since != this.since || stuck || Stuck(now) >= 20) return false;
+        session = now;
+        Tick();
+        return true;
     }
 
     void Tick()

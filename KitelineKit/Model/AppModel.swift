@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import CryptoKit
 #if os(macOS)
 import AppKit
 #endif
@@ -110,7 +111,7 @@ final class AppModel: KLObservable {
     @Tracked private(set) var pastMeta: [String: PastSession] = [:]
     /// 打开某个会话时要跳到的那条（历史搜索的命中）
     @Tracked var jumpRequests: [String: String] = [:]
-    @Tracked private var awaitNew: (sourceId: String, cwd: String, known: Set<String>, until: Date, expect: String?)?
+    @Tracked private var awaitNew: (sourceId: String, cwd: String, known: Set<String>, until: Date, expect: String?, sent: Date)?
     /// 新会话页发出去后、等会话出来再切的设置和补发的话（见 planLaunch）
     var launchPlans: [LaunchPlan] = []
     /// 输入框里没发出去的话：像微信一样留着，列表里显示「[草稿]」
@@ -135,6 +136,8 @@ final class AppModel: KLObservable {
     /// 最近一份完整状态（解出来的 JSON）和它的序号：之后的增量（statepatch）合进它再当整份处理，见 mergeState
     private var stateRaw: [String: Any]?
     private var stateSeq: Int?
+    /// 刚启动时从离线缓存读出的上一份整份状态：只用来算重连要带的指纹、接住电脑补来的差异（statesync），不当增量的底
+    private var cachedRaw: [String: Any]?
     /// 世界模式打开时交给网页的整份状态（同 /api/state）
     var stateJSON: Data? {
         guard let raw = stateRaw else { return nil }
@@ -163,6 +166,7 @@ final class AppModel: KLObservable {
         Speaker.shared.api = api
         // 先显示上次存在手机上的列表：断网、Mac 没开也能翻
         if let cached = Offline.loadState() { apply(cached) }
+        cachedRaw = Offline.loadStateRaw().flatMap { $0["klCombined"] as? Bool == true ? nil : $0 }
         loadCachedTodos()
         loadCachedFavorites()
         // 首页 / 概览的数（用量、额度、今日动态、项目）也先用上次存的，进页面不是空的（11-13）
@@ -327,14 +331,26 @@ final class AppModel: KLObservable {
     /// 新建任务开始了：等这个项目里冒出一个新会话，3 分钟内出现就自动打开
     /// expectId：电脑端预先定好的会话编号（new-session 回的 sessionId），有就按编号认（目录写法可能不同，如 /tmp 和 /private/tmp）
     func awaitNewSession(sourceId: String, cwd: String, expectId: String? = nil) {
-        awaitNew = (sourceId, cwd, Set(sessions.map(\.key)), Date().addingTimeInterval(180), expectId.map { sourceId + "#" + $0 })
+        awaitNew = (sourceId, cwd, Set(sessions.map(\.key)), Date().addingTimeInterval(180), expectId.map { sourceId + "#" + $0 }, Date())
+    }
+
+    /// 会话是不是发送之后才起的（留两分钟给电脑和手机的钟差；startedAt 是毫秒）。没有启动时间的照旧认
+    /// 发出后头 20 秒只认发送时刻前 5 秒以后起的（列表没收全时，两分钟内在同一目录开的上一个会话会先到，12-15 Win11 测试台），之后才放宽到两分钟（留给两台电脑的钟差）
+    static func started(_ startedAt: Double?, after sent: Date) -> Bool {
+        guard let raw = startedAt, raw > 0 else { return true }
+        let margin: Double = Date().timeIntervalSince(sent) < 20 ? 5 : 120
+        return (raw > 1e11 ? raw / 1000 : raw) >= sent.timeIntervalSince1970 - margin
     }
 
     private func checkAwaitNew() {
         guard let wait = awaitNew else { return }
         if Date() > wait.until { awaitNew = nil; return }
-        guard let hit = sessions.first(where: { !wait.known.contains($0.key) && $0.sourceId == wait.sourceId
-            && ($0.key == wait.expect || $0.cwd == wait.cwd || ($0.cwd ?? "").hasPrefix(wait.cwd + "/")) }) else { return }
+        // 先认预定编号；认不到（后台起不来改在 VS Code 里开的编号对不上）再认这个目录里发送之后才起的。只看「发送时不在列表里」会认错：
+        // 电脑刚重启、列表还没收全时发送，收齐后目录里的老会话全成了「新出现的」（12-15 Mac 上打开了老会话）
+        guard let hit = wait.expect.flatMap({ expect in sessions.first { $0.key == expect } }) ?? (wait.expect != nil && Date().timeIntervalSince(wait.sent) < 20 ? nil : sessions.filter({ session in   // 有编号时先等它 20 秒
+            !wait.known.contains(session.key) && session.sourceId == wait.sourceId
+                && (session.cwd == wait.cwd || (session.cwd ?? "").hasPrefix(wait.cwd + "/")) && Self.started(session.startedAt, after: wait.sent)
+        }).max(by: { ($0.startedAt ?? 0) < ($1.startedAt ?? 0) })) else { return }   // 有几个取最晚起的
         awaitNew = nil
         flash(L("新会话已开始"))
         pendingOpen = hit.key
@@ -505,6 +521,7 @@ final class AppModel: KLObservable {
                 guard let api = self?.api else { return }
                 do {
                     var opened = false
+                    api.stateHave = self?.stateHave()
                     for try await (event, data) in api.events() {
                         guard let self, !Task.isCancelled else { return }
                         if !opened {
@@ -731,6 +748,7 @@ final class AppModel: KLObservable {
         case "state":
             stateRaw = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
             stateSeq = stateRaw?["stateSeq"] as? Int
+            cachedRaw = nil
             primaryRaw = stateRaw
             if !linkedHosts.isEmpty {
                 applyCombined()   // 和直连的其他电脑的状态合成一份（Model/LinkedHosts.swift）
@@ -738,14 +756,20 @@ final class AppModel: KLObservable {
                 apply(state)
                 Offline.saveState(data)
             }
-        case "statepatch":
-            // 只有变了的部分：接得上（以手里这份为底）就合进去；接不上（中间漏了一份）重连，连上时先收整份
+        case "statepatch", "statesync":
+            // statepatch：只有变了的部分，接得上（以手里这份为底）就合进去。statesync：重连时电脑按手里那份的指纹只补的差异。
+            // 接不上（中间漏了一份）、合完摘要对不上（digest，老版电脑不带就不查）：清掉手里的，重连收整份
             let patch = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
-            guard let merged = Self.mergeState(stateRaw, seq: stateSeq, patch: patch),
+            let mergedState = event == "statesync" ? Self.mergeSync(stateRaw ?? cachedRaw, patch: patch)
+                : Self.mergeState(stateRaw, seq: stateSeq, patch: patch)
+            let digestOK = mergedState.map { merged in (patch["digest"] as? String).map { $0 == Self.stateDigest(merged) } ?? true } ?? false
+            guard let merged = mergedState, digestOK,
                   let full = try? JSONSerialization.data(withJSONObject: merged) else {
-                NetLog.note("statepatch_gap", ["have": stateSeq ?? -1, "base": patch["base"] as? Int ?? -1])
+                NetLog.note("statepatch_gap", ["event": event, "have": stateSeq ?? -1, "base": patch["base"] as? Int ?? -1,
+                                               "digest": mergedState != nil])
                 stateRaw = nil
                 stateSeq = nil
+                cachedRaw = nil
                 guard streamTask != nil else { break }
                 streamTask?.cancel()
                 streamTask = nil
@@ -759,24 +783,28 @@ final class AppModel: KLObservable {
                 // 电脑把所有会话的新消息都推过来：没打开过、或打开过但已经休眠（见 close）的会话不收，打开时再按页取。
                 // 以前每个会话都建一份、一直往里攒，会话多、开一整天内存一路涨（11-10 反馈：标签多了卡、要省资源）
                 guard let chat = chats[entries.key], chat.loaded || chat.loading || isOpen(entries.key) else { break }
-                // 朗读模式：正在看的会话里 Claude 新说的话自动读（刚到的，不是翻出来的旧记录）
-                if Speaker.shared.autoRead, entries.key == current {
-                    let fresh = Date().timeIntervalSince1970 * 1000 - 120_000
-                    for item in entries.items.sorted(by: ChatItem.ordered)
-                    where item.t == "text" && chat.items[item.id] == nil && (item.ts ?? 0) > fresh && !(item.text ?? "").isEmpty {
-                        Speaker.shared.enqueue(item.text ?? "", id: item.id, key: entries.key)
+                // 几个会话同时来新消息时一轮只放行一个（见 ChatPacer；只有 Mac 主包排队，别处当场执行）
+                ChatPacer.shared.run(entries.key) { [self] in
+                    // 朗读模式：正在看的会话里 Claude 新说的话自动读（刚到的，不是翻出来的旧记录）
+                    if Speaker.shared.autoRead, entries.key == current {
+                        let fresh = Date().timeIntervalSince1970 * 1000 - 120_000
+                        for item in entries.items.sorted(by: ChatItem.ordered)
+                        where item.t == "text" && chat.items[item.id] == nil && (item.ts ?? 0) > fresh && !(item.text ?? "").isEmpty {
+                            Speaker.shared.enqueue(item.text ?? "", id: item.id, key: entries.key)
+                        }
                     }
+                    PerfTrace.measure("合并 \(entries.items.count) 条") { chat.add(entries.items) }
+                    if chat.loaded { PerfTrace.measure("离线缓存 \(chat.items.count) 条") { Offline.saveChat(entries.key, Array(chat.items.values)) } }
                 }
-                PerfTrace.measure("合并 \(entries.items.count) 条") { chat.add(entries.items) }
-                if chat.loaded { PerfTrace.measure("离线缓存 \(chat.items.count) 条") { Offline.saveChat(entries.key, Array(chat.items.values)) } }
             }
         case "live":
             // 正在生成的文字：只给开着的会话（没打开的等记录）
             if let event = try? decoder.decode(LiveEvent.self, from: data), let chat = chats[event.key], chat.loaded || isOpen(event.key) {
-                chat.applyLive(event)
+                ChatPacer.shared.run(event.key) { PerfTrace.mark("逐字"); chat.applyLive(event) }
             }
         case "reset":
             if let reset = try? decoder.decode(KeyEvent.self, from: data) {
+                ChatPacer.shared.flush(reset.key)   // 排着没做的先做完，再清空
                 chats[reset.key]?.reset()
                 if isOpen(reset.key) { Task { await loadHistory(reset.key, older: false) } }
             }
@@ -808,7 +836,7 @@ final class AppModel: KLObservable {
             if let event = try? decoder.decode(PeersEvent.self, from: data) { peers.receive(event.links, backfill: event.backfill == true) }
         case "term", "term_exit", "term_open", "term_meta":
             terminals.receive(event, data)
-        case "browser_frame", "browser_ask":
+        case "browser_frame", "browser_ask", "center_frame":
             browsers.receive(event, data)
         default:
             break
@@ -873,7 +901,18 @@ final class AppModel: KLObservable {
         latestSessions = Dictionary(everything.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
         let titles = latestSessions.mapValues(\.title)
         if titles != sessionTitles { sessionTitles = titles }
-        for (key, slot) in sessionSlots { slot.set(latestSessions[key]) }
+        for (key, slot) in sessionSlots {
+            let info = latestSessions[key]
+            if slot.info == info { continue }
+            // 只是详情变了（正在执行哪个工具、用量……）：几个会话错开放行（见 ChatPacer，只有 Mac 主包排队）；状态、agent 变了的当场换
+            if info?.activity == slot.activity, info?.agent == slot.agent {
+                ChatPacer.shared.run(key) { slot.set(info) }
+            } else {
+                // 先把排着的旧详情放掉，否则它们晚一轮执行会把刚换上的状态盖回旧的
+                ChatPacer.shared.flush(key)
+                slot.set(info)
+            }
+        }
         if let incoming = state.faces { setFaces(incoming) } else { for (key, slot) in sessionSlots { slot.setFace(faces.face(key: key, agent: slot.agent)) } }
         sources = state.sources ?? []
         let incomingAlerts = state.alerts ?? []
@@ -932,6 +971,42 @@ final class AppModel: KLObservable {
 
     /// 增量合进上一份完整状态（Mac 的 MobileServer.statePatch 出的）：base 要和手里这份的序号对上，不然返回 nil。
     /// upsert 的会话按 key 整条换、新的先放后面，remove 的拿掉，带了 order 就按它排；set / unset 换会话以外的字段
+    /// 重连要带给电脑的指纹：restFp 和各会话的 fp（逗号隔开，见 MobileServer.stateSync）。手里没有、或是旧版电脑给的（没有指纹）就不带
+    private func stateHave() -> String? {
+        guard let raw = stateRaw ?? cachedRaw, let rest = raw["restFp"] as? String else { return nil }
+        let fps = (raw["sessions"] as? [[String: Any]] ?? []).compactMap { $0["fp"] as? String }
+        return ([rest] + fps).joined(separator: ",")
+    }
+
+    /// 和电脑的 MobileServer.digest 一样：restFp + "|" + 按顺序的会话 fp 用逗号连起来，SHA-256 前 16 位
+    nonisolated static func stateDigest(_ state: [String: Any]) -> String {
+        let fps = (state["sessions"] as? [[String: Any]] ?? []).map { $0["fp"] as? String ?? "" }
+        let text = (state["restFp"] as? String ?? "") + "|" + fps.joined(separator: ",")
+        return SHA256.hash(data: Data(text.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// 合上电脑补来的差异：会话按新顺序排，手里有的（指纹相同）沿用、upsert 里的换新；会话以外的部分有 rest 就整块换。
+    /// 顺序里有手里没有、也没补来的会话（指纹对上了却找不到）：合不上，返回 nil
+    nonisolated static func mergeSync(_ raw: [String: Any]?, patch: [String: Any]) -> [String: Any]? {
+        guard let raw, let order = patch["order"] as? [String], let next = patch["seq"] as? Int else { return nil }
+        let mine = raw["sessions"] as? [[String: Any]] ?? []
+        let fresh = Dictionary((patch["upsert"] as? [[String: Any]] ?? []).compactMap { s in (s["key"] as? String).map { ($0, s) } },
+                               uniquingKeysWith: { a, _ in a })
+        let myByKey = Dictionary(mine.compactMap { s in (s["key"] as? String).map { ($0, s) } }, uniquingKeysWith: { a, _ in a })
+        var sessions: [[String: Any]] = []
+        for key in order {
+            if let session = fresh[key] { sessions.append(session); continue }
+            // 没补来的就是手里那条（指纹连 key 一起算，电脑认出手里有就是同一条）；合完还有摘要再核一遍
+            guard let session = myByKey[key] else { return nil }
+            sessions.append(session)
+        }
+        var state = patch["rest"] as? [String: Any] ?? raw
+        state["sessions"] = sessions
+        state["stateSeq"] = next
+        state.removeValue(forKey: "digest")
+        return state
+    }
+
     nonisolated static func mergeState(_ raw: [String: Any]?, seq: Int?, patch: [String: Any]) -> [String: Any]? {
         guard var state = raw, let seq, patch["base"] as? Int == seq, let next = patch["seq"] as? Int else { return nil }
         var sessions = state["sessions"] as? [[String: Any]] ?? []
@@ -1193,6 +1268,19 @@ final class AppModel: KLObservable {
             guard !self.isOpen(key), let chat = self.chats[key], chat.loaded, chat.pending.isEmpty, !chat.loading else { return }
             chat.reset()
         }
+    }
+
+    /// 不在屏幕上的对话现在就休眠（不等 10 分钟，电脑状态栏「释放内存」用）：条件同 scheduleSleep。返回放掉了几个
+    @discardableResult
+    func sleepIdleChats() -> Int {
+        var count = 0
+        for (key, chat) in chats where !isOpen(key) && chat.loaded && chat.pending.isEmpty && !chat.loading {
+            sleepTasks[key]?.cancel()
+            sleepTasks[key] = nil
+            chat.reset()
+            count += 1
+        }
+        return count
     }
 
     /// 自测用：开着的、已加载消息的、休眠中的会话各几个，消息一共多少条

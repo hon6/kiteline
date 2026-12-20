@@ -8,6 +8,7 @@ struct SessionMenuSheet: KLView {
     /// 关掉菜单以后再做（推页面、弹别的面板）
     let perform: (SessionAction) -> Void
     @State private var showBatch = false
+    @State private var showFork = false
 
     var klBody: some View {
         let session = model.session(key)
@@ -91,6 +92,19 @@ struct SessionMenuSheet: KLView {
                         }
                         MenuRow(symbol: "person.crop.circle", title: L("Agent 详情"), note: L("头像、昵称，所在设备的 IP 和配置")) { run(.agentInfo) }
                     }
+                    // 接力过的会话：交接回前面干过的那个，中间的内容带给它（见 RelayViews）
+                    ForEach(model.relayBacks(key)) { back in
+                        MenuRow(symbol: "arrow.uturn.backward", title: L("交接回 %@", back.label),
+                                note: L("恢复它自己的会话接着做，中间的内容整理好带给它")) {
+                            Task { await model.relayBack(key, to: back) }
+                            dismiss()
+                        }
+                    }
+                    if model.supportsFork {
+                        MenuRow(symbol: "plus.bubble", title: L("带着内容新开会话"), note: L("把这个会话的内容交给另一个 Agent，原会话不变"), chevron: true) {
+                            showFork = true
+                        }
+                    }
                     // 重启会话：关掉再接着这段对话打开，让 Agent 读到新的设置和技能（如 Kiteline 浏览器）；正在工作的等这一轮做完
                     if model.hostFeatures.contains("restart"), let session, session.canReply, session.can("close") {
                         MenuRow(symbol: "arrow.clockwise", title: L("重启会话"),
@@ -121,6 +135,7 @@ struct SessionMenuSheet: KLView {
         .klPresentationDetents([.medium, .large])
         .klPresentationDragIndicator(.visible)
         .sheet(isPresented: $showBatch) { BatchRestartSheet(onDone: { dismiss() }) }
+        .sheetPanel(isPresented: $showFork) { ForkSheet(key: key, onDone: { showFork = false; dismiss() }) }
     }
 
     private func run(_ action: SessionAction) {

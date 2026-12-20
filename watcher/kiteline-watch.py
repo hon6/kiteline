@@ -95,6 +95,7 @@ import base64
 import calendar
 import codecs
 import collections
+import copy
 import glob as globlib
 import hashlib
 import hmac
@@ -127,9 +128,10 @@ from urllib.parse import quote as url_quote
 from urllib.request import pathname2url
 
 PROTOCOL = 2
-WATCHER_VERSION = "2.38.22"
-FEATURES = ["agent_setup", "rpc", "entries", "history", "media", "put_file", "tmux", "outbox", "git", "tests", "usage", "digest", "projects", "history_any", "search", "usage_report", "files", "worktree", "project_overview", "agents", "sys", "peers", "plugins", "skills", "machine_info", "todos", "todo_asks", "get_file", "fs", "repo", "limits", "term", "stage", "groups", "goal", "dirs", "brag", "bridge_bid", "term_run", "live", "bridge_wait", "landed", "file_cards", "finds", "folder", "git_enable"]
+WATCHER_VERSION = "2.38.23"
+FEATURES = ["agent_setup", "rpc", "entries", "history", "media", "put_file", "tmux", "outbox", "git", "tests", "usage", "digest", "projects", "history_any", "search", "usage_report", "files", "worktree", "project_overview", "agents", "sys", "peers", "plugins", "skills", "machine_info", "todos", "todo_asks", "get_file", "fs", "repo", "limits", "term", "stage", "groups", "goal", "dirs", "brag", "bridge_bid", "term_run", "live", "bridge_wait", "landed", "file_cards", "finds", "folder", "git_enable", "snapdelta"]
 TICK_SECONDS = 1.0
+TAIL_TICK = 0.2   # 一轮之间多久看一次对话记录有没有新行（见 Watcher.pump_tails）
 HEARTBEAT_SECONDS = 10.0
 MESSAGE_MAX_CHARS = 600
 TRANSCRIPT_TAIL_BYTES = 160 * 1024
@@ -400,6 +402,22 @@ def log(message):
     """日志只走 stderr，stdout 必须保持纯净的事件流。"""
     sys.stderr.write("[ccpulse-watch] %s\n" % message)
     sys.stderr.flush()
+
+
+def replace_file(tmp, path):
+    """os.replace；Windows 上被拒绝时稍等重试（共约 3 秒）。目标文件正被别的程序打开着（agent 跑的子命令在读、杀毒软件扫描、
+    索引服务……）时 Windows 不让替换，报「拒绝访问」，哪怕对方只是在读——这一次写入就丢了。做法同电脑端的 config.replace。
+    一直被拒：最后再试一次，把原来的错误抛给调用方"""
+    if IS_WINDOWS:
+        delay = 0.05
+        for _ in range(12):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                time.sleep(delay)
+                delay = min(delay * 1.6, 0.5)
+    os.replace(tmp, path)
 
 
 _EMIT_LOCK = threading.Lock()
@@ -771,6 +789,15 @@ def clean_message(text):
     return text
 
 
+def ask_brief(tool_input):
+    """提问的摘要就是第一个问句（列表、提醒里写「先改哪几处？」，不写 AskUserQuestion）；拿不到问句时退回工具名"""
+    questions = tool_input.get("questions") if isinstance(tool_input, dict) else None
+    first = questions[0] if isinstance(questions, list) and questions and isinstance(questions[0], dict) else {}
+    text = first.get("question") if isinstance(first.get("question"), str) else ""
+    text = text.strip().split("\n", 1)[0]
+    return (text[:80] + "…" if len(text) > 80 else text) or "AskUserQuestion"
+
+
 def tool_brief(name, tool_input):
     """工具调用的一句话摘要：「Bash: npm test」这种，给列表和状态行用。"""
     if not isinstance(tool_input, dict):
@@ -787,12 +814,49 @@ def tool_brief(name, tool_input):
     return name or "tool"
 
 
+def sqlite_ro(path, timeout=2):
+    """只读打开别的程序的 SQLite 库。WAL 模式的库在那个程序退出后没有 -wal / -shm，较新的系统 SQLite（macOS 27 自带的 3.54）
+    只读方式打不开，报 unable to open database file：这时库没人在写，按不可变的读。锁着等别的错照常抛 sqlite3.Error"""
+    url = "file:%s" % pathname2url(path)
+    db = sqlite3.connect(url + "?mode=ro", uri=True, timeout=timeout)
+    try:
+        db.execute("select 1 from sqlite_master limit 1").fetchall()
+        return db
+    except sqlite3.OperationalError as error:
+        db.close()
+        if "unable to open" not in str(error):
+            raise
+    return sqlite3.connect(url + "?immutable=1", uri=True, timeout=timeout)
 # @part remote/watch/010-api-errors.py
 # ---------------------------------------------------------------------------
 # 接口错误：Claude Code 停下来时写一条 isApiErrorMessage 的假回复（用量到上限、上下文太长、接口过载……）
 # ---------------------------------------------------------------------------
 
 _RESET_RE = re.compile(r"resets\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:\(([^)]+)\))?", re.IGNORECASE)
+
+
+def _reset_at_tzset(name, ref_s, hour, minute):
+    """Python 3.8 没有 zoneinfo 时算「那个时区的下一个 hour:minute」：临时把进程时区换成它，用系统的时区库算完马上换回。
+    只有类 Unix 有 tzset；时区名不认识、系统里没有这个时区文件就 None（和以前一样，不显示恢复时间）"""
+    if not hasattr(time, "tzset") or not re.match(r"^[A-Za-z0-9_+\-]+(/[A-Za-z0-9_+\-]+)*$", name or ""):
+        return None
+    if not any(os.path.isfile(os.path.join(base, name)) for base in ("/usr/share/zoneinfo", "/var/db/timezone/zoneinfo", "/usr/lib/zoneinfo")):
+        return None
+    old = os.environ.get("TZ")
+    try:
+        os.environ["TZ"] = name
+        time.tzset()
+        now = time.localtime(ref_s)
+        when = time.mktime((now.tm_year, now.tm_mon, now.tm_mday, hour, minute, 0, 0, 0, -1))
+        if when <= ref_s:
+            when = time.mktime((now.tm_year, now.tm_mon, now.tm_mday + 1, hour, minute, 0, 0, 0, -1))
+        return int(when * 1000)
+    finally:
+        if old is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = old
+        time.tzset()
 
 
 def _reset_at(raw, ref_ms=None):
@@ -812,7 +876,10 @@ def _reset_at(raw, ref_ms=None):
         import datetime
         tz = None
         if match.group(4):
-            from zoneinfo import ZoneInfo
+            try:
+                from zoneinfo import ZoneInfo
+            except ImportError:  # Python 3.8 没有 zoneinfo
+                return _reset_at_tzset(match.group(4).strip(), (ref_ms or time.time() * 1000) / 1000.0, hour, minute)
             tz = ZoneInfo(match.group(4).strip())
         ref = datetime.datetime.fromtimestamp((ref_ms or time.time() * 1000) / 1000.0, tz)
         when = ref.replace(hour=hour, minute=minute, second=0, microsecond=0)
@@ -950,17 +1017,18 @@ def turn_origin(entry, etype, content):
 
 def last_conversation_at(path, size, limit=8 * 1024 * 1024):
     """尾部全是附件（闲置压缩会把整份文件当附件塞进来）时，往前找最后一条真正对话的时间（每次读 1MB，最多 limit）。
-    别的会话来信引起的那一轮不算（见 scan_transcript）；没看到一轮的开头就算数"""
-    return last_own_turn(path, size, limit)[0]
+    别的会话来信引起的那一轮不算（见 scan_transcript）；没看到一轮的开头就算数。
+    项目列表、历史会话一次翻很多份：读完丢掉缓存（12-13）"""
+    return last_own_turn(path, size, limit, forget=True)[0]
 
 
-def last_own_turn(path, size, limit=8 * 1024 * 1024):
+def last_own_turn(path, size, limit=8 * 1024 * 1024, forget=False):
     """往前找最后一轮不是别的会话来信引起的对话 → (最后一条的时间 毫秒, 最后一句回复, 它的 uuid, 最近一轮是谁发起的)，找不到的项是 None"""
     latest = None
     reply = None
     first = None   # 往前看到的第一个开头 = 最近这一轮是谁发起的
     try:
-        with open(path, "rb") as handle:
+        with (log_reading(path) if forget else open(path, "rb")) as handle:
             pos = size
             carry = b""
             while pos > 0 and size - pos < limit:
@@ -1019,13 +1087,53 @@ def conversation_at(path, mtime=None, size=None):
     hit = _CONV_AT_CACHE.get(path)
     if hit and hit[0] == size and hit[1] == mtime:
         return hit[2]
-    found = last_conversation_at(path, size)
-    at = min(mtime, found / 1000.0) if found else mtime
+    at = log_meta_get(path, "convAt", size, mtime)    # 存在对话记录索引库里：重启后不用再往前翻几 MB
+    if not isinstance(at, (int, float)):
+        found = last_conversation_at(path, size)
+        at = min(mtime, found / 1000.0) if found else mtime
+        log_meta_put(path, "convAt", size, mtime, at)
     _CONV_AT_CACHE[path] = (size, mtime, at)
     return at
 
 
+_SCAN_CACHE = {}   # 对话记录路径 -> (文件指纹, 扫描前的跨轮状态, 结果)
+_SCAN_MISSING = object()
+
+
+def _scan_state(path):
+    """scan_transcript 读、写的跨轮状态（这几样一样、文件一样，扫出来就一样）"""
+    effort = _EFFORT.get(path, _SCAN_MISSING)
+    return (_TURN_FROM.get(path, _SCAN_MISSING), _CONTENT_AT.get(path, _SCAN_MISSING),
+            _OWN_MESSAGE.get(path, _SCAN_MISSING), dict(effort) if isinstance(effort, dict) else effort)
+
+
 def scan_transcript(path):
+    """scan_transcript_raw 加缓存：文件没变（大小、修改时间纳秒、inode）、跨轮状态也没变就直接给上次的结果副本，
+    不再每秒把每个会话记录末尾 160 KB 重读重解析一遍（20 个会话空闲时每秒 3.2 MB，12-15）。
+    有任何变化照旧完整读；带接口错误的不缓存（恢复时间可能按当前时间算）"""
+    if not path:
+        return _scan_transcript_raw(path)
+    try:
+        st = os.stat(path)
+        key = (st.st_size, st.st_mtime_ns, st.st_ino, st.st_dev)
+    except OSError:
+        _SCAN_CACHE.pop(path, None)
+        return _scan_transcript_raw(path)
+    state = _scan_state(path)
+    hit = _SCAN_CACHE.get(path)
+    if hit and hit[0] == key and hit[1] == state:
+        return copy.deepcopy(hit[2])
+    result = _scan_transcript_raw(path)
+    if result.get("error"):
+        _SCAN_CACHE.pop(path, None)
+    else:
+        if len(_SCAN_CACHE) > 1024:
+            _SCAN_CACHE.clear()
+        _SCAN_CACHE[path] = (key, state, copy.deepcopy(result))
+    return result
+
+
+def _scan_transcript_raw(path):
     """从 transcript 尾部读出「最后一句人话」「待处理的工具调用」和会话标题。
 
     返回 dict: message, messageUuid, pendingTool, pendingId, pendingBrief, title, customTitle, lastPrompt, mtime, turnFrom
@@ -1117,7 +1225,7 @@ def scan_transcript(path):
                     tool_id = block.get("id")
                     if isinstance(tool_id, str):
                         name = block.get("name") or "tool"
-                        pending[tool_id] = (name, tool_brief(name, block.get("input")))
+                        pending[tool_id] = (name, ask_brief(block.get("input")) if name == "AskUserQuestion" else tool_brief(name, block.get("input")))
             text_value = message_from_blocks(content)
             if text_value:
                 last_message = text_value
@@ -1226,8 +1334,10 @@ class UsageMeter:
         self.model = None
         self.cost = None
         self.cost_at = None
+        self._totals = None   # 各项合计：每秒都要报，记下来，来新行时清掉（长对话几千条，每秒重加一遍白耗，12-15）
 
     def feed(self, entry):
+        self._totals = None
         etype = entry.get("type")
         if etype == "cost-state":
             if isinstance(entry.get("totalCostUSD"), (int, float)):
@@ -1270,10 +1380,13 @@ class UsageMeter:
     def summary(self):
         if not self.messages and self.cost is None:
             return None
-        totals = [0, 0, 0, 0]
-        for counts in self.messages.values():
-            for index in range(4):
-                totals[index] += counts[index]
+        totals = self._totals
+        if totals is None:
+            totals = [0, 0, 0, 0]
+            for counts in self.messages.values():
+                for index in range(4):
+                    totals[index] += counts[index]
+            self._totals = totals
         return {
             "context": self.context,
             "window": context_window(self.model, self.context),
@@ -1540,16 +1653,9 @@ def title_line(raw):
 
 
 def find_title(path):
-    """尾部没读到标题时（比如最近几条带了大图），全文找最后一个标题（改过名的以改的为准）。每个会话只做一次。"""
-    found = {}
-    try:
-        with open(path, "rb") as handle:
-            for raw in handle:
-                hit = title_line(raw)
-                if hit:
-                    found[hit[1]] = hit[0]
-    except OSError:
-        pass
+    """全文最后一个标题（改过名的以改的为准）：尾部没读到标题时（比如最近几条带了大图）用。
+    从对话记录索引取（12-13）：只读新追加的部分，重启后也不用再翻整份"""
+    found = log_index(path, "title") or {}
     return found.get(True) or found.get(False)
 
 
@@ -1574,6 +1680,15 @@ def tab_names(session_id, transcript, scan):
 _TMUX_PANES = {}
 
 
+def _with_mode(effort, session_id, started_at):
+    """快照里的权限模式（effort.mode）换成会话现在真正的模式（见 bridge_mode）"""
+    recorded = (effort or {}).get("mode")
+    mode = bridge_mode(session_id, started_at, recorded)
+    if mode == recorded:
+        return effort
+    return dict(effort or {}, mode=mode)
+
+
 def snapshot_session(payload):
     session_id = payload.get("sessionId")
     cwd = payload.get("cwd") or ""
@@ -1590,7 +1705,8 @@ def snapshot_session(payload):
         _CUSTOM_TITLES[session_id] = scan["customTitle"]
     if scan["title"]:
         _TITLES[session_id] = scan["title"]
-    elif session_id not in _TITLES and session_id not in _TITLE_SCANNED and transcript:
+    elif session_id not in _TITLES and session_id not in _TITLE_SCANNED and transcript and transcript not in _LOG_BUILDING:
+        # 开机补建索引时正由子进程建着的先不找（log_index 会等它建完，最多 10 分钟，主循环不能等）：建好后下一轮再找
         _TITLE_SCANNED.add(session_id)
         found = find_title(transcript)
         if found:
@@ -1603,6 +1719,9 @@ def snapshot_session(payload):
     message = scan["message"]
     # 在等确认、记录里却没有这次调用：从 mod 那里补（见 bridge_ask）
     ask = bridge_ask(session_id, payload.get("startedAt")) if (waiting_for or needs) and not pending_tool else None
+    if not ask and (waiting_for or needs) and not pending_tool:
+        # 没有 mod（用户关了后台送达、或会话启动时还没装）：后台会话、tmux、Windows 控制台里的从终端画面上认（见 screen_ask）
+        ask = screen_ask(payload.get("pid"), console=entrypoint != "claude-vscode")
     if ask:
         held = ask_item(session_id, ask, transcript)
         pending_tool, pending_id = held["name"], held["toolId"]
@@ -1610,8 +1729,18 @@ def snapshot_session(payload):
         first = questions[0] if isinstance(questions, list) and questions and isinstance(questions[0], dict) else {}
         if isinstance(first.get("question"), str) and first["question"].strip():
             waiting_for = first["question"].strip()
+        elif held["name"] not in ("AskUserQuestion", "ExitPlanMode") and held.get("brief") and held["brief"] != held["name"]:
+            # 权限确认：原因写成要做什么（「Bash: rm -rf build」），不是笼统的「需要输入」，列表、卡片、提醒一看就知道
+            waiting_for = held["brief"]
     else:
         _ASK_ITEMS.pop(session_id, None)
+        # 记录里有这次调用（VS Code 里的会话、老版 Claude Code）：Claude Code 只报笼统的「需要输入 / 请求权限确认」时，
+        # 原因换成这次调用要做什么（问句、「Bash: touch a.txt」），列表、推送提醒一看就知道（12-11 插件矩阵测出）
+        if pending_tool and waiting_for in ("需要输入", "请求权限确认", "等待确认", "等待批准") and scan["pendingBrief"] \
+                and scan["pendingBrief"] != pending_tool:
+            waiting_for = scan["pendingBrief"]
+        if not (waiting_for or needs):
+            screen_forget(payload.get("pid"), console=entrypoint != "claude-vscode")
 
     if waiting_for:
         activity, reason = "waiting", waiting_for
@@ -1659,7 +1788,7 @@ def snapshot_session(payload):
         "messageUuid": scan["messageUuid"],
         "turnFrom": scan.get("turnFrom"),
         "error": scan.get("error") if activity == "idle" else None,
-        "effort": scan.get("effort"),
+        "effort": _with_mode(scan.get("effort"), session_id, payload.get("startedAt")),
         "subagents": subagent_count(transcript),
         "pendingTool": pending_tool,
         "pendingId": pending_id,
@@ -1675,6 +1804,8 @@ def snapshot_session(payload):
         "transcriptUpdatedAt": int(updated * 1000) if updated else None,
         # 这个 claude 进程加载了后台送达 mod：发消息、中断、确认、回答提问不用切到 VS Code（见 bridge_send）
         "bridge": bool(bridge_alive(session_id, payload.get("startedAt"))),
+        # 在等确认、却拿不出确认的内容（各端只能画「需要确认」的通用卡片）：为什么，各端照它提醒到电脑上处理（见 ask_hidden）
+        "askHidden": ask_hidden(session_id, payload) if activity == "waiting" and not pending_tool else None,
         # 排队等 Claude 读的话（见 bridge_queue）；None = mod 是老版本、改不了
         "queue": bridge_queue(session_id, payload.get("startedAt")),
     }
@@ -1689,6 +1820,7 @@ def signature(snap):
         snap.get("activityText"), (snap.get("usage") or {}).get("context"), (snap.get("usage") or {}).get("cost"),
         snap.get("terminals"), (snap.get("stage") or {}).get("step"), (snap.get("stage") or {}).get("label"),
         (snap.get("stage") or {}).get("total"), (snap.get("stage") or {}).get("note"),
+        (snap.get("doing") or {}).get("tool"),
         (snap.get("goal") or {}).get("text"), (snap.get("goal") or {}).get("state"), (snap.get("goal") or {}).get("checks"),
         (snap.get("goal") or {}).get("note"), (snap.get("goal") or {}).get("tokens"),
         snap.get("bridge"), json.dumps(snap.get("queue"), ensure_ascii=False),
@@ -2175,45 +2307,29 @@ class PeerBook:
 
 
 PEERS = PeerBook()
-_PEER_SCAN = {}    # 对话记录路径 -> 已经扫到的字节数（补齐往来时只读新增的部分）
+_PEER_SCAN = {}    # 对话记录路径 -> 已经交给 PEERS 的往来条数（索引里新多出来的才交）
 
 
 def peer_scan(since_ms):
-    """翻对话记录补齐某时间以来的往来（Kiteline 刚连上、协作图要看今天的）：只看这段时间里改过的记录，只解析带往来的行"""
+    """翻对话记录补齐某时间以来的往来（Kiteline 刚连上、协作图要看今天的）：只看这段时间里改过的记录。
+    往来从对话记录索引取（12-13）：重启后不用再把今天的记录从头读一遍"""
     since_s = since_ms / 1000.0
     for path in globlib.glob(os.path.join(PROJECTS_DIR, "*", "*.jsonl")):
         if os.path.basename(os.path.dirname(path)) in DESK_AGENT_FOLDERS:
             continue   # 工单模式的 AI 客服会话
         try:
-            stat = os.stat(path)
+            if os.stat(path).st_mtime < since_s:
+                continue
         except OSError:
             continue
-        if stat.st_mtime < since_s:
-            continue
-        start = _PEER_SCAN.get(path, 0)
-        if start > stat.st_size:
-            start = 0    # 记录被重写了
-        if start == stat.st_size:
-            continue
-        sid = os.path.basename(path)[:-len(".jsonl")]
-        items, done = [], 0
-        try:
-            # 一行一行读：头一次要从文件开头翻，大的记录有几百 MB，整个读进来再切行内存要顶到文件的两三倍
-            with open(path, "rb") as handle:
-                handle.seek(start)
-                for raw in handle:
-                    if not raw.endswith(b"\n"):
-                        break                # 最后一行可能还没写完：留到下次
-                    done += len(raw)
-                    if b"SendMessage" not in raw and b'"peer"' not in raw and b"msg_id" not in raw:
-                        continue
-                    entry = parse_line(raw[:-1])
-                    if entry is not None:
-                        items.extend(normalize_line(0, entry))
-        except OSError:
-            pass
-        _PEER_SCAN[path] = start + done
+        found = (log_index(path, "peer") or {}).get("items") or []
+        done = _PEER_SCAN.get(path, 0)
+        if done > len(found):
+            done = 0    # 记录被改写、索引重建了
+        _PEER_SCAN[path] = len(found)
+        items = [dict(item) for item in found[done:]]
         if items:
+            sid = os.path.basename(path)[:-len(".jsonl")]
             PEERS.observe(sid, items)
             if sid not in _TITLES and sid not in PEERS.titles:
                 meta = session_meta(path) or {}
@@ -4412,10 +4528,13 @@ $AB --session "$S" --cdp 9339 screenshot /tmp/page.png
 ## iOS 模拟器、安卓模拟器：经 Kiteline 申请
 
 模拟器很吃内存（iOS 约 1.5 GB、安卓约 3 GB），由 Kiteline 统一调度：同时开着的有上限，满了或内存不够会**排队**（命令会等，不是出错），
-闲置、会话结束会自动关。**不要自己 `xcrun simctl boot`、`emulator -avd` 开新的**，也不要新建模拟器。
+闲置、会话结束会自动关。**不要自己 `xcrun simctl boot`、`emulator -avd` 开新的**。
+**不要新建模拟器（`simctl create`、新 AVD），也不要给项目单独建一台**：不同项目的 App 可以装在同一台模拟器上，互不影响。
+要哪种机型就用 `--model` 按机型要，Kiteline 会把同机型里已有的那一台给你（各项目共用，被占着就排队等）；
+只有必须是某一台（上面有别处拿不到的数据）时才用 `--name`。
 
 ```bash
-D=$({{cmd}} device acquire --kind ios)       # 或 --kind android；要指定哪台加 --name "iPhone 17 Pro" / AVD 名
+D=$({{cmd}} device acquire --kind ios)       # 或 --kind android；要别的机型加 --model ipad / --model "iPhone 18 Pro Max"（按机型复用已有的）
 echo "$D"                                      # {"kind": "ios", "id": "<UDID 或 emulator-5556>", "name": …}
 ID=$(echo "$D" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
 xcrun simctl install "$ID" Build/App.app && xcrun simctl launch "$ID" com.example.app     # iOS
@@ -4427,6 +4546,7 @@ adb -s "$ID" install app.apk && adb -s "$ID" shell am start -n com.example/.Main
 - 点、滑、截屏、读界面元素推荐用成熟的工具：mobile-mcp（iOS + 安卓）、XcodeBuildMCP / AXe（iOS）、adb（安卓），
   操作的都是你申请到的那台（用上面的 id）。
 - `{{cmd}} device status` 看开着哪几台、谁在用、上限和排队；`{{cmd}} device list` 看有哪些能用。
+- `{{cmd}} device fleet` 看 Kiteline 连着的**每台电脑**上有什么：浏览器和版本、各个模拟器和系统版本、开没开、谁在用、用过几次、现在还能不能再开一台（`canOpen`）。**这台电脑上没有要用的模拟器时，先看这个：别的电脑上已经有的，就到那台去用（`host` 是它的 ssh 地址，在那台上同样 `device acquire`），不要在这台另装 Xcode / Android SDK / 系统镜像。** 几台电脑都有时，用 `prefer.ios` / `prefer.android` 指的那台：它是有这类模拟器、还能再开的电脑里剩余性能最多的（`spare` = 可用内存 × CPU 空闲比例，清单也按它从多到少排）；`prefer` 里 `canOpen` 是 false 表示每台都满了，到那台排队。
 
 ## 其他
 
@@ -4516,6 +4636,9 @@ SKILLS_BUILTIN = {
     # 各家 agent 读技能的目录（当前用户的）；when：这个目录在，说明这台电脑装了这家；unless：这个在就不用另装（别家已经读到）
     "targets": [
         {"agent": "claude-code", "dir": "~/.claude/skills", "when": "~/.claude"},          # OpenCode 也读这里
+        # 自己设了 CLAUDE_CONFIG_DIR 的：Claude Code 从那里读技能（12-11 插件矩阵测出来，原来只装 ~/.claude/skills，读不到）。
+        # 没设时 $CLAUDE_CONFIG_DIR 原样留着、目录不存在就跳过；和上一条是同一个目录时只装一次
+        {"agent": "claude-code", "dir": "$CLAUDE_CONFIG_DIR/skills", "when": "$CLAUDE_CONFIG_DIR"},
         {"agent": "codex", "dir": "$CODEX_HOME/skills", "when": "$CODEX_HOME"},
         {"agent": "deepseek-harness", "dir": "$DSH_HOME/skills", "when": "$DSH_HOME"},
         {"agent": "qwen-code", "dir": "~/.qwen/skills", "when": "~/.qwen"},
@@ -4535,9 +4658,178 @@ SKILLS_BUILTIN = {
 
 
 def skills_enabled():
-    """电脑端带来的开着的技能 id；没带 CCPULSE_SKILLS 返回 None（不动技能）"""
+    """开着的技能 id；没带 CCPULSE_SKILLS 返回 None（不动技能）。
+    电脑端带了各项的修改时间（CCPULSE_SKILLS_AT）时，按这台电脑上存的每项最新设置来（见 skill_settings_merge）"""
     raw = os.environ.get("CCPULSE_SKILLS")
-    return None if raw is None else set(filter(None, (part.strip() for part in raw.split(","))))
+    if raw is None:
+        return None
+    ids = set(filter(None, (part.strip() for part in raw.split(","))))
+    at_raw = os.environ.get("CCPULSE_SKILLS_AT")
+    if at_raw is None:
+        # 老电脑端、测试：照带来的装；但新版电脑端明确改过的项按存的来（见 skill_settings_follow_stored）
+        try:
+            return skill_settings_follow_stored(ids)
+        except Exception as exc:  # noqa
+            log("读技能设置出错：%r" % exc)
+            return ids
+    try:
+        return skill_settings_merge(ids, at_raw)
+    except Exception as exc:  # noqa  存档读写出错也不能让技能全没了
+        log("合并技能设置出错：%r" % exc)
+        return ids
+
+
+# 技能开关以最后改的为准（12-12）：几台电脑端连着同一台电脑时各带各的设置，原来各按各的装 / 删，开着的那台装上、
+# 关着的那台一连上就删掉，来回打架（每删一次、装一次，Claude Code 都给所有开着的会话发一条插件重载通知）。
+# 现在电脑端给每项带上修改时间（CCPULSE_SKILLS_AT=images:<毫秒>,git:<毫秒>…，没改过的项不写 = 0），这台电脑上存一份每项最新的
+# （skill-settings.json），装 / 删一律按存的这份：带来的比存的新才覆盖，一样新或更旧都按存的。存的和电脑端带来的不一样时
+# 发 skill_settings 事件，电脑端把自己的设置改成这份（带上存的修改时间，不会反过来再顶回去）。
+SKILL_SETTINGS_FILE = os.path.join(DATA_DIR, "skill-settings.json")
+SKILL_SETTING_KEYS = ("skills", "playwright", "todos", "stages", "bridge", "usage", "images", "compact", "git")
+_SKILL_KNOWN_IDS = {"screenshots", "terminal", "browser", "playwright", "todos", "stages", "images", "git", "nobridge", "nousage"}
+_SKILL_LOCK = threading.Lock()
+_SKILL_CACHE = {"key": None, "ids": None, "push": None}
+_SKILL_SENT = [None]   # 上次发给电脑端的 skill_settings（一样的不重发）
+_SKILL_SYNCED = [None]   # 上次照着装 / 删时存档的修改时间（skill_settings_changed 比它；别处读设置会刷新缓存，不能拿缓存比）
+
+
+def _skill_values(ids):
+    """技能 id → 每项开关的值（compact 是自动整理的窗口，0 = 不设）"""
+    compact = 0
+    for part in ids:
+        if part.startswith("compact:"):
+            try:
+                compact = int(part.split(":", 1)[1])
+            except ValueError:
+                pass
+    return {"skills": "screenshots" in ids, "playwright": "playwright" in ids, "todos": "todos" in ids, "stages": "stages" in ids,
+            "bridge": "nobridge" not in ids, "usage": "nousage" not in ids, "images": "images" in ids, "compact": compact, "git": "git" in ids}
+
+
+def _skill_ids(values, extra=()):
+    """每项开关的值 → 技能 id（extra：电脑端带来、这里不认识的 id，原样留着）"""
+    ids = set(extra)
+    if values.get("skills"):
+        ids |= {"screenshots", "terminal", "browser"}
+    for key in ("playwright", "todos", "stages", "images", "git"):
+        if values.get(key):
+            ids.add(key)
+    if not values.get("bridge", True):
+        ids.add("nobridge")
+    if not values.get("usage", True):
+        ids.add("nousage")
+    if values.get("compact"):
+        ids.add("compact:%d" % int(values["compact"]))
+    return ids
+
+
+def _skill_times(at_raw):
+    out = {}
+    for part in str(at_raw or "").split(","):
+        name, _, value = part.strip().partition(":")
+        if name in SKILL_SETTING_KEYS:
+            try:
+                out[name] = int(float(value))
+            except ValueError:
+                pass
+    return out
+
+
+def _skill_value_ok(name, value):
+    return isinstance(value, int) and not isinstance(value, bool) if name == "compact" else isinstance(value, bool)
+
+
+def skill_settings_follow_stored(ids):
+    """老电脑端（不带 CCPULSE_SKILLS_AT）：新版电脑端明确改过的项（存的修改时间 > 0）按存的来，其余照它带来的；不改存档。
+    12-16：.11 上没更新的 Linux 版 Kiteline 没开「图片先缩小」、也不带修改时间，用户 Mac 开着，两个 watcher 每几分钟一装一删，
+    Claude Code 给开着的会话刷「kiteline-lean: hooks.json changed」。只有老电脑端连着时存档里都是 0，照旧按它的设置走"""
+    try:
+        stored = json.loads(read_text(SKILL_SETTINGS_FILE) or "{}").get("items")
+    except (ValueError, AttributeError):
+        stored = None
+    if not isinstance(stored, dict):
+        return ids
+    values = _skill_values(ids)
+    follow = False
+    for name in SKILL_SETTING_KEYS:
+        row = stored.get(name)
+        if isinstance(row, dict) and isinstance(row.get("at"), int) and row["at"] > 0 and _skill_value_ok(name, row.get("value")):
+            follow = follow or values[name] != row["value"]
+            values[name] = row["value"]
+    if not follow:
+        return ids
+    return _skill_ids(values, (i for i in ids if i not in _SKILL_KNOWN_IDS and not i.startswith("compact:")))
+
+
+def skill_settings_merge(ids, at_raw):
+    """电脑端带来的（ids + 各项修改时间）和这台电脑上存的合并：每项谁的修改时间新用谁，存回去；返回该装的技能 id"""
+    times = _skill_times(at_raw)
+    try:
+        mtime = os.stat(SKILL_SETTINGS_FILE).st_mtime_ns
+    except OSError:
+        mtime = None
+    key = (frozenset(ids), str(at_raw), mtime)
+    with _SKILL_LOCK:
+        if _SKILL_CACHE["key"] == key:
+            return set(_SKILL_CACHE["ids"])
+        incoming = _skill_values(ids)
+        try:
+            stored = json.loads(read_text(SKILL_SETTINGS_FILE) or "{}").get("items")
+        except (ValueError, AttributeError):
+            stored = None
+        stored = stored if isinstance(stored, dict) else {}
+        changed = False
+        for name in SKILL_SETTING_KEYS:
+            row = stored.get(name)
+            valid = isinstance(row, dict) and _skill_value_ok(name, row.get("value")) and isinstance(row.get("at"), int)
+            if not valid or times.get(name, 0) > row["at"]:
+                stored[name] = {"value": incoming[name], "at": times.get(name, 0)}
+                changed = True
+        if changed:
+            try:
+                os.makedirs(os.path.dirname(SKILL_SETTINGS_FILE), exist_ok=True)
+                tmp = "%s.%d.tmp" % (SKILL_SETTINGS_FILE, os.getpid())
+                with open(tmp, "w", encoding="utf-8") as handle:
+                    json.dump({"items": {n: stored[n] for n in SKILL_SETTING_KEYS}}, handle, ensure_ascii=False, indent=1)
+                replace_file(tmp, SKILL_SETTINGS_FILE)
+                mtime = os.stat(SKILL_SETTINGS_FILE).st_mtime_ns
+            except OSError as exc:
+                log("存技能设置失败：%s" % exc)
+        values = {n: stored[n]["value"] for n in SKILL_SETTING_KEYS}
+        result = _skill_ids(values, (i for i in ids if i not in _SKILL_KNOWN_IDS and not i.startswith("compact:")))
+        # 存的和电脑端带来的不一样（别的电脑端改得更晚）：告诉电脑端照这份改
+        push = {n: dict(stored[n]) for n in SKILL_SETTING_KEYS if stored[n]["value"] != incoming[n]}
+        _SKILL_CACHE.update(key=(frozenset(ids), str(at_raw), mtime), ids=set(result), push=push)
+        return result
+
+
+def skill_settings_push():
+    """电脑端该改成的设置 {项: {value, at}}（和它带来的一样就是空）"""
+    if os.environ.get("CCPULSE_SKILLS") is None or os.environ.get("CCPULSE_SKILLS_AT") is None:
+        return {}
+    skills_enabled()
+    return dict(_SKILL_CACHE.get("push") or {})
+
+
+def skill_settings_changed():
+    """存档被别的 watcher（别的电脑端连上的）改过了：主循环见到就马上照着重装，不等定时"""
+    if os.environ.get("CCPULSE_SKILLS_AT") is None:
+        return False
+    try:
+        mtime = os.stat(SKILL_SETTINGS_FILE).st_mtime_ns
+    except OSError:
+        return False
+    return _SKILL_SYNCED[0] is not None and _SKILL_SYNCED[0] != mtime
+
+
+def emit_skill_settings():
+    """存的设置比电脑端的新：发 skill_settings 让它改（同样内容只发一次）"""
+    push = skill_settings_push()
+    if push and push != _SKILL_SENT[0]:
+        _SKILL_SENT[0] = push
+        emit({"event": "skill_settings", "items": push})
+    elif not push:
+        _SKILL_SENT[0] = None
 
 
 def _version_key(text):
@@ -4629,7 +4921,7 @@ def sync_skills(enabled=None, data=None):
                         os.makedirs(folder, exist_ok=True)
                         with open(path + ".tmp", "w", encoding="utf-8", newline="\n") as handle:
                             handle.write(text)
-                        os.replace(path + ".tmp", path)
+                        replace_file(path + ".tmp", path)
                         result["installed"].append(path)
                 elif current and skill["marker"] in current:
                     shutil.rmtree(folder, ignore_errors=True)
@@ -4654,6 +4946,14 @@ def sync_skills(enabled=None, data=None):
         log("已安装技能：%s" % path)
     for path in result["removed"]:
         log("已移除技能：%s" % path)
+    try:
+        _SKILL_SYNCED[0] = os.stat(SKILL_SETTINGS_FILE).st_mtime_ns if os.path.exists(SKILL_SETTINGS_FILE) else None
+    except OSError:
+        pass
+    try:
+        result["settings"] = skill_settings_push()   # 电脑端该改成的设置（别的电脑端改得更晚，见 skill_settings_merge）
+    except Exception as exc:  # noqa
+        log("取技能设置出错：%r" % exc)
     return result
 
 
@@ -4938,6 +5238,27 @@ def lean_dir(root=None):
     return os.path.join(root or claude_config_dir(), "kiteline", "lean")
 
 
+def _lean_keep_command(root, command):
+    """装着的 mod 里的缩图命令还能用、而且除了这条命令和这份一模一样，就沿用它，不改写（12-16：同一台电脑上两个 watcher
+    用的 Python 不同——电脑端自带的和系统的——找到的缩图命令不同，几分钟一换，Claude Code 每换一次给会话发一条插件重载通知）"""
+    try:
+        text = read_text(os.path.join(root, "skills", LEAN_MOD_NAME, "hooks", "register.ts")) or ""
+        found = re.search(r"^const RESIZE: readonly string\[\] = (.+)$", text, re.M)
+        if not found:
+            return command
+        existing = json.loads(found.group(1))
+        if not isinstance(existing, list) or existing == command or not existing or not all(isinstance(p, str) for p in existing):
+            return command
+        program = existing[0]
+        if not (os.path.isfile(program) and os.access(program, os.X_OK)):
+            return command
+        if lean_mod_files(existing).get("hooks/register.ts") != text:
+            return command   # 模板变了（新版本）：照新的写
+        return existing
+    except Exception:  # noqa
+        return command
+
+
 def sync_lean_mod(root=None, enabled=None):
     """「图片先缩小」开着就装 mod，关了（或这台电脑没有能缩图的工具）按标记删掉；规矩同 sync_limits_mod。返回 True = 装着"""
     if enabled is None:
@@ -4948,6 +5269,7 @@ def sync_lean_mod(root=None, enabled=None):
     root = root or claude_config_dir()
     command = lean_resize_command(os.path.join(root, "skills", LEAN_MOD_NAME)) if enabled else None
     if enabled and command:
+        command = _lean_keep_command(root, command)
         return _sync_mod(root, LEAN_MOD_NAME, LEAN_MOD_MARKER, lean_mod_files(command), "图片缩小插件")
     if enabled:
         log("这台电脑上没有能缩图的工具（Mac 要 sips，Windows 要 PowerShell，Linux 要 Pillow 或 ImageMagick），图片不缩小")
@@ -5074,13 +5396,13 @@ def sync_compact_window(root=None, target=None):
                 handle.write(json.dumps(settings, ensure_ascii=False, indent=2) + "\n")
             if os.path.exists(path):
                 shutil.copymode(path, path + ".kiteline-tmp")
-            os.replace(path + ".kiteline-tmp", path)
+            replace_file(path + ".kiteline-tmp", path)
             log("自动整理上下文：autoCompactWindow %s → %s（%s）" % (current, settings.get("autoCompactWindow"), path))
         if target:
             os.makedirs(os.path.dirname(note_path), exist_ok=True)
             with open(note_path + ".tmp", "w", encoding="utf-8", newline="\n") as handle:
                 handle.write(json.dumps(note, ensure_ascii=False))
-            os.replace(note_path + ".tmp", note_path)
+            replace_file(note_path + ".tmp", note_path)
         elif os.path.exists(note_path):
             os.remove(note_path)
     except OSError as exc:
@@ -5124,7 +5446,7 @@ def _sync_mod(root, name, marker, files, label):
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path + ".tmp", "w", encoding="utf-8", newline="\n") as handle:
                 handle.write(text)
-            os.replace(path + ".tmp", path)
+            replace_file(path + ".tmp", path)
             changed = True
         except OSError as exc:
             log("装%s失败：%s" % (label, exc))
@@ -5198,18 +5520,33 @@ const settle: { command: string; args: string }[] = []
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
 // 正在生成的那一块（主对话最新的一块文字 / 思考），写进 <会话>.live.json，Kiteline 在对话页上一个字一个字地显示（v7）。
 // 对话记录要等一整块说完才写，长回复在手机、电脑的对话页上要等很久才一下子出来，终端里却早就在逐字出了（11-24）。
-// 只留最新一块：上一块说完就进了记录，开始调工具或这次请求结束就清空（写 {}）
-const live = { step: '', block: -1, kind: '', text: '', dirty: false }
+// 正在说的一块放最外层；说完的块在 done 里留 LIVE_DONE_MS 再撤（v11）：有的模型整段回复（思考、正文、工具调用）是说完那一刻
+// 一起交过来的，前后不到 0.2 秒，以前正文刚到就被后面的工具调用清空、一次都没写出去（12-14 实测）。到多少写多少，不加工
+// first / pieces：这一块第一段到的时刻、来了几段；说完时记成 ms（从第一段到说完）、pieces，看上游是边生成边给还是一次给完
+const live = { step: '', block: -1, kind: '', text: '', dirty: false, first: 0, pieces: 0 }
+const liveDone: { step: string; block: number; kind: string; text: string; at: number; ms: number; pieces: number }[] = []
+const LIVE_DONE_MS = 2000
 let liveWriting = false
 const flushLive = ($: any) => {
+  const now = performance.now()   // 只比先后，不用墙上的钟
+  while (liveDone.length && now - liveDone[0].at > LIVE_DONE_MS) {
+    liveDone.shift()
+    live.dirty = true
+  }
   if (!live.dirty || liveWriting || !dir || !sid) return
   live.dirty = false
   liveWriting = true
-  const body = JSON.stringify(live.kind ? { step: live.step, block: live.block, kind: live.kind, text: live.text } : {})
+  const body = JSON.stringify({
+    ...(live.kind ? { step: live.step, block: live.block, kind: live.kind, text: live.text } : {}),
+    ...(liveDone.length ? { done: liveDone.map(b => ({ step: b.step, block: b.block, kind: b.kind, text: b.text, ms: b.ms, pieces: b.pieces })) } : {}) })
   void Promise.resolve($.fs.write(`${dir}/${sid}.live.json`, body)).catch(() => undefined).then(() => { liveWriting = false })
 }
 const endLive = () => {
   if (!live.kind) return
+  const at = performance.now()
+  if (live.text) liveDone.push({ step: live.step, block: live.block, kind: live.kind, text: live.text, at,
+    ms: Math.round(at - live.first), pieces: live.pieces })
+  if (liveDone.length > 8) liveDone.shift()
   live.kind = ''
   live.text = ''
   live.dirty = true
@@ -5320,7 +5657,37 @@ const publish = ($: any) => {
 const canon = (value: unknown): string => JSON.stringify(value, (_, x) =>
   x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => a < b ? -1 : 1)) : x)
 
+// 现在的权限模式（v12）写进 <会话>.mode.json（{mode, at}），变了才写。对话记录只在你说话时带上模式：在 VS Code 里批准计划时选了
+// 自动模式、或在模式菜单里切换，记录里一直还是旧的，Kiteline 显示的和 VS Code 对不上（12-14）。
+// 提交消息、工具跑完、一轮结束、确认请求这几个钩子的输入里都有 permission_mode（2.1.346 实测），只记主对话的（子 agent 不算）
+let modeNow = ''
+const noteMode = async ($: any, e: unknown) => {
+  const x = e as { permission_mode?: unknown; agent_id?: unknown }
+  if (!dir || !sid || typeof x.permission_mode !== 'string' || !x.permission_mode || x.agent_id) return
+  if (x.permission_mode === modeNow) return
+  modeNow = x.permission_mode
+  await Promise.resolve($.fs.write(`${dir}/${sid}.mode.json`, JSON.stringify({ mode: modeNow, at: await $.clock.now() }))).catch(() => undefined)
+}
+
+// 「允许，且本会话不再询问」放行哪些（v12）。以前把 Claude Code 的建议全盘照收：对 touch 这类命令它建议的是「加目录 + 本会话切到自动接受编辑」，
+// 点一下会话的权限模式就被悄悄改了（12-14 测出）。现在照终端里第二项的做法：命令只放行这一类（「touch *」），不切模式；
+// 建议里本来就有放行规则的照用。改文件类的第二项本来就是「本会话允许所有编辑」（切到自动接受编辑），照旧
+const EDIT_TOOLS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit']
+const sessionRules = (tool: string, input: unknown, suggestions: readonly any[]): any[] => {
+  const keep = suggestions.filter(rule => rule?.type !== 'setMode' || EDIT_TOOLS.includes(tool))
+    .map(rule => ({ ...rule, destination: 'session' as const }))
+  if (tool !== 'Bash' || keep.some(rule => rule?.type === 'addRules')) return keep
+  // 没给放行规则：取命令开头那个词（只认单条简单命令；带管道、分号、&&、替换这类的不自己拼规则，只放行这一次）
+  const command = String((input as { command?: unknown })?.command ?? '').trim()
+  const head = /^([A-Za-z0-9_./-]+)(?:\\s|$)/.exec(command)
+  if (!head || /[;&|`$()<>\\n]/.test(command)) return keep
+  return [...keep, { type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: `${head[1]}:*` }], behavior: 'allow', destination: 'session' }]
+}
+
 export const register: Register = on => {
+  on('classic.UserPromptSubmit', async ($, e, next) => { await noteMode($, e); return next(e) }).catch(($, e, next) => next(e))
+  on('classic.PostToolUse', async ($, e, next) => { await noteMode($, e); return next(e) }).catch(($, e, next) => next(e))
+  on('classic.Stop', async ($, e, next) => { await noteMode($, e); return next(e) }).catch(($, e, next) => next(e))
   on('turn.start', ($, e, next) => {
     if (e.agentId === undefined) turn = e.turnId
     return next(e)
@@ -5373,12 +5740,16 @@ export const register: Register = on => {
       for await (const c of stream) {
         if (c.kind === 'text' || c.kind === 'thinking') {
           if (live.step !== step || live.block !== c.index || live.kind !== c.kind) {
+            endLive()   // 上一块（比如思考）说完了：留进 done，别被下一块盖掉
             live.step = step
             live.block = c.index
             live.kind = c.kind
             live.text = ''
+            live.first = performance.now()
+            live.pieces = 0
           }
           live.text += c.text
+          live.pieces += 1
           live.dirty = true
         } else if (c.kind === 'tool') {
           endLive()
@@ -5406,6 +5777,7 @@ export const register: Register = on => {
   // 钩子自己的时间上限 10 秒，子进程在跑时不计：挂一个休眠的子进程等着，答了就收掉
   on('classic.PermissionRequest', async ($, e, next) => {
     if (!dir) return next(e)
+    await noteMode($, e)
     let wake: (item: Item | null) => void = () => {}
     const answered = new Promise<Item | null>(resolve => { wake = resolve })
     const waiter: Waiter = { agent: e.agent_id ?? '', tool: e.tool_name, key: canon(e.tool_input), wake: item => wake(item),
@@ -5427,11 +5799,13 @@ export const register: Register = on => {
       const input = e.tool_input as Record<string, unknown>
       return { decision: { behavior: 'allow', updatedInput: { ...input, answers: item.answers ?? {} } } }
     }
-    if (item.decision === 'allow') return { decision: { behavior: 'allow' } }
+    // 允许时原样带上参数（updatedInput）：新版 Claude Code（2.1.345 / 346 实测）对计划框（ExitPlanMode）不认不带参数的「允许」，
+    // 框原样留着、还在计划模式，电脑上点「批准执行」没反应（12-14）。带上之后和在电脑上选第一项一样：退出计划模式，
+    // 回到进计划之前的模式（自动模式进的就回自动模式）。别的确认带上同样的参数也照常放行
+    if (item.decision === 'allow') return { decision: { behavior: 'allow', updatedInput: e.tool_input } }
     if (item.decision === 'allow_session') {
-      // 手机上的按钮是「本会话不再询问」：Claude 建议的规则只记在这次会话里，不写进项目设置
-      const rules = (e.permission_suggestions ?? []).map(rule => ({ ...rule, destination: 'session' as const }))
-      return { decision: { behavior: 'allow', updatedPermissions: rules } }
+      // 手机上的按钮是「允许，且本会话不再询问」：Claude 建议的规则只记在这次会话里，不写进项目设置
+      return { decision: { behavior: 'allow', updatedInput: e.tool_input, updatedPermissions: sessionRules(e.tool_name, e.tool_input, e.permission_suggestions ?? []) } }
     }
     return { decision: { behavior: 'deny', message: 'The user declined this from Kiteline on their phone.', interrupt: true } }
   }).catch(($, e, next) => next(e))
@@ -5478,13 +5852,15 @@ export const register: Register = on => {
     // v8：这一轮做完一次只交一句，其余留在排队列表里（flushIdle）
     // v9：指令一拿到先写 taken 回执
     // v10：空闲时交出去、Claude Code 收下却一直没开始处理的回 stalled（见 unsettled）
-    await $.fs.write(`${dir}/${sid}.alive`, JSON.stringify({ at: startedAt, v: 10 }))
+    // v11：说完的块在 live.json 的 done 里留一会儿，整段一起到的回复不再丢（见 live）
+    // v12：允许时带上 updatedInput（新版 Claude Code 对计划框不认裸的「允许」，见 PermissionRequest）；现在的权限模式写进 mode.json（见 noteMode）
+    await $.fs.write(`${dir}/${sid}.alive`, JSON.stringify({ at: startedAt, v: 12 }))
     // 上一个进程没清掉的不算
     live.dirty = true
     publishQueue($)
     if (ticking) return started
     ticking = true
-    $.clock.every(200, () => flushLive($))
+    $.clock.every(100, () => flushLive($))
     let busy = false
     $.clock.every(400, async () => {
       if (busy || !sid) return
@@ -5647,7 +6023,7 @@ def bridge_tidy(folder=None, now=None):
         return
     for name in names:
         path = os.path.join(folder, name)
-        keep = 30 * 86400 if name.endswith((".alive", ".asks.json")) else 3600
+        keep = 30 * 86400 if name.endswith((".alive", ".asks.json", ".mode.json")) else 3600
         try:
             if now - os.path.getmtime(path) > keep:
                 os.remove(path)
@@ -5655,10 +6031,28 @@ def bridge_tidy(folder=None, now=None):
             pass
 
 
+def ask_hidden(session_id, payload):
+    """会话在等确认、手机上却拿不出确认的内容时，说明为什么（快照 askHidden，各端提醒用户回到电脑上处理）：
+    off = 用户在设置里关了后台送达插件；stale = 插件装着，但这个会话启动时还没装上（插件只在会话启动时加载，12-11 用户遇到）；
+    unknown = 别的原因（比如在普通终端窗口里运行、读不到画面）"""
+    skills = skills_enabled()
+    if skills is not None and "nobridge" in skills:
+        return "off"
+    if os.path.isdir(os.path.join(claude_config_dir(), "skills", BRIDGE_MOD_NAME)) \
+            and not bridge_alive(session_id, payload.get("startedAt")):
+        return "stale"
+    return "unknown"
+
+
 def bridge_alive(session_id, started_at):
     """这个会话现在的 claude 进程加载了 mod 没有：mod 在会话开始时写 <会话>.alive（毫秒时刻），不早于进程启动就算。
-    恢复会话（新进程、同一会话 id）时旧进程留下的 alive 早于新进程启动，不算"""
+    恢复会话（新进程、同一会话 id）时旧进程留下的 alive 早于新进程启动，不算。
+    mod 文件夹已经删了（用户在设置里关掉后台送达插件）也不算：Claude Code 看到文件没了当场卸载 mod
+    （画面上「kiteline: hooks.json changed — … unloaded」），alive 还留着，以前照旧当它在，手机发的话先交给不存在的 mod、
+    提问框只等 mod 来写，卡片一直不出来（12-11 插件矩阵 drop 场景测出）"""
     if not session_id:
+        return False
+    if not os.path.isdir(os.path.join(claude_config_dir(), "skills", BRIDGE_MOD_NAME)):
         return False
     path = os.path.join(bridge_dir(), "%s.alive" % session_id)
     try:
@@ -5700,9 +6094,10 @@ def bridge_queue(session_id, started_at):
     return _BRIDGE_QUEUES[session_id]
 
 
-LIVE_TICK = 0.25      # 多久看一次正在生成的文字
+LIVE_TICK = 0.15      # 多久看一次正在生成的文字（插件 0.1 秒写一次）
 LIVE_STALE = 90.0     # 这么久没变化（进程没了、卡住）就当说完了
 LIVE_FULL_EVERY = 3.0 # 中途打开对话页的客户端只认整段：隔这么久发一次整段，其余只发新增的
+LIVE_DONE_FRESH = 10.0  # 说完的块（done）只认这么新的文件：进程没了留下的旧文件不再拿出来显示
 
 
 class LiveTap:
@@ -5748,26 +6143,41 @@ class LiveTap:
             st = self.state.setdefault(sid, {"id": None})
             st["sig"] = sig
             fresh = isinstance(data, dict) and now - info.st_mtime <= LIVE_STALE
+            # 说完的块（mod v11 的 done）：没显示过的补上整段、显示到一半的补齐，然后撤（客户端留着它等记录里那条到）。
+            # 整段回复一起到的模型，正文只在这里出现一下，正在说的那一格根本来不及看到
+            done = data.get("done") if fresh and now - info.st_mtime <= LIVE_DONE_FRESH else None
+            for item in done if isinstance(done, list) else []:
+                if not isinstance(item, dict):
+                    continue
+                block = "%s.%s" % (item.get("step") or "", item.get("block"))
+                kind, text = item.get("kind"), item.get("text")
+                if kind not in ("text", "thinking") or not isinstance(text, str) or not text or block in st.setdefault("done", []):
+                    continue
+                st["done"] = (st["done"] + [block])[-32:]
+                self.show(sid, st, block, kind, text, info, now)
+                self.clear(sid, st)
             kind = data.get("kind") if fresh else None
             text = data.get("text") if fresh else None
             if kind not in ("text", "thinking") or not isinstance(text, str) or not text:
                 if st.get("id"):
                     self.clear(sid, st)
                 continue
-            block = "%s.%s" % (data.get("step") or "", data.get("block"))
-            if block == st.get("id") and kind == st.get("kind") and text.startswith(st["text"]) and now - st["full"] < LIVE_FULL_EVERY:
-                if len(text) == len(st["text"]):
-                    continue
-                st["n"] += 1
-                emit({"event": "live", "sessionId": sid, "id": block, "kind": kind, "n": st["n"], "append": text[len(st["text"]):]})
-            else:
-                if block != st.get("id"):
-                    st["n"], st["at"] = 0, int(info.st_mtime * 1000)
-                st["n"] += 1
-                st["full"] = now
-                # at：这一块开始的时刻（电脑的钟，和记录同一个钟）：客户端拿它排在已有内容后面
-                emit({"event": "live", "sessionId": sid, "id": block, "kind": kind, "n": st["n"], "at": st["at"], "text": text})
-            st.update(id=block, kind=kind, text=text)
+            self.show(sid, st, "%s.%s" % (data.get("step") or "", data.get("block")), kind, text, info, now)
+
+    def show(self, sid, st, block, kind, text, info, now):
+        if block == st.get("id") and kind == st.get("kind") and text.startswith(st["text"]) and now - st["full"] < LIVE_FULL_EVERY:
+            if len(text) == len(st["text"]):
+                return
+            st["n"] += 1
+            emit({"event": "live", "sessionId": sid, "id": block, "kind": kind, "n": st["n"], "append": text[len(st["text"]):]})
+        else:
+            if block != st.get("id"):
+                st["n"], st["at"] = 0, int(info.st_mtime * 1000)
+            st["n"] += 1
+            st["full"] = now
+            # at：这一块开始的时刻（电脑的钟，和记录同一个钟）：客户端拿它排在已有内容后面
+            emit({"event": "live", "sessionId": sid, "id": block, "kind": kind, "n": st["n"], "at": st["at"], "text": text})
+        st.update(id=block, kind=kind, text=text)
 
     def clear(self, sid, st):
         st.update(id=None, kind=None, text="", n=0)
@@ -5777,7 +6187,33 @@ class LiveTap:
 LIVE = LiveTap()
 
 
+_MODE_SEEN = {}    # 会话 → (对话记录里的权限模式, watcher 头一次看到它的时刻)：和 mod 记的比先后（见 bridge_mode）
+
+
+def bridge_mode(session_id, started_at, recorded):
+    """会话现在的权限模式：mod（v12）写的 <会话>.mode.json 比对话记录里的新就用它，否则用记录里的（recorded）。
+    记录只在你说话时带上模式：在 VS Code 里批准计划时选了自动、或在模式菜单里切换，记录里一直是旧的，各端显示的和 VS Code 对不上（12-14）。
+    终端里按 ⇧Tab 切的会单独写一行进记录、却不触发 mod：所以比先后，记录里的模式变了以后 mod 又记了一次才算 mod 的"""
+    now = time.time()
+    seen = _MODE_SEEN.get(session_id)
+    if seen is None or seen[0] != recorded:
+        seen = _MODE_SEEN[session_id] = (recorded, now)
+    if not session_id or (bridge_alive(session_id, started_at) or 0) < 12:
+        return recorded
+    path = os.path.join(bridge_dir(), "%s.mode.json" % session_id)
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        mode, at = data.get("mode"), float(data.get("at") or 0) / 1000.0
+    except (OSError, ValueError, TypeError, AttributeError):
+        return recorded
+    if not isinstance(mode, str) or not mode or (isinstance(started_at, (int, float)) and at * 1000 < started_at):
+        return recorded
+    return mode if at > seen[1] else recorded
+
+
 _ASK_ITEMS = {}    # 会话 → 从 mod 那里补出来的待确认工具调用（对话项，见 bridge_ask）
+_ASK_SEQ = [0]     # 补出来的对话项编号尾号（见 ask_item）
 
 
 def bridge_ask(session_id, started_at):
@@ -5802,8 +6238,9 @@ def ask_item(session_id, ask, transcript):
     """待确认的调用 → 对话项（同记录里的 tool 项），客户端照常画提问 / 计划 / 权限卡片。同一次调用只造一次（id 不变，客户端不重复）；
     id 用记录当前末尾的位置 + 900，排在已有内容后面、不和以后写进来的行撞"""
     tool_input = ask.get("input") if isinstance(ask.get("input"), dict) else {}
+    # 没有调用编号时按内容和弹出时刻算：同样的问题再问一次是新的一条（只按内容算会和上一轮撞成同一个编号，客户端当成同一条）
     tool_id = ask.get("toolUseId") or "ask-" + hashlib.sha1(
-        json.dumps([ask["tool"], tool_input], sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
+        json.dumps([ask["tool"], tool_input, ask.get("at")], sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
     held = _ASK_ITEMS.get(session_id)
     if held and held["toolId"] == tool_id:
         return held
@@ -5813,7 +6250,9 @@ def ask_item(session_id, ask, transcript):
         size = 0
     at = ask.get("at")
     name = ask["tool"]
-    item = dict({"id": "%d.900" % size, "ts": int(at) if isinstance(at, (int, float)) else int(time.time() * 1000),
+    # 编号 = 记录末尾位置 + .9xx：排在已有内容后面；每补一条换一个尾号，两次确认之间记录没变长时也不撞（撞了客户端当成同一条、不再显示新的）
+    _ASK_SEQ[0] = _ASK_SEQ[0] % 99 + 1
+    item = dict({"id": "%d.%d" % (size, 900 + _ASK_SEQ[0]), "ts": int(at) if isinstance(at, (int, float)) else int(time.time() * 1000),
                  "t": "tool", "toolId": tool_id, "name": name, "brief": tool_brief(name, tool_input),
                  "input": shrink(tool_input)}, **stage_hint(name, tool_input))
     _ASK_ITEMS[session_id] = item
@@ -5840,7 +6279,7 @@ def _bridge_store(path, items):
     tmp = "%s.%d.tmp" % (path, os.getpid())
     with open(tmp, "w", encoding="utf-8") as handle:
         json.dump({"items": items}, handle, ensure_ascii=False)
-    os.replace(tmp, path)
+    replace_file(tmp, path)
 
 
 def bridge_send(session_id, op, wait=BRIDGE_WAIT, **fields):
@@ -6283,7 +6722,7 @@ def write_live_sessions(snapshots, last=[None]):
         os.makedirs(DATA_DIR, exist_ok=True)
         with open(LIVE_SESSIONS_FILE + ".tmp", "w", encoding="utf-8") as handle:
             handle.write(text)
-        os.replace(LIVE_SESSIONS_FILE + ".tmp", LIVE_SESSIONS_FILE)
+        replace_file(LIVE_SESSIONS_FILE + ".tmp", LIVE_SESSIONS_FILE)
     except OSError:
         pass
 
@@ -6403,7 +6842,7 @@ def save_host_todos(items, asks=None):
     os.makedirs(DATA_DIR, exist_ok=True)
     with open(HOST_TODOS_FILE + ".tmp", "w", encoding="utf-8") as handle:
         handle.write(text)
-    os.replace(HOST_TODOS_FILE + ".tmp", HOST_TODOS_FILE)
+    replace_file(HOST_TODOS_FILE + ".tmp", HOST_TODOS_FILE)
     return len(rows)
 
 
@@ -6867,7 +7306,7 @@ def save_host_groups(items, owner=""):
     os.makedirs(DATA_DIR, exist_ok=True)
     with open(HOST_GROUPS_FILE + ".tmp", "w", encoding="utf-8") as handle:
         handle.write(json.dumps({"at": now, "owners": owners}, ensure_ascii=False))
-    os.replace(HOST_GROUPS_FILE + ".tmp", HOST_GROUPS_FILE)
+    replace_file(HOST_GROUPS_FILE + ".tmp", HOST_GROUPS_FILE)
     return len(rows)
 
 
@@ -7174,7 +7613,7 @@ def _next_task_id(group):
         os.makedirs(DATA_DIR, exist_ok=True)
         with open(GROUP_TASK_SEQ_FILE + ".tmp", "w", encoding="utf-8") as handle:
             json.dump(data, handle)
-        os.replace(GROUP_TASK_SEQ_FILE + ".tmp", GROUP_TASK_SEQ_FILE)
+        replace_file(GROUP_TASK_SEQ_FILE + ".tmp", GROUP_TASK_SEQ_FILE)
     except OSError:
         pass
     return "T%d" % number
@@ -8105,7 +8544,7 @@ def _write_json(path, data):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path + ".tmp", "w", encoding="utf-8") as handle:
         json.dump(data, handle, ensure_ascii=False)
-    os.replace(path + ".tmp", path)
+    replace_file(path + ".tmp", path)
 
 
 STAGE_PLAN_TTL_MS = 12 * 3600 * 1000   # 规划过的任务这么久没再报就不算了（忘了 stage done 的）
@@ -8137,6 +8576,14 @@ def stage_current_part(state, parts):
     return next((p["name"] for p in parts if not p["done"]), names[0])
 
 
+def stage_tool_label(name):
+    """工具名给列表上的「Bash ing」用：MCP 的 mcp__服务__工具 只留工具那段，太长截掉"""
+    name = str(name or "").strip()
+    if name.startswith("mcp__"):
+        name = name.split("__")[-1] or name
+    return name[:18] or None
+
+
 class StageTracker:
     """每个会话这一轮做到第几步：agent 报的优先，没报的按工具调用推断（见上）。
     推断只进不退：测出问题回去改代码仍算「测试中」（10-31 反馈：在测试和开发之间来回跳，进度就没意义了）。
@@ -8151,21 +8598,25 @@ class StageTracker:
         self.nudged = {}      # 会话 -> (上一次留的提醒, 时间)
         self.said = {}        # 会话 -> (agent 最近一次说要进入的类, 时间)：说明文字小模型认的，只拿来提醒
         self.nudge_dir = None # 提醒写到哪（测试用）；None 时任务阶段技能开着才写，写到 <Claude 配置目录>/kiteline/stage
-        self.files = {}       # 路径 -> (mtime, 内容)：agent 报的阶段、项目流程，文件没变不重读
+        self.files = {}       # 路径 -> ((修改时间, 大小, 文件编号), 内容)：agent 报的阶段、项目流程，文件没变不重读
         self.user_at = {}     # 会话 -> 用户最近一次发言的时间：之后提醒它核对发给用户的提醒、自己没关的待办（_todo_nudge_text）
         self.todo_nudged = {} # 会话 -> 提醒过的待办组（同一组只提醒一次）
+        self.doing = {}       # 会话 -> {"calls": [[调用 id, 工具名, 开始时间]]（还没回来的，按发起先后）, "at": 上次变化的时间}：任务阶段技能关着时列表上只显示这个（见 doing_view）
 
     def _load(self, path, fallback):
         try:
-            mtime = os.path.getmtime(path)
+            st = os.stat(path)
         except OSError:
             self.files.pop(path, None)
             return fallback
+        # 只看修改时间不够：Linux 上时间戳是按内核时钟刻度记的（几毫秒一格），紧挨着写两次落在同一格里，后一次就被当成没变
+        # （12-12 kl-ubuntu 上单测稳定测出）。写文件是「临时文件 + 改名」，文件编号每次都变，再带上大小
+        stamp = (st.st_mtime_ns, st.st_size, st.st_ino)
         cached = self.files.get(path)
-        if cached and cached[0] == mtime:
+        if cached and cached[0] == stamp:
             return cached[1]
         data = _read_json(path, fallback)
-        self.files[path] = (mtime, data)
+        self.files[path] = (stamp, data)
         return data
 
     def new_turn(self, sid, ts):
@@ -8177,7 +8628,14 @@ class StageTracker:
             if item.get("t") == "user" and not item.get("queued"):
                 self.new_turn(sid, ts)
                 self.user_at[sid] = ts
+                self.doing[sid] = {"calls": [], "at": ts}
             elif item.get("t") == "tool":
+                doing = self.doing.setdefault(sid, {"calls": [], "at": ts})
+                label = stage_tool_label(item.get("name"))
+                if label and not any(call[0] and call[0] == item.get("toolId") for call in doing["calls"]):   # 同一次调用重复推来的（补的待确认那条）不重记
+                    doing["calls"].append([item.get("toolId"), label, ts])
+                    del doing["calls"][:-12]
+                    doing["at"] = ts
                 hint = item.pop("_sk", None)
                 command = (item.get("input") or {}).get("command") if (item.get("name") or "").lower() == "bash" and isinstance(item.get("input"), dict) else None
                 if isinstance(command, str) and _STAGE_REPORTED.search(command):
@@ -8187,7 +8645,19 @@ class StageTracker:
                     stage_tool_kind(item.get("name"), item.get("input"), self.cwds.get(sid))
                 if kind:
                     self.step(sid, kind, flavor, ts)
+            elif item.get("t") == "result":
+                # 这次调用回来了。同时发了几个调用的，显示还没回来的里面最后发起的那个；都回来了 = 在等模型说下一步
+                doing = self.doing.get(sid)
+                if doing and doing["calls"]:
+                    tool_id = item.get("toolId")
+                    left = [call for call in doing["calls"] if call[0] != tool_id] if tool_id else doing["calls"][:-1]
+                    if len(left) == len(doing["calls"]) and not any(call[0] for call in doing["calls"]):
+                        left = doing["calls"][:-1]   # 两边都没有调用 id（有的 agent 不给）：按后进先出配
+                    if len(left) != len(doing["calls"]):
+                        doing["calls"], doing["at"] = left, ts
             elif item.get("t") == "text" and item.get("text"):
+                # agent 开口说话：之前的调用都结束了（被中断、没留下结果的也不再挂着）
+                self.doing[sid] = {"calls": [], "at": ts}
                 kind, sure = stage_text_kind(item["text"])
                 if kind in ("dev", "test", "report") and sure >= STAGE_SAID_PROB:
                     self.said[sid] = (kind, ts)
@@ -8331,6 +8801,18 @@ class StageTracker:
             out["_nudge"] = nudge
         return out
 
+    def doing_view(self, sid):
+        """任务阶段技能关着时快照里的 doing：只说正在调哪个工具（12-11 反馈：技能都关了就别再显示「2/4 开发中」，推断的也不准，
+        显示「运行中」或「Bash ing」这样的标签就行）。tool 空 = 没在调工具（界面写「运行中」）。
+        单独一个字段、不放进 stage：已经发出去的小程序拿到 stage 不看 total 就画，会画成「0/0 Bash」；老版本不认识 doing，什么都不显示"""
+        doing = self.doing.get(sid) or {"calls": [], "at": None}
+        turn = self.turns.get(sid)
+        turn_at = turn["turn"] if turn else None
+        if doing["calls"]:
+            _, tool, since = doing["calls"][-1]
+            return {"tool": tool, "since": since, "turnAt": turn_at}
+        return {"tool": "", "since": doing["at"] or turn_at, "turnAt": turn_at}
+
     def _nudge_text(self, sid, turn, out, kinds, by_agent, inferred, active, reported, part, now):
         """agent 该报却没报时给它的一句提醒 → (同一件事的标识, 文字)；不用提醒 None。三种：
         推断替它跟到了下一步（请它确认、补上说明）；规划过的任务很久没报、手上的活已经换了一类；没规划却已经动手好几分钟"""
@@ -8450,6 +8932,8 @@ class StageTracker:
     def annotate(self, snapshots):
         now = int(time.time() * 1000)
         live = set()
+        skills = skills_enabled()
+        plain = skills is not None and "stages" not in skills   # 设置里把任务阶段技能关了：不规划、不推断，只显示在调哪个工具
         for snap in snapshots:
             sid = snap.get("sessionId")
             if not sid:
@@ -8469,7 +8953,10 @@ class StageTracker:
                     self.new_turn(sid, now)
             else:
                 self.idle_since.pop(sid, None)
-            if activity in ("busy", "waiting"):
+            if plain:
+                if activity == "busy":
+                    snap["doing"] = self.doing_view(sid)
+            elif activity in ("busy", "waiting"):
                 try:
                     stage = self.view(sid, snap.get("cwd") or "", infer=snap.get("agent") in (None, "", "claude-code"))
                 except Exception as exc:  # noqa  阶段只是锦上添花，算错了也不能拖垮快照
@@ -8480,6 +8967,7 @@ class StageTracker:
                     if nudge and snap.get("agent") in (None, "", "claude-code"):   # 只有 Claude Code 装得上提醒 mod
                         self.nudge(sid, nudge, now)
                     snap["stage"] = stage
+                # （上面 plain 时不走这段：待办提醒也要任务阶段的 mod 才送得到）
                 if not nudge and activity == "busy" and snap.get("agent") in (None, "", "claude-code") and snap.get("turnFrom") != "peer":
                     try:
                         todo = self._todo_nudge_text(sid, now)
@@ -8488,7 +8976,7 @@ class StageTracker:
                         todo = None
                     if todo and self.nudge(sid, todo, now, prefix="（Kiteline 待办）"):
                         self.todo_nudged.setdefault(sid, set()).add(todo[0])
-        for table in (self.turns, self.activity, self.idle_since, self.cwds, self.trail, self.nudged, self.said, self.user_at, self.todo_nudged):
+        for table in (self.turns, self.activity, self.idle_since, self.cwds, self.trail, self.nudged, self.said, self.user_at, self.todo_nudged, self.doing):
             for sid in [s for s in table if s not in live]:
                 del table[sid]
 
@@ -8593,7 +9081,7 @@ def command_term(argv):
                "cols": max(cols, 80), "rows": max(rows, 24), "at": _now_ms()}
     with open(base + ".tmp", "w", encoding="utf-8") as handle:
         json.dump(request, handle, ensure_ascii=False)
-    os.replace(base + ".tmp", base + ".req")
+    replace_file(base + ".tmp", base + ".req")
     started = time.time()
     state = None
     while state is None:
@@ -9127,47 +9615,13 @@ def summarize_test_output(text, is_error):
 
 
 def find_test_runs(path, limit=40):
-    """扫 transcript：Bash 调用里像测试的命令 + 它的结果。只解析相关行，大文件也快。"""
-    pending = {}
-    runs = []
-    try:
-        handle = open(path, "rb")
-    except OSError:
+    """transcript 里 Bash 调用中像测试的命令 + 它的结果，新的在前。从对话记录索引取（12-13），不再每次整份翻"""
+    state = log_index(path, "tests")
+    if not state:
         return []
-    with handle:
-        for raw in handle:
-            if b'"tool_use"' in raw and b"Bash" in raw:
-                entry = parse_line(raw)
-                if not entry or entry.get("isSidechain"):
-                    continue
-                for block in (entry.get("message") or {}).get("content") or []:
-                    if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") == "Bash":
-                        command = str((block.get("input") or {}).get("command") or "")
-                        if is_test_command(command):
-                            pending[block.get("id")] = {"toolId": block.get("id"), "ts": parse_ts(entry.get("timestamp")),
-                                                        "command": command.strip()[:600],
-                                                        "description": (block.get("input") or {}).get("description")}
-            elif pending and b'"tool_result"' in raw and any(tid.encode() in raw for tid in pending if tid):
-                entry = parse_line(raw)
-                if not entry:
-                    continue
-                for block in (entry.get("message") or {}).get("content") or []:
-                    if not (isinstance(block, dict) and block.get("type") == "tool_result"):
-                        continue
-                    run = pending.pop(block.get("tool_use_id"), None)
-                    if not run:
-                        continue
-                    content = block.get("content")
-                    if isinstance(content, list):
-                        content = "\n".join(c.get("text", "") for c in content if isinstance(c, dict))
-                    text = str(content or "")
-                    run.update(summarize_test_output(text, bool(block.get("is_error"))))
-                    run["output"] = text[-6000:]
-                    run["finishedAt"] = parse_ts(entry.get("timestamp"))
-                    runs.append(run)
-    for run in pending.values():   # 还在跑
-        run.update({"ok": None, "running": True, "summary": "运行中…"})
-        runs.append(run)
+    runs = [dict(run) for run in state["runs"]]
+    for run in state["pending"].values():   # 还在跑
+        runs.append(dict(run, ok=None, running=True, summary="运行中…"))
     runs.sort(key=lambda r: r.get("ts") or 0, reverse=True)
     return runs[:limit]
 
@@ -9182,7 +9636,11 @@ EDIT_TOOLS = ("Edit", "MultiEdit", "Write", "NotebookEdit")
 
 
 def digest_file(path, since_ms, until_ms=None):
-    """一个 transcript 在 [since, until) 里的摘要。先用正则读时间戳跳过旧行，只解析今天的行。"""
+    """一个 transcript 在 [since, until) 里的摘要。从对话记录索引取（12-13）：索引里只留了用户的话、回复开头、工具调用、
+    每次请求的输出 token 和工作目录的变化，这里按时间段汇总，不再每次把整份记录翻一遍"""
+    state = log_index(path, "digest")
+    if not state:
+        return None
     prompts = replies = requests = output_tokens = 0
     tools = {}
     files = {}
@@ -9190,49 +9648,34 @@ def digest_file(path, since_ms, until_ms=None):
     seen_messages = set()
     first_at = last_at = None
     cwd = None
-    try:
-        handle = open(path, "rb")
-    except OSError:
-        return None
-    with handle:
-        for raw in handle:
-            # 真实记录里 timestamp 在 message 后面：带截图的大行要到行尾去找；取最后一个，免得命中正文里的同名字段
-            tail = raw[-8000:]
-            found = list(_TS_BYTES.finditer(tail))
-            match = found[-1] if found else None
-            if not match:
-                continue
-            ts = parse_ts(match.group(1).decode() + "Z")
-            if ts is None or ts < since_ms or (until_ms and ts >= until_ms):
-                continue
-            entry = parse_line(raw)
-            if not entry or entry.get("isSidechain"):
-                continue
-            cwd = entry.get("cwd") or cwd
-            for item in normalize_line(0, entry):
-                if item["t"] == "user":
-                    prompts += 1
-                elif item["t"] == "text":
-                    replies += 1
-                    conclusions.append({"ts": ts, "text": item["text"][:600]})
-                    conclusions = conclusions[-3:]
-                elif item["t"] == "tool":
-                    name = item.get("name") or "tool"
-                    tools[name] = tools.get(name, 0) + 1
-                    if name in EDIT_TOOLS:
-                        target = (item.get("input") or {}).get("file_path") or (item.get("input") or {}).get("notebook_path")
-                        if isinstance(target, str):
-                            files[target] = files.get(target, 0) + 1
-                else:
-                    continue
-                first_at = first_at or ts
-                last_at = ts
-            message = entry.get("message") if isinstance(entry.get("message"), dict) else {}
-            usage = message.get("usage") if entry.get("type") == "assistant" else None
-            if isinstance(usage, dict) and message.get("id") not in seen_messages:
-                seen_messages.add(message.get("id"))
+    for record in state["records"]:
+        ts = record[1]
+        kind = record[0]
+        if kind == "c":
+            # 工作目录：取这段时间之前（含）最后一次变成的那个（原来是取这段时间里最后一行的 cwd，记录里的 cwd 都一样）
+            if not (until_ms and ts >= until_ms):
+                cwd = record[2]
+            continue
+        if ts < since_ms or (until_ms and ts >= until_ms):
+            continue
+        if kind == "o":
+            if record[2] not in seen_messages:
+                seen_messages.add(record[2])
                 requests += 1
-                output_tokens += int(usage.get("output_tokens") or 0)
+                output_tokens += record[3]
+            continue
+        if kind == "u":
+            prompts += 1
+        elif kind == "x":
+            replies += 1
+            conclusions.append({"ts": ts, "text": record[2]})
+            conclusions = conclusions[-3:]
+        elif kind == "t":
+            tools[record[2]] = tools.get(record[2], 0) + 1
+            if record[3] is not None:
+                files[record[3]] = files.get(record[3], 0) + 1
+        first_at = first_at or ts
+        last_at = ts
     if not (prompts or replies or tools):
         return None
     return {
@@ -9440,7 +9883,7 @@ def find_transcript(session_id):
 def tail_title(path, size):
     """标题（ai-title / 改过的名 custom-title）一般在后面：先读最后 512KB，没有再全文找（只对小文件）"""
     try:
-        with open(path, "rb") as handle:
+        with log_reading(path) as handle:
             handle.seek(max(0, size - 512 * 1024))
             found = {}
             for raw in handle:
@@ -9451,13 +9894,27 @@ def tail_title(path, size):
                 return found.get(True) or found.get(False)
     except OSError:
         return None
-    return find_title(path) if size < 8 * 1024 * 1024 else None
+    if size >= 8 * 1024 * 1024:
+        return None
+    if path in _LOG_BUILDING:
+        # 开机补建索引时这份正排队等子进程建：小文件直接翻一遍，历史列表不用等
+        found = {}
+        try:
+            with log_reading(path) as handle:
+                for raw in handle:
+                    hit = title_line(raw)
+                    if hit:
+                        found[hit[1]] = hit[0]
+        except OSError:
+            return None
+        return found.get(True) or found.get(False)
+    return find_title(path)
 
 
 def first_prompt(path):
     """第一句用户发的话（跳过命令、元信息、工具结果）"""
     try:
-        with open(path, "rb") as handle:
+        with log_reading(path) as handle:
             for index, raw in enumerate(handle):
                 if index > 200:
                     break
@@ -9483,6 +9940,10 @@ def session_meta(path):
     hit = _META_CACHE.get(path)
     if hit and hit[0] == stat.st_size and hit[1] == stat.st_mtime:
         return hit[2]
+    meta = log_meta_get(path, "meta", stat.st_size, stat.st_mtime)   # 存在对话记录索引库里：重启后不用再翻头尾
+    if meta is not None:
+        _META_CACHE[path] = (stat.st_size, stat.st_mtime, meta)
+        return meta
     meta = {
         "sessionId": os.path.basename(path)[:-6],
         "cwd": transcript_cwd(path),
@@ -9492,6 +9953,7 @@ def session_meta(path):
         "size": stat.st_size,
     }
     _META_CACHE[path] = (stat.st_size, stat.st_mtime, meta)
+    log_meta_put(path, "meta", stat.st_size, stat.st_mtime, meta)
     return meta
 
 
@@ -9805,6 +10267,825 @@ def session_finds(items, cwd=None):
             "counts": {kind: len(entries) for kind, entries in found.items()}}
 
 
+# @part remote/watch/195-log-index.py
+# ---------------------------------------------------------------------------
+# 对话记录索引（12-13）：用量、战绩、今日动态、测试记录、标题、往来都从这里取
+#   以前这几处各自把记录整份从头读一遍，结果只放内存：watcher 一重启就要重读，开机一下读二三十 GB，
+#   读过的内容又被系统当文件缓存留着，虚拟机里看就是内存被占满。
+#   现在每份记录（连同它的子代理记录）只从上次读到的地方往后读一遍，同一遍交给各个提取器，
+#   结果存进 DATA_DIR/index/logs.db（SQLite），重启后接着用。续读前核对上次最后读到的几十个字节（指纹），
+#   对不上（记录被改写、压缩过）就整份重建。读过的部分马上让系统丢掉文件缓存。
+#   提取器改了算法就把 LOG_INDEX_VERSION 加一：旧索引作废、自动重建。
+# ---------------------------------------------------------------------------
+
+LOG_INDEX_VERSION = 1
+LOG_INDEX_FILE = os.path.join(DATA_DIR, "index", "logs.db")
+LOG_INDEX_HOT = 12              # 内存里留几份最近读过的（正在跑的会话一直在涨，每次从库里取、存回去太亏）
+LOG_INDEX_SAVE_SECONDS = 30     # 内存里改过的最多攒这么久再写回库里
+LOG_INDEX_KINDS = ("usage", "useen", "brag", "digest", "tests", "title", "peer")
+_LOG_TIP = 64                   # 指纹：上次读到的位置前面这么多字节
+_LOG_FORGET_EVERY = 32 * 1024 * 1024
+_LOG_DB = None                  # sqlite3 连接；False = 用不了（只在内存里做）
+_LOG_DB_LOCK = threading.RLock()
+_LOG_HOT = collections.OrderedDict()     # 主记录路径 -> entry
+_LOG_PATH_LOCKS = {}
+_LOG_TS_BYTES = re.compile(rb'"timestamp":\s*"([0-9T:.\-]+)Z?"')
+_LOG_STATS = {"read": 0, "rebuilt": 0}   # 读了多少字节、整份重建过几次（自检 / 日志用）
+_LOG_BUILDING = {}              # 开机补建时正交给子进程建的记录 -> threading.Event（建好了 set）
+LOG_INDEX_PARALLEL_BYTES = 200 * 1024 * 1024   # 没建过索引的记录超过这么多，开机时分给几个子进程一起建
+LOG_INDEX_MAX_WORKERS = 4
+
+
+def _log_db():
+    """打开（第一次时建好）索引库；打不开就只在内存里做，功能照常、只是重启后要重读"""
+    global _LOG_DB
+    if _LOG_DB is None:
+        try:
+            os.makedirs(os.path.dirname(LOG_INDEX_FILE), exist_ok=True)
+            db = sqlite3.connect(LOG_INDEX_FILE, timeout=10, check_same_thread=False)
+            db.execute("PRAGMA auto_vacuum=INCREMENTAL")
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("PRAGMA synchronous=NORMAL")
+            db.execute("CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, version INTEGER, marks BLOB, at REAL)")
+            db.execute("CREATE TABLE IF NOT EXISTS states (path TEXT, kind TEXT, data BLOB, PRIMARY KEY (path, kind))")
+            db.execute("CREATE TABLE IF NOT EXISTS meta (path TEXT, kind TEXT, size INTEGER, mtime REAL, data TEXT, "
+                       "PRIMARY KEY (path, kind))")
+            db.commit()
+            _LOG_DB = db
+        except (sqlite3.Error, OSError) as exc:
+            log("对话记录索引库打不开，只在内存里做：%r" % exc)
+            _LOG_DB = False
+    return _LOG_DB
+
+
+def _log_pack(value):
+    import pickle
+    return zlib.compress(pickle.dumps(value, protocol=4), 1)
+
+
+def _log_unpack(blob):
+    import pickle
+    return pickle.loads(zlib.decompress(blob))
+
+
+def _log_open(path):
+    """读记录用的文件：Mac 上不进文件缓存，Windows 标成顺序读（系统读过就尽快回收）"""
+    if IS_WINDOWS:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_SEQUENTIAL", 0))
+        return os.fdopen(fd, "rb")
+    handle = open(path, "rb")
+    if sys.platform == "darwin":
+        try:
+            import fcntl
+            fcntl.fcntl(handle.fileno(), 48, 1)    # F_NOCACHE
+        except (ImportError, OSError):
+            pass
+    return handle
+
+
+def _log_forget(handle, start, end):
+    """Linux：读过的这一段让系统丢掉缓存（几 GB 的记录读一遍，不在内存里留几 GB 的缓存）"""
+    if end > start and hasattr(os, "posix_fadvise"):
+        try:
+            os.posix_fadvise(handle.fileno(), start, end - start, os.POSIX_FADV_DONTNEED)
+        except OSError:
+            pass
+
+
+class log_reading(object):
+    """with log_reading(path) as handle：一次性翻很多份记录的头尾（历史列表）用，读完让系统丢掉这份的缓存。
+    正在跑的会话每秒都要读尾部的地方别用：丢了缓存下次就得读盘"""
+    def __init__(self, path):
+        self.handle = _log_open(path)
+
+    def __enter__(self):
+        return self.handle
+
+    def __exit__(self, *exc):
+        if hasattr(os, "posix_fadvise"):
+            try:
+                os.posix_fadvise(self.handle.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+            except OSError:
+                pass
+        self.handle.close()
+        return False
+
+
+def _log_tip(path, offset):
+    """offset 前面那几十个字节：下次接着读之前核对，对不上说明文件被改写过"""
+    if offset <= 0:
+        return b""
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(max(0, offset - _LOG_TIP))
+            return handle.read(min(offset, _LOG_TIP))
+    except OSError:
+        return None
+
+
+def _log_lines(path, start, marks):
+    """同 jsonl_lines_from：从 start 读到末尾，读到哪记进 marks[path]；末尾没写完的半行留到下次。
+    边读边让系统丢掉读过的缓存"""
+    marks[path] = start
+    try:
+        handle = _log_open(path)
+    except OSError:
+        return
+    with handle:
+        handle.seek(start)
+        pos = forgot = start
+        try:
+            for raw in handle:
+                if not raw.endswith(b"\n"):
+                    try:
+                        json.loads(raw)
+                    except ValueError:
+                        break
+                pos += len(raw)
+                marks[path] = pos
+                yield raw
+                if pos - forgot >= _LOG_FORGET_EVERY:
+                    _log_forget(handle, forgot, pos)
+                    forgot = pos
+        finally:
+            _log_forget(handle, forgot, pos)
+            _LOG_STATS["read"] += pos - start
+
+
+_LOG_TS_RE = re.compile(r"^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.(\d*))?Z?$")
+
+
+def _log_ts(value):
+    """同 parse_ts（结果一模一样），但不走 time.strptime（建索引时它占了一成多的时间）；格式不常见、日期不合法的交给 parse_ts"""
+    if isinstance(value, str):
+        match = _LOG_TS_RE.match(value.strip())
+        if match:
+            y, mo, d, h, mi, sec = (int(match.group(i)) for i in range(1, 7))
+            if 1 <= mo <= 12 and 1 <= d <= calendar.monthrange(y, mo)[1] and h < 24 and mi < 60 and sec < 62:
+                frac = float("0." + match.group(7)) if match.group(7) else 0.0
+                return int((calendar.timegm((y, mo, d, h, mi, sec, 0, 0, 0)) + frac) * 1000)
+    return parse_ts(value)
+
+
+class _LogLine(object):
+    """一行记录，时间和解析结果用到才算、只算一次（几个提取器共用）"""
+    __slots__ = ("raw", "_ts", "_entry")
+
+    def __init__(self, raw):
+        self.raw, self._ts, self._entry = raw, False, False
+
+    def tail_ts(self):
+        """行尾最后一个 timestamp（真实记录里它在 message 后面；带截图的大行只看最后 8000 字节）"""
+        if self._ts is False:
+            found = list(_LOG_TS_BYTES.finditer(self.raw[-8000:]))
+            self._ts = _log_ts(found[-1].group(1).decode() + "Z") if found else None
+        return self._ts
+
+    def entry(self):
+        if self._entry is False:
+            self._entry = parse_line(self.raw)
+        return self._entry
+
+
+def _log_new_states():
+    return {
+        "usage": {"buckets": {}, "rates": {}, "cwd": None},
+        "useen": set(),
+        "brag": {"agent": "claude", "events": [], "prompts": [], "tools": [], "edits": [], "cwd": None},
+        "digest": {"records": [], "cwd": None},
+        "tests": {"pending": {}, "runs": []},
+        "title": {},
+        "peer": {"items": []},
+    }
+
+
+# ---- 各个提取器：照搬原来各处整份读时的判断，只是改成一行一行喂 ----
+
+def _ix_usage(states, line, main):
+    """用量（原 scan_usage）：每条 assistant 消息的 usage 按 (小时, 模型) 累加，按 message.id + requestId 去重；
+    主记录里 cost-state 的 modelUsage 给出各模型费率"""
+    raw, scan, seen = line.raw, states["usage"], states["useen"]
+    if main and b'"cost-state"' in raw[:60]:
+        entry = line.entry()
+        for model, info in ((entry or {}).get("modelUsage") or {}).items():
+            if not isinstance(info, dict):
+                continue
+            weight = usage_weight(info.get("inputTokens") or 0, info.get("outputTokens") or 0,
+                                  info.get("cacheReadInputTokens") or 0, info.get("cacheCreationInputTokens") or 0)
+            cost = info.get("costUSD")
+            if weight > 0 and isinstance(cost, (int, float)):
+                scan["rates"][model] = (float(cost), weight)   # 累计值，后面的覆盖前面的
+        return
+    if b'"usage"' not in raw:
+        return
+    entry = line.entry()
+    if not entry or entry.get("type") != "assistant":
+        return
+    message = entry.get("message") if isinstance(entry.get("message"), dict) else {}
+    usage = message.get("usage")
+    model = message.get("model") or "unknown"
+    if not isinstance(usage, dict) or model == "<synthetic>":
+        return
+    key = (message.get("id"), entry.get("requestId"))
+    if key != (None, None):
+        if key in seen:
+            return
+        seen.add(key)
+    ts = _log_ts(entry.get("timestamp"))
+    if ts is None:
+        return
+    scan["cwd"] = scan["cwd"] or entry.get("cwd")
+    bucket = scan["buckets"].setdefault((ts // 3600000, model), [0, 0, 0, 0, 0])
+    bucket[0] += int(usage.get("input_tokens") or 0)
+    bucket[1] += int(usage.get("output_tokens") or 0)
+    bucket[2] += int(usage.get("cache_read_input_tokens") or 0)
+    bucket[3] += int(usage.get("cache_creation_input_tokens") or 0)
+    bucket[4] += 1
+
+
+def _ix_brag(states, line, main):
+    """战绩（原 _brag_claude_file）：每条带时间的记录算一次动静；用户发的话、工具调用、编辑结果（按真实补丁数行）"""
+    ts = line.tail_ts()
+    if ts is None:
+        return
+    raw, scan = line.raw, states["brag"]
+    scan["events"].append(ts)
+    head = raw[:1500]   # 用户那一行的 "type":"user" 在 message 前面；助手那一行的 type 在行尾，不能靠它认
+    if b'"type":"user"' not in head and b'"type": "user"' not in head:
+        uses = raw.count(b'"type":"tool_use"') + raw.count(b'"type": "tool_use"')
+        if uses:
+            scan["tools"].extend([ts] * uses)
+        return
+    if b'"toolUseResult"' in raw and b'"structuredPatch"' not in raw:
+        return   # 读文件、跑命令的结果：不是编辑，也不是用户说的话
+    entry = line.entry()
+    if not isinstance(entry, dict) or entry.get("type") != "user":
+        return
+    scan["cwd"] = scan["cwd"] or entry.get("cwd")
+    result = entry.get("toolUseResult")
+    if isinstance(result, dict):
+        target = result.get("filePath") or result.get("notebook_path") or ""
+        added = removed = 0
+        text = result.get("content")
+        if result.get("type") == "create" and isinstance(text, str) and text:
+            added = text.count("\n") + (0 if text.endswith("\n") else 1)
+        for hunk in result.get("structuredPatch") or []:
+            for item in (hunk.get("lines") if isinstance(hunk, dict) else None) or []:
+                if isinstance(item, str) and item.startswith("+"):
+                    added += 1
+                elif isinstance(item, str) and item.startswith("-"):
+                    removed += 1
+        if added or removed:
+            scan["edits"].append((ts, added, removed, target))
+        return
+    if entry.get("isSidechain") or entry.get("isMeta") or result is not None:
+        return
+    if any(item.get("t") == "user" for item in normalize_line(0, entry)):
+        scan["prompts"].append(ts)
+
+
+def _ix_digest(states, line, main):
+    """今日动态（原 digest_file）：只记会用到的——用户的话、回复正文（前 600 字）、工具调用、每次请求的输出 token、工作目录的变化。
+    按时间段汇总在 digest_from_index 里做"""
+    if not main:
+        return
+    if b'"toolUseResult"' in line.raw:
+        return   # 读文件、跑命令的结果（占记录体积的大头）：摘要一样都用不上，不解析（战绩那边同样跳过）
+    ts = line.tail_ts()
+    if ts is None:
+        return
+    entry = line.entry()
+    if not entry or entry.get("isSidechain"):
+        return
+    state, records = states["digest"], states["digest"]["records"]
+    cwd = entry.get("cwd")
+    if cwd and cwd != state["cwd"]:
+        state["cwd"] = cwd
+        records.append(("c", ts, cwd))
+    for item in normalize_line(0, entry):
+        if item["t"] == "user":
+            records.append(("u", ts))
+        elif item["t"] == "text":
+            records.append(("x", ts, item["text"][:600]))
+        elif item["t"] == "tool":
+            name = item.get("name") or "tool"
+            target = None
+            if name in EDIT_TOOLS:
+                target = (item.get("input") or {}).get("file_path") or (item.get("input") or {}).get("notebook_path")
+            records.append(("t", ts, name, target if isinstance(target, str) else None))
+    message = entry.get("message") if isinstance(entry.get("message"), dict) else {}
+    usage = message.get("usage") if entry.get("type") == "assistant" else None
+    if isinstance(usage, dict):
+        records.append(("o", ts, message.get("id"), int(usage.get("output_tokens") or 0)))
+
+
+def _ix_tests(states, line, main):
+    """测试记录（原 find_test_runs）：Bash 调用里像测试的命令 + 它的结果"""
+    if not main:
+        return
+    raw, state = line.raw, states["tests"]
+    pending = state["pending"]
+    if b'"tool_use"' in raw and b"Bash" in raw:
+        entry = line.entry()
+        if not entry or entry.get("isSidechain"):
+            return
+        for block in (entry.get("message") or {}).get("content") or []:
+            if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") == "Bash":
+                command = str((block.get("input") or {}).get("command") or "")
+                if is_test_command(command):
+                    pending[block.get("id")] = {"toolId": block.get("id"), "ts": parse_ts(entry.get("timestamp")),
+                                                "command": command.strip()[:600],
+                                                "description": (block.get("input") or {}).get("description")}
+    elif pending and b'"tool_result"' in raw and any(tid.encode() in raw for tid in pending if tid):
+        entry = line.entry()
+        if not entry:
+            return
+        for block in (entry.get("message") or {}).get("content") or []:
+            if not (isinstance(block, dict) and block.get("type") == "tool_result"):
+                continue
+            run = pending.pop(block.get("tool_use_id"), None)
+            if not run:
+                continue
+            content = block.get("content")
+            if isinstance(content, list):
+                content = "\n".join(c.get("text", "") for c in content if isinstance(c, dict))
+            text = str(content or "")
+            run.update(summarize_test_output(text, bool(block.get("is_error"))))
+            run["output"] = text[-6000:]
+            run["finishedAt"] = parse_ts(entry.get("timestamp"))
+            state["runs"].append(run)
+
+
+def _ix_title(states, line, main):
+    """标题（原 find_title）：最后一个 ai-title / custom-title"""
+    if main:
+        hit = title_line(line.raw)
+        if hit:
+            states["title"][hit[1]] = hit[0]
+
+
+def _ix_peer(states, line, main):
+    """会话之间的往来（原 peer_scan）：只解析带往来的行"""
+    raw = line.raw
+    if main and (b"SendMessage" in raw or b'"peer"' in raw or b"msg_id" in raw):
+        entry = line.entry()
+        if entry is not None:
+            states["peer"]["items"].extend(normalize_line(0, entry))
+
+
+_LOG_EXTRACTORS = (_ix_usage, _ix_brag, _ix_digest, _ix_tests, _ix_title, _ix_peer)
+
+
+# ---- 读、存 ----
+
+def _log_files(path):
+    """主记录 + 它的子代理记录"""
+    files = [path]
+    sub_dir = os.path.join(path[:-6], "subagents")
+    try:
+        files += [os.path.join(sub_dir, n) for n in sorted(os.listdir(sub_dir)) if n.endswith(".jsonl")]
+    except OSError:
+        pass
+    return files
+
+
+def _log_path_lock(path):
+    with _LOG_DB_LOCK:
+        lock = _LOG_PATH_LOCKS.get(path)
+        if lock is None:
+            lock = _LOG_PATH_LOCKS[path] = threading.Lock()
+        return lock
+
+
+def _log_entry(path):
+    """内存里的，或者从库里取出读到的位置（各项结果用到时再取）"""
+    with _LOG_DB_LOCK:
+        entry = _LOG_HOT.get(path)
+        if entry is not None:
+            _LOG_HOT.move_to_end(path)
+            return entry
+        db = _log_db()
+        if db:
+            try:
+                row = db.execute("SELECT version, marks FROM files WHERE path=?", (path,)).fetchone()
+                if row and row[0] == LOG_INDEX_VERSION:
+                    return {"marks": _log_unpack(row[1]), "states": {}, "dirty": False, "saved": time.time()}
+            except (sqlite3.Error, ValueError, EOFError, zlib.error) as exc:
+                log("对话记录索引读不出（重建这一份）：%r" % exc)
+            except Exception as exc:      # pickle 坏了的各种错
+                log("对话记录索引读不出（重建这一份）：%r" % exc)
+    return None
+
+
+def _log_load_state(path, kind):
+    with _LOG_DB_LOCK:
+        db = _log_db()
+        if not db:
+            return None
+        try:
+            row = db.execute("SELECT data FROM states WHERE path=? AND kind=?", (path, kind)).fetchone()
+            return _log_unpack(row[0]) if row else None
+        except Exception as exc:
+            log("对话记录索引读不出：%r" % exc)
+            return None
+
+
+def _log_save(path, entry):
+    """读到的位置和各项结果一起写进库（同一个事务：不会出现位置往前走了、结果没存上）"""
+    with _LOG_DB_LOCK:
+        db = _log_db()
+        if not db or not entry["dirty"]:
+            return
+        try:
+            with db:
+                db.execute("INSERT OR REPLACE INTO files (path, version, marks, at) VALUES (?, ?, ?, ?)",
+                           (path, LOG_INDEX_VERSION, _log_pack(entry["marks"]), time.time()))
+                db.executemany("INSERT OR REPLACE INTO states (path, kind, data) VALUES (?, ?, ?)",
+                               [(path, kind, _log_pack(state)) for kind, state in entry["states"].items()])
+            entry["dirty"], entry["saved"] = False, time.time()
+        except sqlite3.Error as exc:
+            log("对话记录索引写不进：%r" % exc)
+
+
+def _log_keep(path, entry):
+    """放进内存里最近用过的几份；挤出去的先写回库"""
+    with _LOG_DB_LOCK:
+        _LOG_HOT[path] = entry
+        _LOG_HOT.move_to_end(path)
+        while len(_LOG_HOT) > LOG_INDEX_HOT:
+            old_path, old = _LOG_HOT.popitem(last=False)
+            _log_save_idle(old_path, old)
+
+
+def _log_save_idle(path, entry):
+    """写回别的线程的那份：它正在读新内容（拿着锁）就不碰，等它读完自己再放回来"""
+    lock = _log_path_lock(path)
+    if lock.acquire(False):
+        try:
+            _log_save(path, entry)
+        finally:
+            lock.release()
+
+
+def log_index_flush():
+    """内存里改过还没写回的都写回库"""
+    with _LOG_DB_LOCK:
+        for path, entry in list(_LOG_HOT.items()):
+            _log_save_idle(path, entry)
+
+
+def _log_pending(files, entry):
+    """要读的 [(文件, 从哪读)]；返回 None = 要整份重建（文件变短了、指纹对不上）"""
+    todo = []
+    marks = entry["marks"]
+    for name in files:
+        try:
+            size = os.path.getsize(name)
+        except OSError:
+            continue
+        mark = marks.get(name)
+        offset, tip = mark if mark else (0, b"")
+        if size < offset:
+            return None
+        if size == offset:
+            continue
+        if offset and _log_tip(name, offset) != tip:
+            return None
+        todo.append((name, offset))
+    return todo
+
+
+def log_index(path, kind=None):
+    """path 这份 Claude Code 记录的某项索引结果（先把新增的部分读进来）；kind=None 只更新不取。
+    返回的东西别改：内存里留着、下次还要接着用"""
+    if not path or not os.path.exists(path):
+        return None
+    building = _LOG_BUILDING.get(path)
+    if building is not None:
+        building.wait(600)     # 开机补建时这份正由子进程建：等它建好直接用，不重复读
+    files = _log_files(path)
+    with _log_path_lock(path):
+        entry = _log_entry(path)
+        todo = _log_pending(files, entry) if entry else None
+        if todo is None:
+            if entry:
+                _LOG_STATS["rebuilt"] += 1
+                log("对话记录被改写过，重建索引：%s" % os.path.basename(path))
+            entry = {"marks": {}, "states": _log_new_states(), "dirty": True, "saved": 0}
+            todo = [(name, 0) for name in files if os.path.exists(name)]
+        if todo:
+            states = entry["states"]
+            for name in LOG_INDEX_KINDS:
+                if name not in states:
+                    states[name] = _log_load_state(path, name)
+                    if states[name] is None:      # 库里缺了一项：整份重建最稳
+                        return _log_rebuild(path, kind)
+            offsets = {}
+            for index, (name, start) in enumerate(todo):
+                main = name == path
+                for raw in _log_lines(name, start, offsets):
+                    line = _LogLine(raw)
+                    for extract in _LOG_EXTRACTORS:
+                        extract(states, line, main)
+                end = offsets.get(name, start)
+                entry["marks"][name] = (end, _log_tip(name, end) if end else b"")
+            states["brag"]["events"].sort()
+            if not states["usage"]["cwd"]:
+                states["usage"]["cwd"] = transcript_cwd(path)
+            entry["dirty"] = True
+            if time.time() - entry["saved"] >= LOG_INDEX_SAVE_SECONDS:
+                _log_save(path, entry)
+            _log_keep(path, entry)
+        if kind is None:
+            return None
+        state = entry["states"].get(kind)
+        if state is None:
+            state = _log_load_state(path, kind)
+            if state is None:
+                return _log_rebuild(path, kind)
+            if path in _LOG_HOT:
+                entry["states"][kind] = state
+        return state
+
+
+def _log_rebuild(path, kind):
+    """库里这一份不完整：删掉整份重建（调用方拿着这份的锁）"""
+    with _LOG_DB_LOCK:
+        _LOG_HOT.pop(path, None)
+        db = _log_db()
+        if db:
+            try:
+                with db:
+                    db.execute("DELETE FROM files WHERE path=?", (path,))
+                    db.execute("DELETE FROM states WHERE path=?", (path,))
+            except sqlite3.Error:
+                pass
+    _LOG_STATS["rebuilt"] += 1
+    entry = {"marks": {}, "states": _log_new_states(), "dirty": True, "saved": 0}
+    _log_feed_all(path, entry)
+    _log_save(path, entry)
+    _log_keep(path, entry)
+    return entry["states"].get(kind) if kind else None
+
+
+def _log_feed_all(path, entry):
+    states, offsets = entry["states"], {}
+    for name in _log_files(path):
+        if not os.path.exists(name):
+            continue
+        for raw in _log_lines(name, 0, offsets):
+            line = _LogLine(raw)
+            for extract in _LOG_EXTRACTORS:
+                extract(states, line, name == path)
+        end = offsets.get(name, 0)
+        entry["marks"][name] = (end, _log_tip(name, end) if end else b"")
+    states["brag"]["events"].sort()
+    if not states["usage"]["cwd"]:
+        states["usage"]["cwd"] = transcript_cwd(path)
+
+
+# ---- 按大小 + 修改时间缓存的小结果（历史会话概要、最后对话时间）：也存库里，重启后不再翻 ----
+
+def log_meta_get(path, kind, size, mtime):
+    with _LOG_DB_LOCK:
+        db = _log_db()
+        if not db:
+            return None
+        try:
+            row = db.execute("SELECT size, mtime, data FROM meta WHERE path=? AND kind=?", (path, kind)).fetchone()
+        except sqlite3.Error:
+            return None
+    if row and row[0] == size and row[1] == mtime:
+        try:
+            return json.loads(row[2])
+        except ValueError:
+            return None
+    return None
+
+
+def log_meta_put(path, kind, size, mtime, value):
+    with _LOG_DB_LOCK:
+        db = _log_db()
+        if not db:
+            return
+        try:
+            with db:
+                db.execute("INSERT OR REPLACE INTO meta (path, kind, size, mtime, data) VALUES (?, ?, ?, ?, ?)",
+                           (path, kind, size, mtime, json.dumps(value, ensure_ascii=False)))
+        except (sqlite3.Error, TypeError, ValueError):
+            pass
+
+
+# ---- 后台：开机后从新到旧把没建过索引的记录慢慢建好；平时定时写回、清掉已删记录的索引 ----
+
+def log_index_transcripts():
+    """所有 Claude Code 主记录，按修改时间从新到旧"""
+    found = []
+    try:
+        projects = os.listdir(PROJECTS_DIR)
+    except OSError:
+        return []
+    for project in projects:
+        folder = os.path.join(PROJECTS_DIR, project)
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            continue
+        for name in names:
+            if name.endswith(".jsonl") and _SID_RE.match(name[:-6]):
+                path = os.path.join(folder, name)
+                try:
+                    found.append((os.path.getmtime(path), path))
+                except OSError:
+                    pass
+    return [path for _, path in sorted(found, reverse=True)]
+
+
+def log_index_prune():
+    """记录已经删掉的（Claude Code 自己清理旧会话），索引跟着删"""
+    with _LOG_DB_LOCK:
+        db = _log_db()
+        if not db:
+            return 0
+        try:
+            paths = [row[0] for row in db.execute("SELECT path FROM files")]
+            paths += [row[0] for row in db.execute("SELECT DISTINCT path FROM meta")]
+        except sqlite3.Error:
+            return 0
+        gone = sorted({p for p in paths if not os.path.exists(p)})
+        if not gone:
+            return 0
+        try:
+            with db:
+                for path in gone:
+                    db.execute("DELETE FROM files WHERE path=?", (path,))
+                    db.execute("DELETE FROM states WHERE path=?", (path,))
+                    db.execute("DELETE FROM meta WHERE path=?", (path,))
+                    _LOG_HOT.pop(path, None)
+            db.execute("PRAGMA incremental_vacuum")
+        except sqlite3.Error:
+            pass
+        return len(gone)
+
+
+def log_index_unbuilt(paths):
+    """这些记录里还没建过（或版本旧了）索引的"""
+    with _LOG_DB_LOCK:
+        db = _log_db()
+        if not db:
+            return list(paths)
+        try:
+            done = {row[0] for row in db.execute("SELECT path FROM files WHERE version=?", (LOG_INDEX_VERSION,))}
+        except sqlite3.Error:
+            return list(paths)
+    return [p for p in paths if p not in done and p not in _LOG_HOT]
+
+
+def _log_build_parallel(paths, workers):
+    """开机补建：起几个子进程（index-build 子命令，低优先级）从新到旧一份份建，谁空了就派下一份。
+    这期间请求要用的记录如果正由子进程建，就等它建好（见 log_index）。起不来子进程返回 False，由调用方自己建"""
+    pending = collections.deque(paths)
+    lock = threading.Lock()
+    for path in paths:
+        _LOG_BUILDING[path] = threading.Event()
+
+    def release(path):
+        event = _LOG_BUILDING.pop(path, None)
+        if event is not None:
+            event.set()
+
+    if os.path.basename(sys.executable).lower().startswith("python"):
+        # 按模块导入（用 __pycache__ 里编译好的字节码）：直接跑脚本每次都要现编译这近 2 MB 的源码，一个子进程就占 140 MB，导入只要 30 MB
+        argv = [sys.executable, "-c", _LOG_CHILD_LOADER, os.path.abspath(__file__)]
+    else:
+        argv = [sys.executable, "--run-script", os.path.abspath(__file__), "index-build"]   # Windows 打包版
+    extra = {"creationflags": 0x08000000 | 0x00004000} if IS_WINDOWS else {}   # 不开窗口、低于正常优先级
+    procs = []
+    for _ in range(workers):
+        try:
+            proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, **extra)
+        except OSError as exc:
+            log("起不来建索引的子进程：%r" % exc)
+            break
+        # 等它加载完（回一行 ready）再起下一个：第一个顺带写好字节码缓存，后面的就不用各编译一遍
+        if proc.stdout.readline().strip() != b"ready":
+            log("建索引的子进程没起来")
+            proc.kill()
+            proc.wait()
+            break
+        procs.append(proc)
+
+    def drive(proc):
+        current = None
+        try:
+            while True:
+                with lock:
+                    current = pending.popleft() if pending else None
+                if current is None:
+                    break
+                proc.stdin.write((current + "\n").encode("utf-8"))
+                proc.stdin.flush()
+                if not proc.stdout.readline():
+                    break             # 子进程没了：剩下的由请求自己建
+                release(current)
+                current = None
+        except (OSError, ValueError):
+            pass
+        finally:
+            if current:
+                release(current)
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+            try:
+                proc.wait(30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+
+    threads = [threading.Thread(target=drive, args=(proc,), daemon=True) for proc in procs]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    for path in list(_LOG_BUILDING):
+        release(path)
+    return bool(procs)
+
+
+_LOG_CHILD_LOADER = ("import importlib.util as u, os, sys; sys.path[0] = os.path.dirname(os.path.abspath(sys.argv[1])); "
+                     "s = u.spec_from_file_location('ccpulse_watch_index', sys.argv[1]); "
+                     "m = u.module_from_spec(s); s.loader.exec_module(m); m.command_index_build()")
+
+
+def command_index_build():
+    """子命令 index-build：先回一行 ready，然后从 stdin 一行收一个记录路径，建好索引就回一行 done（由 watcher 开机补建时调起，不给人用）"""
+    global LOG_INDEX_HOT
+    LOG_INDEX_HOT = 1
+    if hasattr(os, "nice"):
+        try:
+            os.nice(10)
+        except OSError:
+            pass
+    sys.stdout.write("ready\n")
+    sys.stdout.flush()
+    for raw in sys.stdin.buffer:
+        path = raw.decode("utf-8", "replace").strip()
+        if not path:
+            continue
+        try:
+            log_index(path)
+            log_index_flush()
+        except Exception as exc:
+            log("建对话记录索引出错（%s）：%r" % (os.path.basename(path), exc))
+        sys.stdout.write("done\n")
+        sys.stdout.flush()
+
+
+def log_index_worker():
+    """开机 10 秒后补建索引：没建过的多就分给几个子进程一起建（第一次升级后），少就在这里从新到旧慢慢建；
+    然后把所有记录过一遍（只读新增部分），之后每 30 秒写回一次、每小时清一次已删记录的索引"""
+    time.sleep(10)
+    started = time.time()
+    paths = log_index_transcripts()
+    unbuilt = log_index_unbuilt(paths)
+    size = 0
+    for path in unbuilt:
+        for name in _log_files(path):
+            try:
+                size += os.path.getsize(name)
+            except OSError:
+                pass
+    workers = max(1, min(LOG_INDEX_MAX_WORKERS, (os.cpu_count() or 2) - 1))
+    parallel = size >= LOG_INDEX_PARALLEL_BYTES and workers >= 2 and _log_db()
+    if parallel:
+        log("对话记录索引：%d 份记录（%.0f MB）还没建，分给 %d 个子进程一起建" % (len(unbuilt), size / 1e6, workers))
+        parallel = _log_build_parallel(unbuilt, workers)
+    count = 0
+    for path in paths:
+        began = time.time()
+        try:
+            log_index(path)
+        except Exception as exc:
+            log("建对话记录索引出错（%s）：%r" % (os.path.basename(path), exc))
+        count += 1
+        if not parallel:
+            time.sleep(min(2.0, (time.time() - began) * 0.5))
+    log_index_flush()
+    gone = log_index_prune()
+    log("对话记录索引就绪：%d 份，%s用时 %.0f 秒%s" % (
+        count, "新建 %d 份（%.0f MB），" % (len(unbuilt), size / 1e6) if unbuilt else "",
+        time.time() - started, "，清掉 %d 份已删记录的索引" % gone if gone else ""))
+    rounds = 0
+    while True:
+        time.sleep(LOG_INDEX_SAVE_SECONDS)
+        try:
+            log_index_flush()
+            rounds += 1
+            if rounds % 120 == 0:
+                log_index_prune()
+        except Exception as exc:
+            log("对话记录索引写回出错：%r" % exc)
 # @part remote/watch/200-usage-report.py
 # ---------------------------------------------------------------------------
 # 用量报表（类似 ccusage）：按天 / 模型 / 项目汇总 token 和花费
@@ -9813,9 +11094,6 @@ def session_finds(items, cwd=None):
 #         由此得到「这个会话里这个模型每加权 token 多少钱」，再乘到每次请求上；
 #         还没写 cost-state 的会话（正在跑）借用同机同模型的平均费率，标为估算
 # ---------------------------------------------------------------------------
-
-_USAGE_SCAN_CACHE = {}   # path -> (每个文件读到的字节位置, 去重用的请求号, scan)
-_USAGE_SCAN_LOCK = threading.Lock()
 
 
 def jsonl_lines_from(name, start, marks):
@@ -9860,68 +11138,9 @@ def usage_weight(inp, out, cache_read, cache_write):
 
 
 def scan_usage(path):
-    """一个会话（含子代理）：{(小时, 模型): [输入, 输出, 读缓存, 写缓存, 请求数]}、各模型费率、工作目录。
-    只读上次之后新追加的行：正在跑的会话记录有几百 MB，每次整份重读太慢"""
-    sub_dir = os.path.join(path[:-6], "subagents")
-    files = [path]
-    try:
-        files += [os.path.join(sub_dir, n) for n in sorted(os.listdir(sub_dir)) if n.endswith(".jsonl")]
-    except OSError:
-        pass
-    if not os.path.exists(path):
-        return None
-    with _USAGE_SCAN_LOCK:
-        hit = _USAGE_SCAN_CACHE.get(path)
-        marks = _resume_marks(files, hit[0] if hit else None)
-        if marks is not None and all(os.path.getsize(f) == marks.get(f) for f in files if os.path.exists(f)):
-            return hit[2]
-        if marks is None:
-            marks, seen, scan = {}, set(), {"buckets": {}, "rates": {}, "cwd": None}
-        else:
-            seen, scan = hit[1], hit[2]
-        buckets, rates = scan["buckets"], scan["rates"]
-        cwd = scan["cwd"]
-        for index, name in enumerate(files):
-            for raw in jsonl_lines_from(name, marks.get(name, 0), marks):
-                if index == 0 and b'"cost-state"' in raw[:60]:
-                    entry = parse_line(raw)
-                    for model, info in ((entry or {}).get("modelUsage") or {}).items():
-                        if not isinstance(info, dict):
-                            continue
-                        weight = usage_weight(info.get("inputTokens") or 0, info.get("outputTokens") or 0,
-                                              info.get("cacheReadInputTokens") or 0, info.get("cacheCreationInputTokens") or 0)
-                        cost = info.get("costUSD")
-                        if weight > 0 and isinstance(cost, (int, float)):
-                            rates[model] = (float(cost), weight)   # 累计值，后面的覆盖前面的
-                    continue
-                if b'"usage"' not in raw:
-                    continue
-                entry = parse_line(raw)
-                if not entry or entry.get("type") != "assistant":
-                    continue
-                message = entry.get("message") if isinstance(entry.get("message"), dict) else {}
-                usage = message.get("usage")
-                model = message.get("model") or "unknown"
-                if not isinstance(usage, dict) or model == "<synthetic>":
-                    continue
-                key = (message.get("id"), entry.get("requestId"))
-                if key != (None, None):
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                ts = parse_ts(entry.get("timestamp"))
-                if ts is None:
-                    continue
-                cwd = cwd or entry.get("cwd")
-                bucket = buckets.setdefault((ts // 3600000, model), [0, 0, 0, 0, 0])
-                bucket[0] += int(usage.get("input_tokens") or 0)
-                bucket[1] += int(usage.get("output_tokens") or 0)
-                bucket[2] += int(usage.get("cache_read_input_tokens") or 0)
-                bucket[3] += int(usage.get("cache_creation_input_tokens") or 0)
-                bucket[4] += 1
-        scan["cwd"] = cwd or scan["cwd"] or transcript_cwd(path)
-        _USAGE_SCAN_CACHE[path] = (marks, seen, scan)
-        return scan
+    """一个会话（含子代理）：{"buckets": {(小时, 模型): [输入, 输出, 读缓存, 写缓存, 请求数]}, "rates": 各模型费率, "cwd": 工作目录}。
+    从对话记录索引取（12-13）：只读上次之后新追加的行，watcher 重启也不用从头读"""
+    return log_index(path, "usage")
 
 
 def hidden_cwd(cwd, skip):
@@ -10065,7 +11284,7 @@ def usage_report(since_ms, until_ms=None, tz_minutes=0, plugins=None, skip=None)
 # ---------------------------------------------------------------------------
 
 BRAG_IDLE_MS = 5 * 60000      # 同一个会话两次动静隔得比这短，算一直在干活
-_BRAG_SCAN_CACHE = {}         # path -> (每个文件读到的字节位置, scan)
+_BRAG_SCAN_CACHE = {}         # Codex 记录路径 -> (每个文件读到的字节位置, scan)；Claude Code 的在对话记录索引里
 _BRAG_SCAN_LOCK = threading.Lock()
 BRAG_DAYS_FILE = os.path.join(DATA_DIR, "brag-days.json")   # 过完的日子算好就存下：以后只算今天
 BRAG_DAYS_KEEP = 62           # 存几天（手机最多问 60 天）
@@ -10105,52 +11324,6 @@ def _codex_patch_text(name, args):
     return ""
 
 
-def _brag_claude_file(path, scan, start=0, marks=None):
-    """一份 Claude Code 记录（从第 start 个字节读起）：每条带时间的记录算一次动静；用户发的话、工具调用、编辑结果（按真实补丁数行）"""
-    for raw in jsonl_lines_from(path, start, {} if marks is None else marks):
-        tail = raw[-8000:]
-        found = list(_TS_BYTES.finditer(tail))
-        if not found:
-            continue
-        ts = parse_ts(found[-1].group(1).decode() + "Z")
-        if ts is None:
-            continue
-        scan["events"].append(ts)
-        head = raw[:1500]   # 用户那一行的 "type":"user" 在 message 前面；助手那一行的 type 在行尾，不能靠它认
-        if b'"type":"user"' not in head and b'"type": "user"' not in head:
-            # 工具调用只数个数，不解析整行（大部分时间花在这里）；正文里的同样字样是转义过的（\"），数不到
-            uses = raw.count(b'"type":"tool_use"') + raw.count(b'"type": "tool_use"')
-            if uses:
-                scan["tools"].extend([ts] * uses)
-            continue
-        if b'"toolUseResult"' in raw and b'"structuredPatch"' not in raw:
-            continue   # 读文件、跑命令的结果：不是编辑，也不是用户说的话
-        entry = parse_line(raw)
-        if not isinstance(entry, dict) or entry.get("type") != "user":
-            continue
-        scan["cwd"] = scan["cwd"] or entry.get("cwd")
-        result = entry.get("toolUseResult")
-        if isinstance(result, dict):
-            target = result.get("filePath") or result.get("notebook_path") or ""
-            added = removed = 0
-            text = result.get("content")
-            if result.get("type") == "create" and isinstance(text, str) and text:
-                added = text.count("\n") + (0 if text.endswith("\n") else 1)
-            for hunk in result.get("structuredPatch") or []:
-                for line in (hunk.get("lines") if isinstance(hunk, dict) else None) or []:
-                    if isinstance(line, str) and line.startswith("+"):
-                        added += 1
-                    elif isinstance(line, str) and line.startswith("-"):
-                        removed += 1
-            if added or removed:
-                scan["edits"].append((ts, added, removed, target))
-            continue
-        if entry.get("isSidechain") or entry.get("isMeta") or result is not None:
-            continue
-        if any(item.get("t") == "user" for item in normalize_line(0, entry)):
-            scan["prompts"].append(ts)
-
-
 def _brag_codex_file(path, scan, start=0, marks=None):
     """一份 Codex rollout（从第 start 个字节读起）：用户发的话、工具调用、补丁（apply_patch，或 shell 里调的 apply_patch）"""
     for raw in jsonl_lines_from(path, start, {} if marks is None else marks):
@@ -10184,14 +11357,11 @@ def _brag_codex_file(path, scan, start=0, marks=None):
 
 
 def brag_scan(path, agent):
-    """一个会话的动静（含 Claude 子代理）：只读上次之后新追加的行，文件没变就直接用上次的"""
-    files = [path]
+    """一个会话的动静（含 Claude 子代理）：只读上次之后新追加的行，文件没变就直接用上次的。
+    Claude Code 的从对话记录索引取（存在硬盘上）；Codex 的还在内存里"""
     if agent == "claude":
-        sub_dir = os.path.join(path[:-6], "subagents")
-        try:
-            files += [os.path.join(sub_dir, n) for n in sorted(os.listdir(sub_dir)) if n.endswith(".jsonl")]
-        except OSError:
-            pass
+        return log_index(path, "brag")    # 对话记录索引（12-13）：重启后不用从头读
+    files = [path]
     if not os.path.exists(path):
         return None
     with _BRAG_SCAN_LOCK:
@@ -10204,7 +11374,7 @@ def brag_scan(path, agent):
         else:
             scan = hit[1]
         for name in files:
-            (_brag_claude_file if agent == "claude" else _brag_codex_file)(name, scan, marks.get(name, 0), marks)
+            _brag_codex_file(name, scan, marks.get(name, 0), marks)
         scan["events"].sort()
         _BRAG_SCAN_CACHE[path] = (marks, scan)
         return scan
@@ -10397,7 +11567,7 @@ def _brag_days_save(tz_minutes, days):
         os.makedirs(DATA_DIR, exist_ok=True)
         with open(tmp, "w", encoding="utf-8") as handle:
             json.dump({"v": 1, "tz": tz_minutes, "days": keep}, handle, ensure_ascii=False, separators=(",", ":"))
-        os.replace(tmp, BRAG_DAYS_FILE)
+        replace_file(tmp, BRAG_DAYS_FILE)
     except OSError as exc:
         log("战绩缓存写不进：%r" % exc)
 
@@ -11528,13 +12698,54 @@ def _repo_lock(root):
         return _REPO_LOCKS.setdefault(os.path.realpath(root), threading.Lock())
 
 
-def git_head_info(cwd):
-    """cwd 所在的工作树和分支：顺着往上找 .git（目录，或工作树里写着 gitdir: 的文件），读 HEAD。3 秒内复用"""
+# 会话的目录在卡住的网络盘上（sshfs / NFS 的对端重启、断网）时，读它的 .git 会一直不返回，连 kill -9 都杀不掉。
+# 12-11 实测的虚拟机：一个会话的目录在卡死的 sshfs 上，主循环每圈查分支卡在那里，整台电脑的会话列表和心跳都发不出；
+# 电脑端 45 秒收不到心跳就重连，每分钟又多一个同样卡住的 watcher，攒了约 30 个。
+# 所以读盘放到后台线程里、最多等 HEAD_WAIT 秒：没等到的目录记进 _HEAD_STUCK、先沿用上次读到的分支，
+# 那条线程回来之前不再去碰它（一个目录最多挂一条线程，不会越堆越多），回来了下一圈就用上
+HEAD_WAIT = 1.5
+HEAD_ROUND_BUDGET = 3.0   # 一圈里为等没回音的目录最多花这么久：同一块盘上有十个会话也只等两回，其余的不等、下一圈再看
+_HEAD_STUCK = {}   # cwd -> {"thread", "box", "since", "logged"}
+
+
+def git_head_info(cwd, wait=HEAD_WAIT):
+    """cwd 所在的工作树和分支，3 秒内复用。目录没回音时最多等 wait 秒，先给上次读到的（没读到过就是 None）"""
     if not isinstance(cwd, str) or not cwd:
         return None
     hit = _HEAD_CACHE.get(cwd)
     if hit and time.time() - hit[0] < 3:
         return hit[1]
+    stuck = _HEAD_STUCK.get(cwd)
+    if stuck is None:
+        box = {}
+        worker = threading.Thread(target=_head_worker, args=(cwd, box), name="git-head", daemon=True)
+        stuck = {"thread": worker, "box": box, "since": time.time(), "logged": False}
+        worker.start()
+        if wait > 0:
+            worker.join(wait)
+    if stuck["thread"].is_alive():
+        _HEAD_STUCK[cwd] = stuck
+        if not stuck["logged"] and time.time() - stuck["since"] >= HEAD_WAIT:
+            stuck["logged"] = True
+            log("目录没有回音（网络盘卡住了？），先不读它的分支：%s" % cwd)
+        return hit[1] if hit else None
+    _HEAD_STUCK.pop(cwd, None)
+    if stuck["logged"]:
+        log("目录恢复了（卡了 %d 秒）：%s" % (time.time() - stuck["since"], cwd))
+    info = stuck["box"].get("info")
+    _HEAD_CACHE[cwd] = (time.time(), info)
+    return info
+
+
+def _head_worker(cwd, box):
+    try:
+        box["info"] = _read_head_info(cwd)
+    except BaseException:  # noqa
+        box["info"] = None
+
+
+def _read_head_info(cwd):
+    """顺着 cwd 往上找 .git（目录，或工作树里写着 gitdir: 的文件），读 HEAD。只读文件、不起 git 进程"""
     info = None
     folder = cwd
     for _ in range(40):
@@ -11569,14 +12780,16 @@ def git_head_info(cwd):
         except OSError:
             info = None
         break
-    _HEAD_CACHE[cwd] = (time.time(), info)
     return info
 
 
 def annotate_branches(snapshots):
     """会话快照里带上分支：列表、对话页标题下面能看出每个会话在哪个分支上干活"""
+    spent = 0.0
     for snap in snapshots:
-        info = git_head_info(snap.get("cwd"))
+        began = time.time()
+        info = git_head_info(snap.get("cwd"), HEAD_WAIT if spent < HEAD_ROUND_BUDGET else 0)
+        spent += time.time() - began
         if info:
             snap["branch"] = info["branch"] or ("(%s)" % info["detached"] if info["detached"] else None)
             if info["linked"]:
@@ -12562,7 +13775,7 @@ def git_optout_set(cwd, off):
         tmp = GIT_OPTOUT_PATH + ".tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(sorted(rows), fh, ensure_ascii=False)
-        os.replace(tmp, GIT_OPTOUT_PATH)
+        replace_file(tmp, GIT_OPTOUT_PATH)
 
 
 def git_opted_out(cwd):
@@ -13885,18 +15098,154 @@ def claude_dialog(text):
     return "dialog"
 
 
+_ASK_OPTION = re.compile(r"^\s*(?:❯\s*)?(\d+)\.\s+(?:\[[^\]]?\]\s*)?(.*\S)\s*$")
+_ASK_SKIP = ("type something", "chat about this", "submit")
+_PERM_TOOLS = (("bash command", "Bash"), ("edit file", "Edit"), ("create file", "Write"), ("write file", "Write"),
+               ("fetch", "WebFetch"), ("web search", "WebSearch"), ("read file", "Read"))
+# 计划框的字样（screen_text 的写法）：有计划内容时「Ready to code? … Would you like to proceed?」，没有时「Exit plan mode?」（2.1.346 实测）
+_PLAN_MARKS = ("readytocode?", "hereisclaude'splan", "wouldyouliketoproceed?", "exitplanmode?")
+_SCREEN_ASKS = {}   # 屏幕 → (读屏时刻, 解析结果)：快照每秒都跑，同一个会话 2 秒内只读一次屏
+
+
+def screen_dialog(text):
+    """终端画面（原样的几行字）上开着的提问框 / 权限确认框 → 和 mod 写的一样的 {tool, input}；认不出回 None。
+    没装后台送达 mod 时，新版 Claude Code 答完之前不把这次调用写进记录（见 bridge_ask），后台会话、tmux 里的只能从画面读"""
+    lines = (text or "").rstrip().split("\n")
+    foot = max((i for i, line in enumerate(lines) if re.search(r"esc to cancel|enter to confirm", line, re.I)), default=-1)
+    if foot < 0 or foot < len(lines) - 4:   # 框底提示在最下面几行才算开着
+        return None
+    # 框的上界：框顶边线、上面早画过的另一个框的框底提示、输入框下面的状态行，取最近的一个（都没有就往上最多 60 行）
+    top = max([i for i in range(foot) if re.match(r"^\s*[─━▔]{3,}\s*$", lines[i])
+               or re.search(r"esc to cancel|enter to confirm|shift\+tab to cycle|for shortcuts|esc to interrupt", lines[i], re.I)]
+              + [foot - 61, -1])
+    box = [line.rstrip() for line in lines[top + 1:foot]]
+    joined = "\n".join(box)
+    flat = screen_text(joined.encode("utf-8"))
+    if any(mark in flat for mark in _NAG_MARKS) and not any(mark in flat for mark in _NOT_NAG):
+        return None
+    options, asked, head, body = [], [], "", []
+    for line in box:
+        hit = _ASK_OPTION.match(line)
+        if hit:
+            options.append({"label": hit.group(2), "description": ""})
+        elif options and line.strip():
+            if not re.match(r"^\s*[↑↓←→]", line):
+                options[-1]["description"] = (options[-1]["description"] + " " + line.strip()).strip()
+        elif line.strip().startswith("│"):
+            asked.append(line.strip().lstrip("│").strip())
+        elif not options:   # 空行也留着：问句、命令往上找「连着的一段」时靠它断开
+            body.append(line)
+    if not options:
+        return None
+    if any(mark in flat for mark in _PLAN_MARKS):
+        # 计划框（ExitPlanMode）：「Ready to code? / Here is Claude's plan: / ╌╌ 计划 ╌╌ / Would you like to proceed? / 1. Yes, and use auto mode …」。
+        # 以前当成提问「请选择」，各端画成提问卡片，选了以后走「回答提问」：先按 Esc（= 拒绝计划、打断这一轮）再把选项当文字发过去（12-14 截图）。
+        # 认成计划，各端照常画计划卡片：「批准执行」= 按 1、「继续规划」= Esc，和在电脑上点一样
+        # 计划正文夹在两条「╌╌╌」虚线中间，下面还有一条实线才到「Would you like to proceed?」：上面算框顶时停在实线，正文在 box 外，从整屏取
+        cuts = [i for i, line in enumerate(lines[:foot]) if re.match(r"^\s*[╌┄┈╍┅┉]{3,}\s*$", line)][-2:]
+        plan = "\n".join(line.strip() for line in lines[cuts[0] + 1:cuts[-1]]).strip() if len(cuts) > 1 else ""
+        return {"tool": "ExitPlanMode", "input": {"plan": plan} if plan else {}, "screen": True}
+    if "doyouwant" in flat:   # 权限确认：「Bash command」之类的标题行，接着是命令（和说明），「Do you want to proceed?」，选项
+        ask_at = max((i for i, line in enumerate(body) if re.search(r"do you want", line, re.I)), default=len(body))
+        # 框顶不一定有边线（框画在输入提示下面时，往上数会数进别的字）：从问句往上找认得的标题行，找不到就取问句上面连着的一段
+        head_at = max((i for i in range(ask_at) if any(body[i].strip().lower().startswith(key) for key, _ in _PERM_TOOLS)), default=-1)
+        if head_at < 0:
+            head_at = ask_at - 1
+            while head_at > 0 and body[head_at - 1].strip() and not re.match(r"^\s*[>❯]\s", body[head_at - 1]):
+                head_at -= 1
+        title = body[head_at].strip() if 0 <= head_at < ask_at else ""
+        rest = [line.strip() for line in body[head_at + 1:ask_at]]
+        tool = next((name for key, name in _PERM_TOOLS if title.lower().startswith(key)), title.split(" ")[0] if title else "Tool")
+        # 新版（2.1.34x）：标题下面先是一行说明（「Run shell command」），命令夹在两条「╌╌╌」虚线中间。有虚线就只取虚线中间的当命令，
+        # 虚线上面的当说明（以前整段连说明带虚线都算进命令，卡片和原因里一长串虚线）
+        cuts = [i for i, x in enumerate(rest) if x and re.match(r"^[╌┄┈╍┅┉─━-]{3,}$", x)]
+        note = ""
+        if cuts:
+            note = " ".join(x for x in rest[:cuts[0]] if x)
+            rest = rest[cuts[0] + 1:cuts[-1]] if len(cuts) > 1 else rest[cuts[0] + 1:]
+        detail = "\n".join(x for x in rest if x)
+        field = {"Bash": "command", "Edit": "file_path", "Write": "file_path", "Read": "file_path", "WebFetch": "url"}.get(tool, "description")
+        tool_input = {field: detail.split("\n")[0] if field.endswith(("path", "url")) else detail}
+        if note and field != "description":
+            tool_input["description"] = note
+        return {"tool": tool, "input": tool_input, "screen": True}
+    # 提问框：「Ask · 标题」一行，问句在「│」开头的几行（没有竖线的版本，就是选项上面除标题外的那几行）
+    for line in body:
+        hit = re.match(r"^\s*Ask\s*[·:]\s*(.+)$", line)
+        if hit and not head:
+            head = hit.group(1).strip()
+    if not asked:   # 标题行之后的；没有标题行就取选项正上方连着的一段（再往上可能是对话、输入提示）
+        start = max((i + 1 for i, line in enumerate(body) if re.match(r"^\s*Ask\s*[·:]", line)), default=-1)
+        if start < 0:
+            start = len(body)
+            while start > 0 and body[start - 1].strip():
+                start -= 1
+        asked = [line.strip() for line in body[start:] if line.strip() and not re.match(r"^[←→☐✔☒]", line.strip())]
+    question = " ".join(asked).strip() or head or "请选择"
+    choices = [o for o in options if not o["label"].lower().startswith(_ASK_SKIP)]
+    if not choices:
+        return None
+    multi = bool(re.search(r"\[[^\]]?\]", joined)) or "toggle" in flat
+    return {"tool": "AskUserQuestion", "screen": True,
+            "input": {"questions": [{"question": question, "header": head[:12], "multiSelect": multi, "options": choices}]}}
+
+
+def _screen_pane(pid, console=False):
+    """读屏用哪块屏幕：后台会话的伪终端、tmux 窗格；Windows 上命令行里跑的（console=True）读它所在的控制台"""
+    if not pid:
+        return None
+    hosted = HOSTED.by_pid(pid)
+    if hosted and hosted.get("id"):
+        return "hosted:%s" % hosted["id"]
+    pane = _TMUX_PANES.get(pid)
+    if not pane and console and IS_WINDOWS and isinstance(pid, int) and pid_alive(pid):
+        pane = "console:%d" % pid
+    return pane
+
+
+def screen_forget(pid, console=False):
+    """这个会话不在等确认了：丢掉读屏缓存，下一次弹出的框（哪怕问的一样）按新的一次算（见 screen_ask 的 at）"""
+    if pid and _SCREEN_ASKS:
+        _SCREEN_ASKS.pop(_screen_pane(pid, console), None)
+
+
+def screen_ask(pid, console=False):
+    """后台会话（托管伪终端）、tmux、Windows 控制台里的 Claude Code 等确认时，从画面上认出在等什么（见 screen_dialog）"""
+    pane = _screen_pane(pid, console)
+    if not pane:
+        return None
+    held = _SCREEN_ASKS.get(pane)
+    if held and time.time() - held[0] < 2.0:
+        return held[1]
+    try:
+        found = screen_dialog(term_screen(pane))
+    except Exception as exc:  # noqa  读屏出错不影响快照
+        log("读 %s 的确认框出错：%r" % (pane, exc))
+        found = None
+    if found:
+        found["at"] = (held[1] or {}).get("at") if held and held[1] and held[1]["input"] == found["input"] else int(time.time() * 1000)
+    _SCREEN_ASKS[pane] = (time.time(), found)
+    return found
+
+
 def _screen_gate(pane, text):
     """tmux / Windows 控制台：要粘字之前看一眼当前屏幕。推广框按 Esc 关掉；别的框不送（抛错，客户端照实告诉用户）"""
     if not text or not pane:
         return
-    for _ in range(4):
-        kind = claude_dialog(screen_text(term_screen(pane).encode("utf-8", "replace")))
+    # 看到框先别急着拒绝：刚按过 Esc（手机上回答提问是「Esc + 一句话」）时 Claude Code 还没重画完，Windows 控制台尤其慢，
+    # 读到的还是框开着的画面（12-12 Windows 插件矩阵测出：答完提问那句被拦）。框一直在（最多约 2 秒）才拒绝
+    settle = time.time() + 2.0
+    for _ in range(12):
+        kind = claude_dialog(screen_text(term_screen(pane, fresh=True).encode("utf-8", "replace")))
         if kind == "nag":
             log("%s 上弹着 Claude Code 的推广框，按 Esc 关掉再送" % pane)
             term_keys(pane, "Escape")
             time.sleep(1.0)
             continue
         if kind == "dialog":
+            if time.time() < settle:
+                time.sleep(0.4)
+                continue
             raise RuntimeError(DIALOG_REFUSED)
         return
     raise RuntimeError(DIALOG_REFUSED)
@@ -14207,14 +15556,15 @@ def term_pane(pid):
     return None
 
 
-def term_screen(pane, lines=None):
-    """屏幕上的文字（最后 lines 行；不给就是当前一屏）。读不到返回空字符串。Windows 上 1 秒内重复读用缓存（每次要问子进程）"""
+def term_screen(pane, lines=None, fresh=False):
+    """屏幕上的文字（最后 lines 行；不给就是当前一屏）。读不到返回空字符串。Windows 上 1 秒内重复读用缓存（每次要问子进程）；
+    fresh=True 不用缓存（送字前看框还在不在：刚按过 Esc，缓存里可能还是框没关时的画面）"""
     if not pane:
         return ""
     if pane.startswith("console:"):
         key = (pane, lines)
         hit = _SCREEN_CACHE.get(key)
-        if hit and time.time() - hit[0] < 1.0:
+        if hit and not fresh and time.time() - hit[0] < 1.0:
             return hit[1]
         try:
             text = CONSOLE.ask(int(pane.split(":", 1)[1]), {"op": "read", "lines": lines or 0}).get("text") or ""
@@ -15938,7 +17288,7 @@ def codex_approval_answered_since(at):
     if not path or at is None:
         return None
     try:
-        db = sqlite3.connect("file:%s?mode=ro" % pathname2url(path), uri=True, timeout=2)
+        db = sqlite_ro(path)
         try:
             rows = db.execute("select feedback_log_body from logs where ts >= ? and ts + ts_nanos / 1e9 >= ? "
                               "and feedback_log_body like '<- response:%Approval%' order by id desc limit 20", (int(at) - 1, at)).fetchall()
@@ -16012,7 +17362,7 @@ def codex_fallback_snapshots(listed):
     since = int(time.time()) - CODEX_FALLBACK_HOURS * 3600
     queueable = bool(codex_queue_db())
     try:
-        db = sqlite3.connect("file:%s?mode=ro" % pathname2url(path), uri=True, timeout=2)
+        db = sqlite_ro(path)
         try:
             db.row_factory = sqlite3.Row
             columns = {row[1] for row in db.execute("pragma table_info(threads)")}
@@ -16122,7 +17472,7 @@ def codex_queue_db():
         return None
     path = max(found)[1]
     try:
-        db = sqlite3.connect("file:%s?mode=ro" % pathname2url(path), uri=True, timeout=2)
+        db = sqlite_ro(path)
         try:
             columns = {row[1] for row in db.execute("pragma table_info(queued_items)")}
         finally:
@@ -16216,7 +17566,7 @@ def codex_goals():
         return _CODEX_GOALS["goals"]
     goals = {}
     try:
-        db = sqlite3.connect("file:%s?mode=ro" % pathname2url(path), uri=True, timeout=2)
+        db = sqlite_ro(path)
         try:
             rows = db.execute("select thread_id, objective, status, token_budget, tokens_used, time_used_seconds, created_at_ms, updated_at_ms "
                               "from thread_goals").fetchall()
@@ -16430,7 +17780,7 @@ class CodexIpcLink:
         path = codex_state_db()
         if path:
             try:
-                db = sqlite3.connect("file:%s?mode=ro" % pathname2url(path), uri=True, timeout=2)
+                db = sqlite_ro(path)
                 try:
                     since = int(time.time()) - 3 * 86400
                     rows = db.execute("select id, updated_at from threads where archived = 0 and updated_at > ? "
@@ -17243,7 +18593,7 @@ def install_opencode_plugin():
     os.makedirs(os.path.dirname(target), exist_ok=True)
     with open(target + ".tmp", "w", encoding="utf-8") as handle:
         handle.write(OPENCODE_PLUGIN)
-    os.replace(target + ".tmp", target)
+    replace_file(target + ".tmp", target)
     log("已安装 OpenCode 插件：%s（重启 OpenCode 后生效）" % target)
     return target
 
@@ -17425,13 +18775,21 @@ def dsh_listeners():
     return found
 
 
+DSH_PROBE_MARKS = (b"dsh web authentication", b"<dsh-device-pairing")
+
+
 def dsh_probe(port):
-    """是不是 DSH 的网页服务：不带 cookie 访问首页，DSH 回 401 和一句固定的提示"""
+    """是不是 DSH 的网页服务：不带 cookie 访问首页，DSH 回 401。0.2 回一句固定的纯文本提示；
+    0.3 起回「Connect to this Host」登录页（13 KB 左右的网页，里面有 DSH 自己的 <dsh-device-pairing> 元素）。
+    只认旧提示的话 0.3 的 DSH 全被当成别的程序跳过，会话和余额都不出（12-18 Mac 上 0.3.0-rc.2 实测）"""
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
     try:
         conn.request("GET", "/", headers={"Accept": "text/plain"})
         response = conn.getresponse()
-        return response.status == 401 and b"dsh web authentication" in response.read(400)
+        if response.status != 401:
+            return False
+        body = response.read(262144)
+        return any(mark in body for mark in DSH_PROBE_MARKS)
     except (OSError, http.client.HTTPException):
         return False
     finally:
@@ -19982,7 +21340,7 @@ def opencode_usage(since_ms, db_path=None):
         if span is not None:
             ranges.append((span[1] - 60000, now + 1))
         try:
-            db = sqlite3.connect("file:%s?mode=ro" % path.replace("\\", "/").replace("?", "%3f"), uri=True, timeout=2)
+            db = sqlite_ro(path)
             try:
                 for begin, end in ranges:
                     rows = db.execute("select p.id, p.time_created, p.data, m.data, s.directory from part p join message m on m.id = p.message_id "
@@ -21588,7 +22946,7 @@ def run_file_state(rid, state):
         tmp = os.path.join(TERM_RUN_DIR, rid + ".state.tmp")
         with open(tmp, "w", encoding="utf-8") as handle:
             json.dump(state, handle, ensure_ascii=False)
-        os.replace(tmp, os.path.join(TERM_RUN_DIR, rid + ".state"))
+        replace_file(tmp, os.path.join(TERM_RUN_DIR, rid + ".state"))
     except OSError:
         pass
 
@@ -21618,6 +22976,7 @@ BROWSER_SIZE = (1280, 800)
 # 下面两项用户可在电脑端设置里改（经环境变量 CCPULSE_BROWSER_IDLE 分钟数 / CCPULSE_BROWSER_MAX 带来，改了经 browser_config 当场生效）
 BROWSER_IDLE = int(float(os.environ.get("CCPULSE_BROWSER_IDLE") or 10) * 60)   # 没有指令、没人看画面多久回收
 BROWSER_GONE_GRACE = 120        # 会话结束后多久关
+BROWSER_BLANK_IDLE = 120        # 只剩空白页（没打开任何网页）又没有指令多久就关：开了不用的别一直占着
 BROWSER_MAX = int(os.environ.get("CCPULSE_BROWSER_MAX") or 4)   # 同时开着的上限（再按可用内存往下压）
 BROWSER_EST_MB = 500            # 估算每个浏览器占多少
 BROWSER_LOW_MEM_MB = 1024       # 可用内存低于这个：空闲的马上回收、不开新的（除非一个都没开）
@@ -21643,6 +23002,281 @@ BROWSER_CLI_WORDS = ("agent-browser", "playwright-cli", "ccpulse-watch.py browse
 BROWSER_MCP_PREFIXES = ("mcp__playwright", "mcp__chrome-devtools", "mcp__chrome_devtools", "mcp__browser", "mcp__puppeteer")
 
 
+# 调度中心（12-11 用户要的：agent 开的浏览器、模拟器集中在一个窗口里看——占多少资源、开了多久、调度日志、实时画面、接管）。
+# 这里是它在 watcher 里的两样公共东西：调度日志（SchedLog，两个调度器每次开 / 关 / 排队 / 释放 / 接管都记一条）、
+# 进程树的内存和 CPU（ProcMeter）。状态汇总和按目标看画面、接管在 center_status / cmd=center（见 browser_fast）。
+SCHED_LOG_FILE = os.path.join(DATA_DIR, "sched-log.jsonl")
+SCHED_LOG_KEEP = 400
+# 原因写成代码（界面按语言显示）：调度器里的原因是给日志看的中文句子，按关键词认
+_SCHED_WHY = (("没打开网页", "blank"), ("腾出位置", "evict"), ("agent", "agent"), ("会话已结束", "session_ended"), ("空闲", "idle"), ("没再用", "idle"),
+              ("内存不", "low_mem"), ("用户", "user"), ("已退出", "exited"), ("没人用", "unused"), ("开机失败", "boot_failed"),
+              ("不是 Kiteline 关的", "external"))
+
+
+def _sched_why(why):
+    """调度器里的中文原因 → (代码, 里面的数字)"""
+    text = str(why or "")
+    code = next((c for word, c in _SCHED_WHY if word in text), "")
+    num = re.search(r"\d+", text)
+    return code, (int(num.group(0)) if num and code in ("idle", "low_mem") else None)
+
+
+class SchedLog:
+    """调度日志：最近 SCHED_LOG_KEEP 条，存在 SCHED_LOG_FILE（watcher 重启不丢）。
+    一条 = {t 毫秒, kind browser|device, ev, sessionId, name, why 原因代码, n 原因里的数字, by 谁, text 补充说明}"""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.rows = None
+
+    def _load(self):
+        rows = []
+        try:
+            with open(SCHED_LOG_FILE, encoding="utf-8") as handle:
+                for line in handle.readlines()[-SCHED_LOG_KEEP:]:
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(row, dict) and row.get("t"):
+                        rows.append(row)
+        except OSError:
+            pass
+        self.rows = rows
+
+    def add(self, kind, ev, sid="", name="", why="", **extra):
+        row = {"t": int(time.time() * 1000), "kind": kind, "ev": ev}
+        if sid:
+            row["sessionId"] = sid
+        if name:
+            row["name"] = name
+        code, num = _sched_why(why)
+        if code:
+            row["why"] = code
+        if num is not None:
+            row["n"] = num
+        row.update({k: v for k, v in extra.items() if v not in (None, "")})
+        if kind == "device" and ev in ("reuse", "borrow", "boot", "adopt") and name:
+            _device_used(extra.get("dev") or "", name)   # 记进「用过的模拟器」（设备清单用）
+        try:
+            with self.lock:
+                if self.rows is None:
+                    self._load()
+                if self.rows and row["t"] <= self.rows[-1]["t"]:
+                    row["t"] = self.rows[-1]["t"] + 1   # 同一毫秒里的两条也分得出先后（客户端按 t 续取）
+                self.rows.append(row)
+                rewrite = len(self.rows) > SCHED_LOG_KEEP * 2
+                if rewrite:
+                    self.rows = self.rows[-SCHED_LOG_KEEP:]
+                os.makedirs(os.path.dirname(SCHED_LOG_FILE), exist_ok=True)
+                with open(SCHED_LOG_FILE, "w" if rewrite else "a", encoding="utf-8") as handle:
+                    for item in (self.rows if rewrite else [row]):
+                        handle.write(json.dumps(item, ensure_ascii=False) + "\n")
+        except Exception as exc:
+            log("调度日志没记上：%r" % exc)
+
+    def recent(self, since=0, limit=SCHED_LOG_KEEP):
+        with self.lock:
+            if self.rows is None:
+                self._load()
+            return [r for r in self.rows if r["t"] > since][-limit:]
+
+
+SCHED = SchedLog()
+
+
+class ProcMeter:
+    """进程树（一个进程连同子孙）占的内存和 CPU。CPU 按一个核 100% 算（同活动监视器）：
+    macOS 直接用 ps 的 %cpu（近期值）；Linux / Windows 取累计 CPU 时间，两次采样的差除以间隔（第一次没有数）"""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.at = 0.0
+        self.kids = {}       # 父进程号 → [子进程号]
+        self.rss = {}        # 进程号 → 常驻内存（KB）
+        self.pct = {}        # 进程号 → %cpu（只有 macOS）
+        self.cmds = {}       # 进程号 → 命令行（macOS / Linux：找 iOS 模拟器的进程、认遗留的浏览器进程）
+        # macOS：进程号 → 物理内存占用（KB，top 的 MEM，同活动监视器）。ps 的 rss 把共享的系统库每个进程都算一遍，
+        # 一台 iOS 模拟器一百多个进程加起来有三十多 GB（12-11 实测），不能用
+        self.foot = {}
+        self.foot_at = 0.0
+        self.prev = {}       # 条目 → (时刻, 累计 CPU 秒)
+        self.last = {}       # 条目 → 上次算出的 CPU%（采样间隔太短时沿用）
+
+    def refresh(self, max_age=2.0):
+        with self.lock:
+            now = time.time()
+            if now - self.at < max_age:
+                return
+            self.at = now
+            kids, rss, pct, cmds = {}, {}, {}, {}
+            if IS_WINDOWS:
+                for pid, parent in _win_processes():
+                    kids.setdefault(parent, []).append(pid)
+            else:
+                mac = sys.platform == "darwin"
+                try:
+                    out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,rss=,%cpu=,command="],
+                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5).stdout.decode("utf-8", "replace")
+                except Exception:
+                    out = ""
+                for line in out.splitlines():
+                    parts = line.split(None, 4)
+                    if len(parts) < 4:
+                        continue
+                    try:
+                        pid, ppid, size = int(parts[0]), int(parts[1]), int(parts[2])
+                    except ValueError:
+                        continue
+                    kids.setdefault(ppid, []).append(pid)
+                    rss[pid] = size
+                    if mac:
+                        try:
+                            pct[pid] = float(parts[3].replace(",", "."))
+                        except ValueError:
+                            pass
+                    if len(parts) > 4:
+                        cmds[pid] = parts[4]
+                if mac and now - self.foot_at > 6:
+                    self.foot_at = now
+                    foot = {}
+                    try:
+                        out = subprocess.run(["top", "-l", "1", "-n", "4000", "-stats", "pid,mem"], stdout=subprocess.PIPE,
+                                             stderr=subprocess.DEVNULL, timeout=8).stdout.decode("utf-8", "replace")
+                    except Exception:
+                        out = ""
+                    for line in out.splitlines():
+                        match = re.match(r"^\s*(\d+)\s+(\d+(?:\.\d+)?)([BKMG])", line)
+                        if match:
+                            foot[int(match.group(1))] = float(match.group(2)) * {"B": 1 / 1024.0, "K": 1, "M": 1024, "G": 1048576}[match.group(3)]
+                    if foot:
+                        self.foot = foot
+            self.kids, self.rss, self.pct, self.cmds = kids, rss, pct, cmds
+
+    def tree(self, roots):
+        todo, seen = [r for r in roots if isinstance(r, int) and r > 0], set()
+        while todo:
+            pid = todo.pop()
+            if pid in seen:
+                continue
+            seen.add(pid)
+            todo.extend(self.kids.get(pid, []))
+        return seen
+
+    def find(self, *words):
+        """命令行里这几个词都有的进程（Windows 上没有命令行，找不到）"""
+        return [pid for pid, cmd in self.cmds.items() if all(w in cmd for w in words)]
+
+    @staticmethod
+    def _cpu_seconds(pid):
+        if IS_WINDOWS:
+            handle = _win_open(pid)
+            if not handle:
+                return 0.0
+            try:
+                times = [wintypes.FILETIME() for _ in range(4)]
+                if not _k32.GetProcessTimes(handle, *[ctypes.byref(t) for t in times]):
+                    return 0.0
+                return sum((t.dwHighDateTime << 32 | t.dwLowDateTime) for t in times[2:]) / 1e7
+            finally:
+                _k32.CloseHandle(handle)
+        try:
+            with open("/proc/%d/stat" % pid, "rb") as handle:
+                fields = handle.read().rsplit(b")", 1)[1].split()
+            return (int(fields[11]) + int(fields[12])) / float(os.sysconf("SC_CLK_TCK"))
+        except (OSError, ValueError, IndexError):
+            return 0.0
+
+    def usage(self, key, roots):
+        """→ (内存 MB 或 None, CPU% 或 None)。key：这个条目的名字（记上次的 CPU 时间用）"""
+        pids = self.tree(roots)
+        if not pids:
+            return None, None
+        if IS_WINDOWS:
+            mem = sum(_win_working_set(p) for p in pids) / 1048576.0
+        else:
+            mem = sum(self.foot.get(p, self.rss.get(p, 0)) if self.foot else self.rss.get(p, 0) for p in pids) / 1024.0
+        if self.pct:
+            cpu = sum(self.pct.get(p, 0.0) for p in pids)
+        else:
+            now, total = time.time(), sum(self._cpu_seconds(p) for p in pids)
+            before = self.prev.get(key)
+            cpu = self.last.get(key)
+            if not before or now - before[0] >= 1.0:
+                if before:
+                    cpu = max(0.0, (total - before[1]) / (now - before[0]) * 100.0)
+                    self.last[key] = cpu
+                self.prev[key] = (now, total)
+        return (int(round(mem)) if mem else None), (round(cpu, 1) if cpu is not None else None)
+
+    def forget(self, keep):
+        for store in (self.prev, self.last):
+            for key in [k for k in store if k not in keep]:
+                store.pop(key, None)
+
+
+METER = ProcMeter()
+
+
+class DiskMeter:
+    """目录占多少硬盘：后台线程慢慢量（一个浏览器的用户数据几百 MB、上万个文件），量好的留 60 秒；没量好的先不给数"""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.sizes = {}      # 路径 → (字节, 量的时刻)
+        self.busy = False
+
+    @staticmethod
+    def measure(path):
+        if not IS_WINDOWS:
+            try:
+                out = subprocess.run(["du", "-sk", path], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60).stdout
+                return int(out.split()[0]) * 1024
+            except Exception:
+                pass
+        total = 0
+        for root, _dirs, files in os.walk(path):
+            for name in files:
+                try:
+                    total += os.lstat(os.path.join(root, name)).st_size
+                except OSError:
+                    continue
+        return total
+
+    def get(self, path):
+        row = self.sizes.get(path)
+        return row[0] if row else None
+
+    def want(self, paths, max_age=60):
+        """这些目录要有数：没量过或太旧的排进后台量（同时只跑一轮）"""
+        now = time.time()
+        todo = [p for p in paths if p not in self.sizes or now - self.sizes[p][1] > max_age]
+        with self.lock:
+            if self.busy or not todo:
+                return
+            self.busy = True
+
+        def run():
+            try:
+                for path in todo:
+                    if os.path.isdir(path):
+                        self.sizes[path] = (self.measure(path), time.time())
+                    else:
+                        self.sizes.pop(path, None)
+                for path in [p for p in self.sizes if not os.path.isdir(p)]:
+                    self.sizes.pop(path, None)
+            finally:
+                self.busy = False
+
+        threading.Thread(target=run, name="disk-meter", daemon=True).start()
+
+    def forget(self, path):
+        self.sizes.pop(path, None)
+
+
+DISK = DiskMeter()
+
+
 def browser_folder(session_id):
     return os.path.join(BROWSER_DIR, re.sub(r"[^A-Za-z0-9._-]", "_", session_id or "shared"))
 
@@ -21661,7 +23295,7 @@ def _write_json(path, data):
         tmp = path + ".%d.tmp" % os.getpid()
         with open(tmp, "w", encoding="utf-8") as handle:
             json.dump(data, handle, ensure_ascii=False)
-        os.replace(tmp, path)
+        replace_file(tmp, path)
     except OSError:
         pass
 
@@ -22412,6 +24046,7 @@ class BrowserPool:
         self.tunnel = int(os.environ.get("CCPULSE_BROWSER_TUNNEL") or 0) or None
         self.seen = {}               # 远端模式：经通道用过浏览器的会话 → {since, used}
         self.last_state = None       # 本机模式：上次告诉电脑端的各浏览器状态（browser_state）
+        self.waiting = {}            # 满了在排队的会话 → 开始等的时刻（调度日志只记一次）
         self.recent = {}             # 浏览器关了、有录像的会话 → {since, ended, url, title, recs}（小窗变成「回放」卡片，留 24 小时）
         self.pruned_at = 0.0
 
@@ -22429,9 +24064,25 @@ class BrowserPool:
         item = self.items.get(sid)
         if not item:
             return False
-        if self.viewers(sid) or sid in self.asks:
+        if self.watching(sid) or sid in self.asks:
             return False
         return now - item["used"] >= BROWSER_IDLE
+
+    def watching(self, sid):
+        """有人在放大看或接管着：不回收。小窗、调度中心的缩略图只是顺带看着，不算（12-12：调度中心开着时缩略图让空闲的浏览器一直关不掉）"""
+        return "full" in set(self.viewers(sid).values())
+
+    def blank(self, sid, now):
+        """开着却没打开任何网页（只有空白页）、也有一阵没指令了"""
+        item = self.items.get(sid) or {}
+        link = item.get("link")
+        if not item or not (link and link.alive) or self.watching(sid) or sid in self.asks:
+            return False
+        if now - item["used"] < BROWSER_BLANK_IDLE or now - item.get("started", now) < BROWSER_BLANK_IDLE:
+            return False
+        tabs = link.tabs()
+        return all((t.get("url") or "about:blank").split("#")[0] in ("about:blank", "chrome://newtab/", "edge://newtab/",
+                                                                      "chrome://new-tab-page/", "") for t in tabs)
 
     def viewers(self, sid):
         item = self.items.get(sid) or {}
@@ -22452,6 +24103,9 @@ class BrowserPool:
             if len(self.items) >= self.limit():
                 victim = self._lru_idle(force=True)
                 if victim is None:
+                    if sid not in self.waiting:
+                        self.waiting[sid] = time.time()
+                        SCHED.add("browser", "queue", sid, n=len(self.items))
                     return None
                 self.close(victim, "腾出位置给别的会话")
         info = browser_start(sid)
@@ -22464,6 +24118,8 @@ class BrowserPool:
                         {"sessionId": sid, "pid": info["pid"], "port": info["port"], "browser": info.get("browser"),
                          "started": now, "remote": remote})
             log("会话 %s 开了浏览器（端口 %s，%d 个在开）" % (sid[:8], info["port"], len(self.items)))
+            waited = self.waiting.pop(sid, None)
+            SCHED.add("browser", "open", sid, n=len(self.items), waited=int(now - waited) if waited else None)
         self.changed(sid)
         return item
 
@@ -22471,7 +24127,7 @@ class BrowserPool:
         """最久没用、也没人在看、没在等用户的那个；force 时不要求满 10 分钟（满了要腾位置）"""
         now = time.time()
         rows = [(item["used"], sid) for sid, item in self.items.items()
-                if not self.viewers(sid) and sid not in self.asks and (force and now - item["used"] > 60 or self.idle(sid, now))]
+                if not self.watching(sid) and sid not in self.asks and (force and now - item["used"] > 60 or self.idle(sid, now))]
         return min(rows)[1] if rows else None
 
     def touch(self, sid):
@@ -22492,6 +24148,7 @@ class BrowserPool:
         _kill_browser(item["pid"])
         _remove_quiet(os.path.join(browser_folder(sid), "state.json"))
         log("会话 %s 的浏览器关了%s" % (sid[:8], "：" + why if why else ""))
+        SCHED.add("browser", "close", sid, why=why, secs=int(time.time() - item["started"]))
         self.changed(sid)
 
     def remember_closed(self, sid, item):
@@ -22510,6 +24167,8 @@ class BrowserPool:
         if item and item.get("link"):
             item["link"].shutdown()
         log("会话 %s 的浏览器：%s" % (sid[:8], why))
+        if item:
+            SCHED.add("browser", "close", sid, why=why, secs=int(time.time() - item["started"]))
         self.changed(sid)
 
     def link_gone(self, link):
@@ -22625,6 +24284,7 @@ class BrowserPool:
                     self.touch(sid)
                     self.changed(sid)
                     emit({"event": "browser_ask", "sessionId": sid, "note": request.get("note") or ""})
+                    SCHED.add("browser", "ask", sid, text=(request.get("note") or "")[:120])
                     result = {"asked": True}
                 elif op == "status":
                     result = self.status()
@@ -22662,7 +24322,10 @@ class BrowserPool:
             if self.idle(sid, now):
                 self.close(sid, "空闲 %d 分钟" % (BROWSER_IDLE // 60))
                 continue
-            if free is not None and free < BROWSER_LOW_MEM_MB and not self.viewers(sid) and sid not in self.asks \
+            if self.blank(sid, now):
+                self.close(sid, "没打开网页，空闲 %d 分钟" % (BROWSER_BLANK_IDLE // 60))
+                continue
+            if free is not None and free < BROWSER_LOW_MEM_MB and not self.watching(sid) and sid not in self.asks \
                     and now - item["used"] > 60:
                 self.close(sid, "可用内存不足（%d MB）" % free)
                 free = _free_mem_mb()
@@ -22977,6 +24640,8 @@ class BrowserPool:
             on = bool(request.get("on"))
             item = self.items.get(sid)
             if item:
+                if on != bool(item.get("control")):
+                    SCHED.add("browser", "takeover" if on else "handback", sid, by=request.get("device") or "")
                 item["control"] = {"by": request.get("device") or "", "at": int(time.time() * 1000)} if on else None
             if not on and sid in self.asks:
                 ask = self.asks.pop(sid)
@@ -23374,7 +25039,7 @@ def sync_browser_env(enabled):
         with open(tmp, "w", encoding="utf-8", newline="\n") as handle:
             json.dump(data, handle, ensure_ascii=False, indent=2)
             handle.write("\n")
-        os.replace(tmp, path)
+        replace_file(tmp, path)
         log("Claude 设置里%s Playwright MCP 连 Kiteline 浏览器的环境变量" % ("加上了" if enabled else "去掉了"))
     except OSError as exc:
         log("改 Claude 设置失败：%s" % exc)
@@ -23486,6 +25151,10 @@ def _emulator_pid(pid):
     except (OSError, subprocess.SubprocessError):
         return False
     return "emulator" in cmd or "qemu-system" in cmd
+
+
+class DeviceBusy(RuntimeError):
+    """要的那种模拟器都被别的会话占着：排队等，不算出错"""
 
 
 class DevicePool:
@@ -23609,8 +25278,22 @@ class DevicePool:
         return current
 
     # --- 申请 / 释放 ---
-    def acquire(self, sid, kind, want=None):
-        """给会话一台模拟器 → (条目, None)；要排队 → (None, 原因)；出错抛异常"""
+    @staticmethod
+    def model_of(row):
+        """机型名：iOS 取设备类型标识的末段（iPhone-17-Pro → iPhone 17 Pro），安卓没有机型、给空"""
+        return (row.get("type") or "").rsplit(".", 1)[-1].replace("-", " ").strip()
+
+    @classmethod
+    def model_match(cls, row, model):
+        """--model 要的机型对不对得上：不分大小写、不看空格和横线，写一部分也行（iphone / ipad / watch / iPhone 17 Pro）"""
+        if not model or row.get("kind") == "android":
+            return True
+        squash = lambda text: re.sub(r"[^a-z0-9]", "", (text or "").lower())
+        return squash(model) in squash(cls.model_of(row))
+
+    def acquire(self, sid, kind, want=None, model=None):
+        """给会话一台模拟器 → (条目, None)；要排队 → (None, 原因)；出错抛异常。
+        model：按机型要（不指定哪一台）——同机型的已有模拟器里挑一台接着用，各个项目共用，不为每个项目另建"""
         if kind not in ("ios", "android"):
             raise RuntimeError("--kind 只能是 ios 或 android")
         tools = self.available_tools()
@@ -23622,16 +25305,18 @@ class DevicePool:
             now = time.time()
             # 已经拿着同一种的：直接给（指定了别的名字的除外）
             for item in self.items.values():
-                if item["holder"] == sid and item["kind"] == kind and (not want or want in (item["id"], item["name"], item.get("avd"))):
+                if item["holder"] == sid and item["kind"] == kind and (not want or want in (item["id"], item["name"], item.get("avd"))) \
+                        and self.model_match(item, model):
                     item["used"] = now
                     return item, None
             # 释放了还没关的：接着用（指定名字的要对得上）
             for item in self.items.values():
                 if item["kind"] == kind and not item["holder"] and item["state"] == "ready" \
-                        and (not want or want in (item["id"], item["name"], item.get("avd"))):
+                        and (not want or want in (item["id"], item["name"], item.get("avd"))) and self.model_match(item, model):
                     item.update(holder=sid, used=now, released=None)
                     self.save()
                     log("模拟器 %s 交给会话 %s（接着用，不用重新开机）" % (item["name"], sid[:8]))
+                    SCHED.add("device", "reuse", sid, item["name"], dev=item["kind"])
                     return item, None
             running = [i for i in self.items.values() if i["state"] in ("ready", "booting")]
             if len(running) >= self.limit():
@@ -23648,7 +25333,10 @@ class DevicePool:
                     self.shutdown(spare, "可用内存不够开新的（%d MB）" % free)
                     return None, "可用内存不够，正在关掉一台空着的模拟器"
                 return None, "可用内存不够（剩 %d MB，再开一台约要 %d MB，至少要留 %d MB）" % (free, need, DEVICE_LOW_MEM_MB)
-            target = self._pick(kind, want)
+            try:
+                target = self._pick(kind, want, model)
+            except DeviceBusy as busy:
+                return None, str(busy)
             key = "%s:%s" % (kind, target.get("id") or "avd-" + target["avd"])
             if target.get("state") == "Booted":
                 # 已经开着（用户或别的程序开的）：借来用，但不归我们关
@@ -23658,33 +25346,45 @@ class DevicePool:
                 self.items[key] = item
                 self.save()
                 log("模拟器 %s 已经开着，交给会话 %s（不是 Kiteline 开的，用完不关）" % (item["name"], sid[:8]))
+                SCHED.add("device", "borrow", sid, item["name"], dev=item["kind"])
                 return item, None
             item = {"key": key, "kind": kind, "id": target.get("id"), "name": target["name"], "avd": target.get("avd"),
                     "type": target.get("type"), "holder": sid, "started": now, "used": now, "state": "booting",
                     "ours": True, "viewers": {}, "pid": None, "released": None}
             self.items[key] = item
+        SCHED.add("device", "boot", sid, item["name"], dev=kind)
         self._boot(item)
         return item, None
 
-    def _pick(self, kind, want):
+    def _pick(self, kind, want, model=None):
         rows = self.list_ios() if kind == "ios" else self.list_android()
         taken = {i["id"] for i in self.items.values() if i.get("id")} | {i.get("avd") for i in self.items.values() if i.get("avd")}
         if want:
             hit = next((r for r in rows if want in (r.get("id"), r.get("name"), r.get("avd"))), None)
             if not hit:
-                raise RuntimeError("没找到名叫 %s 的%s" % (want, "iOS 模拟器" if kind == "ios" else "安卓模拟器（AVD）"))
+                raise RuntimeError("没找到名叫 %s 的%s。不要为此新建：用 --model 机型（如 --model \"iPhone 17 Pro\"、--model ipad）复用已有的，"
+                                   "device list 看现有的" % (want, "iOS 模拟器" if kind == "ios" else "安卓模拟器（AVD）"))
             if hit.get("id") in taken or (hit.get("avd") and hit.get("avd") in taken):
                 raise RuntimeError("%s 正被别的会话用着" % want)
             return hit
         free = [r for r in rows if r.get("id") not in taken and (not r.get("avd") or r["avd"] not in taken)]
+        used = _json_file(DEVICE_USED_FILE) or {}
+        times = lambda r: int((used.get(kind + ":" + (r.get("name") or "")) or {}).get("times") or 0)
         if kind == "ios":
-            # 默认挑最新系统的 iPhone、关着的（开着的可能是用户在用的）
-            free = [r for r in free if "iPhone" in (r.get("type") or r.get("name") or "") and r["state"] != "Booted"]
-            free.sort(key=lambda r: r["ver"], reverse=True)
+            # 没指定机型要 iPhone；关着的（开着的可能是用户在用的）。同机型有好几台时都用同一台：
+            # 用得最多的排前面（再看系统新旧），各个项目、各个会话落到同一台上，别的那几台就不会再被开起来
+            free = [r for r in free if (self.model_match(r, model) if model else "iPhone" in (r.get("type") or r.get("name") or ""))
+                    and r["state"] != "Booted"]
+            free.sort(key=lambda r: (times(r), r["ver"]), reverse=True)
         else:
             free = [r for r in free if r["state"] != "Booted"]
+            free.sort(key=times, reverse=True)
         if not free:
-            raise RuntimeError("没有空着的%s可用（都在用，或还没建）" % ("iPhone 模拟器" if kind == "ios" else "安卓模拟器（AVD）"))
+            what = ("机型是 %s 的 iOS 模拟器" % model) if model and kind == "ios" else ("iPhone 模拟器" if kind == "ios" else "安卓模拟器（AVD）")
+            same = [r for r in rows if kind == "ios" and (self.model_match(r, model) if model else "iPhone" in (r.get("type") or ""))]
+            if same:   # 有，但都被占着：排队等那一台，不另开、不新建
+                raise DeviceBusy("%s都在用（%s），等它空出来" % (what, "、".join(r["name"] for r in same[:3])))
+            raise RuntimeError("没有%s可用（还没建）。device list 看现有的机型" % what)
         return free[0]
 
     def _boot(self, item):
@@ -23726,10 +25426,12 @@ class DevicePool:
                         raise RuntimeError("等开机超时")
                 item["state"] = "ready"
                 log("模拟器 %s 开好了（会话 %s）" % (item["name"], (item["holder"] or "")[:8]))
+                SCHED.add("device", "ready", item["holder"], item["name"], dev=item["kind"], secs=int(time.time() - item["started"]))
             except Exception as exc:
                 item["state"], item["error"] = "failed", str(exc)
                 self.failed[item["holder"] or "shared"] = (time.time(), item["kind"], "%s 开机失败：%s" % (item["name"], exc))
                 log("模拟器 %s 开机失败：%s" % (item["name"], exc))
+                SCHED.add("device", "boot_failed", item["holder"], item["name"], dev=item["kind"], text=str(exc)[:160])
                 self.shutdown(item, "开机失败")
             self.save()
         threading.Thread(target=run, name="device-boot", daemon=True).start()
@@ -23763,6 +25465,7 @@ class DevicePool:
     def release(self, item, why):
         if item["holder"]:
             log("模拟器 %s 从会话 %s 释放：%s" % (item["name"], item["holder"][:8], why))
+            SCHED.add("device", "release", item["holder"], item["name"], why=why, dev=item["kind"])
         item["holder"], item["released"] = None, time.time()
         if not item["ours"]:
             with self.lock:
@@ -23776,6 +25479,8 @@ class DevicePool:
         if not item.get("ours"):
             return
         log("关掉模拟器 %s：%s" % (item["name"], why))
+        if "开机失败" not in why:
+            SCHED.add("device", "close", "", item["name"], why=why, dev=item["kind"], secs=int(time.time() - item["started"]))
         tools = self.available_tools()
         if item["kind"] == "ios" and item.get("id") and tools.get("xcrun"):
             threading.Thread(target=_run_quiet, args=([tools["xcrun"], "simctl", "shutdown", item["id"]],), kwargs={"timeout": 60},
@@ -23834,6 +25539,7 @@ class DevicePool:
                                            "type": "", "holder": sid, "started": seen["since"], "used": at, "state": "ready",
                                            "ours": True, "viewers": {}, "pid": None, "released": None, "adopted": True}
                         log("会话 %s 自己开了模拟器 %s：归调度器管（闲置会回收）" % (sid[:8], booted[key]))
+                        SCHED.add("device", "adopt", sid, booted[key], dev=kind)
                         self.save()
 
     def _match(self, target, booted):
@@ -23938,7 +25644,7 @@ class DevicePool:
         self.runner.start()
 
     def save(self):
-        rows = [{k: v for k, v in item.items() if k not in ("viewers", "frame", "casting", "drag")}
+        rows = [{k: v for k, v in item.items() if k not in ("viewers", "frame", "casting", "drag", "control")}
                 for item in list(self.items.values()) if item.get("ours")]
         _write_json(os.path.join(DEVICE_DIR, "state.json"), {"items": rows, "reaping": sorted(self.reaping)})
 
@@ -23984,7 +25690,7 @@ class DevicePool:
                         _write_json(os.path.join(folder, rid + ".wait"), {"why": "前面还有 %d 个在排队" % waiting, "position": waiting})
                         waiting += 1
                         continue
-                    item, why = self.acquire(sid, kind, request.get("name"))
+                    item, why = self.acquire(sid, kind, request.get("name"), request.get("model"))
                     if item is None:
                         queue.append(rid)
                         _write_json(os.path.join(folder, rid + ".wait"), {"why": why, "position": waiting})
@@ -24009,6 +25715,10 @@ class DevicePool:
                 _write_json(os.path.join(folder, rid + ".err"), {"error": str(exc) or repr(exc)})
             for ext in ("req", "wait", "taken"):
                 _remove_quiet(os.path.join(folder, "%s.%s" % (rid, ext)))
+        for rid in queue:
+            if rid not in self.queue:
+                waiter = _json_file(os.path.join(folder, rid + ".req")) or {}
+                SCHED.add("device", "queue", waiter.get("sessionId") or "", dev=waiter.get("kind") or "ios", n=len(queue))
         self.queue = queue   # 排队的人走了（子命令被中断、请求文件没了）自然就不在队里
 
     def _sweep(self):
@@ -24029,6 +25739,7 @@ class DevicePool:
                 with self.lock:
                     self.items.pop(item["key"], None)
                 log("模拟器 %s 已经关了（不是 Kiteline 关的）" % item["name"])
+                SCHED.add("device", "close", item["holder"], item["name"], why="不是 Kiteline 关的", dev=item["kind"])
                 self.save()
                 continue
             if item["state"] != "ready":
@@ -24130,13 +25841,19 @@ class DevicePool:
         if op in ("tab", "actions"):
             return {"tabs": [], "actions": []}
         if op == "control":
+            on = bool(request.get("on"))
+            if on != bool(item.get("control")):
+                SCHED.add("device", "takeover" if on else "handback", item["holder"], item["name"], dev=item["kind"],
+                          by=request.get("device") or "")
+            item["control"] = {"by": request.get("device") or "", "at": int(time.time() * 1000)} if on else None
             return {}
         raise RuntimeError("模拟器不支持这个操作：%s" % op)
 
     def _cast(self, item):
         """有人看时一张张截屏推过去，没人看了就停（线程退出）"""
         try:
-            while item["key"] in self.items and self.viewers(item):
+            # external：不在调度里、调度中心照样能看的那些（见 _center_externals）
+            while (item["key"] in self.items or CENTER_EXTERNAL.get(item["key"]) is item) and self.viewers(item):
                 started = time.time()
                 levels = set(self.viewers(item).values())
                 width, fps = DEVICE_LEVELS["full" if "full" in levels else "thumb"]
@@ -24191,14 +25908,22 @@ class DevicePool:
 
     def _emit(self, item):
         frame = item.get("frame")
-        if not frame or not item["holder"]:
+        if not frame:
             return
-        levels = set(self.viewers(item).values())
+        viewers = self.viewers(item)
+        levels = set(viewers.values())
+        title = ("iOS 模拟器" if item["kind"] == "ios" else "安卓模拟器") + " · " + item["name"]
+        if any(v.startswith("center:") for v in viewers):
+            # 调度中心（cmd=center）：一个会话可能同时有浏览器和模拟器，按设备 key 发，不和会话小窗的画面混
+            emit({"event": "device_frame", "key": item["key"], "seq": item.get("frame_seq", 0), "data": frame["data"],
+                  "cssW": frame["w"], "cssH": frame["h"], "url": "device://%s/%s" % (item["kind"], item["id"]), "title": title,
+                  "level": "full" if "full" in levels else "thumb", "device": item["kind"]})
+        if not item["holder"] or all(v.startswith("center:") for v in viewers):
+            return
         # cssW / cssH 给的是设备点数的比例（客户端按它算宽高比、把点击换成 0～1 的位置）
         emit({"event": "browser_frame", "sessionId": item["holder"], "seq": item.get("frame_seq", 0), "data": frame["data"],
               "cssW": frame["w"], "cssH": frame["h"], "url": "device://%s/%s" % (item["kind"], item["id"]),
-              "title": ("iOS 模拟器" if item["kind"] == "ios" else "安卓模拟器") + " · " + item["name"],
-              "level": "full" if "full" in levels else "thumb", "device": item["kind"]})
+              "title": title, "level": "full" if "full" in levels else "thumb", "device": item["kind"]})
 
     def input(self, item, request):
         frame = item.get("frame") or {}
@@ -24307,12 +26032,17 @@ def _device_request(op, session_id, extra=None, wait=30.0):
 
 def command_device(argv):
     """agent 用的 iOS / 安卓模拟器（Kiteline 调度：排队、按内存放行、闲置自动关；手机和电脑上能看到实时画面、能接管）：
-    device acquire --kind ios|android [--name 设备名或 UDID / AVD 名]
+    device acquire --kind ios|android [--model 机型] [--name 设备名或 UDID / AVD 名]
                          给这个会话一台模拟器（没开就开，满了或内存不够会排队），打印 JSON：{kind, id, name}。
+                         --model 按机型要（iphone / ipad / watch / "iPhone 17 Pro"，写一部分也行）：同机型已有的那台各项目共用，
+                         被占着就排队等，不另开、不新建；--name 只在必须是某一台时才用。
                          iOS 的 id 是 UDID，用 xcrun simctl <命令> <id>；安卓的 id 是序列号，用 adb -s <id> <命令>
     device release       用完了：交还（不还也会在 30 分钟没用后自动回收，会话结束也会收回）
     device status        这台电脑上开着哪几台、谁在用、上限和建议值、排队几个
     device list          能用的模拟器（iOS 设备、安卓 AVD）
+    device fleet         Kiteline 连着的每台电脑上有什么：浏览器和版本、各个模拟器和系统版本、开没开、有没有会话在用、
+                         以前用过几次、现在还能不能再开一台（canOpen；不能就是要排队）。要装模拟器 / SDK 之前先看这个：
+                         别的电脑上已经有的就去那台用（here 是当前这台，host 是那台的 ssh 地址），不要在这台另装
     device config [--max auto|N] [--idle 分钟]
                          最多同时开几台（auto = 按内存给的建议值）、多久没用就回收"""
     if not argv or argv[0] in ("-h", "--help"):
@@ -24337,6 +26067,9 @@ def command_device(argv):
         else:
             found = find_calling_session()
             session = found["sessionId"] if found else (os.environ.get("CLAUDE_CODE_SESSION_ID") or "shared")
+    if op == "fleet":
+        print(json.dumps(fleet_for_agent(), ensure_ascii=False, indent=1))
+        return 0
     if op == "list":
         rows = [dict((k, r.get(k)) for k in ("kind", "id", "name", "state", "runtime", "avd")) for r in DEVICES.list_ios() + DEVICES.list_android()]
         print(json.dumps(rows, ensure_ascii=False, indent=1))
@@ -24350,7 +26083,7 @@ def command_device(argv):
     if op not in ("acquire", "release", "status"):
         print(command_device.__doc__)
         return 2
-    extra = {"kind": opts.get("kind"), "name": opts.get("name")} if op == "acquire" else {"name": opts.get("name")}
+    extra = {"kind": opts.get("kind"), "name": opts.get("name"), "model": opts.get("model")} if op == "acquire" else {"name": opts.get("name")}
     result, error = _device_request(op, session, extra, wait=60 if op == "acquire" else 20)
     if error:
         print("失败：%s" % error, file=sys.stderr)
@@ -24359,12 +26092,815 @@ def command_device(argv):
     return 0
 
 
+def _disk_room():
+    """用户数据所在那块盘：总共多少、还能用多少（MB）；量不到是 (None, None)"""
+    try:
+        usage = shutil.disk_usage(os.path.expanduser("~"))
+        return int(usage.total // 1048576), int(usage.free // 1048576)
+    except Exception:
+        return None, None
+
+
+def center_status(since=0):
+    """调度中心：这台电脑上 agent 开着的浏览器、模拟器（占多少内存和 CPU、开了多久、谁在用、多久后回收）、
+    两个调度器的上限和排队、since 之后的调度日志"""
+    METER.refresh()
+    now = time.time()
+    keep = set()
+    browsers = []
+    # 硬盘：每个会话的浏览器数据（登录状态、缓存、录像）在 BROWSER_DIR/<会话>/，浏览器关了也留着（默认 14 天没用才自动清）
+    folders = {}
+    try:
+        for name in os.listdir(BROWSER_DIR):
+            path = os.path.join(BROWSER_DIR, name)
+            if name != "requests" and os.path.isdir(path):
+                folders[name] = path
+    except OSError:
+        pass
+    sim_root = os.path.join(HOME, "Library", "Developer", "CoreSimulator", "Devices")
+    sim_dirs = [os.path.join(sim_root, i["id"]) for i in list(DEVICES.items.values()) if i["kind"] == "ios" and i.get("id")]
+    DISK.want(list(folders.values()) + sim_dirs)
+    open_folders = {}
+    for sid, item in list(BROWSERS.items.items()):
+        link = item.get("link")
+        tab = (link.targets.get(link.page) if link and link.page else None) or {}
+        keep.add("b:" + sid)
+        mem, cpu = METER.usage("b:" + sid, [item["pid"]])
+        actions = BROWSERS.actions(sid)
+        watched = bool(BROWSERS.viewers(sid))
+        row = {"sessionId": sid, "started": int(item["started"] * 1000), "used": int(item["used"] * 1000),
+               "url": tab.get("url") or "", "title": tab.get("title") or "", "memMB": mem, "cpu": cpu,
+               "viewers": len(BROWSERS.viewers(sid)), "remote": bool(item.get("remote")),
+               "tabs": len([t for t in (link.targets.values() if link else []) if t.get("type", "page") == "page"]),
+               "actions": len(actions), "last": actions[-1]["text"] if actions else "",
+               "control": item.get("control") or None, "ask": (BROWSERS.asks.get(sid) or {}).get("note") if sid in BROWSERS.asks else None,
+               "errors": link.devcount.get("error", 0) if link else 0}
+        folder = browser_folder(sid)
+        open_folders[os.path.basename(folder)] = sid
+        size = DISK.get(folder)
+        if size is not None:
+            row["diskMB"] = int(size // 1048576)
+        if sid in BROWSERS.asks and not row["ask"]:
+            row["ask"] = "请接管浏览器"
+        if not watched and sid not in BROWSERS.asks:
+            row["closeIn"] = max(0, int(item["used"] + BROWSER_IDLE - now))   # 再没人用，多少秒后回收
+        browsers.append(row)
+    devices = []
+    tools = DEVICES.available_tools()
+    for item in list(DEVICES.items.values()) + _center_externals():
+        key = item["key"]
+        keep.add("d:" + key)
+        roots = [item["pid"]] if item.get("pid") else []
+        if not roots and item["kind"] == "ios" and item.get("id"):
+            roots = METER.find("launchd_sim", item["id"])   # iOS 模拟器：它那棵进程树的根
+        if not roots and item["kind"] == "android" and item.get("avd"):
+            roots = [p for p in METER.find("qemu-system", item["avd"]) if "-avd" in METER.cmds.get(p, "") or "@" + item["avd"] in METER.cmds.get(p, "")]
+        if item.get("external") and roots and not item.get("timed"):
+            item["timed"] = True
+            age = _pid_age(roots[0])   # 不是我们开的：开了多久看进程自己的
+            if age:
+                item["started"] = item["used"] = now - age
+        mem, cpu = METER.usage("d:" + key, roots)
+        watched = bool(DEVICES.viewers(item))
+        row = {"key": key, "kind": item["kind"], "id": item.get("id"), "name": item["name"], "holder": item.get("holder") or "",
+               "state": item["state"], "ours": bool(item.get("ours")), "started": int(item["started"] * 1000),
+               "used": int(item["used"] * 1000), "memMB": mem, "cpu": cpu, "viewers": len(DEVICES.viewers(item)),
+               "touch": item["kind"] == "android" or bool(tools.get("axe")), "control": item.get("control") or None}
+        if item.get("external"):
+            row["external"] = True   # 不是经调度开的（agent 直接起的、别人开的）：照样显示占用，能看、能关
+        folder = os.path.join(sim_root, item["id"]) if item["kind"] == "ios" and item.get("id") else _avd_folder(item.get("avd"))
+        if folder:
+            size = DISK.get(folder)
+            if size is not None:
+                row["diskMB"] = int(size // 1048576)
+        if item["state"] == "ready" and not watched:
+            if item.get("holder"):
+                row["closeIn"] = max(0, int(item["used"] + DEVICE_IDLE - now))
+            elif item.get("ours"):
+                row["closeIn"] = max(0, int((item.get("released") or item["used"]) + DEVICE_WARM - now))
+        devices.append(row)
+    # 遗留的浏览器进程：用的是我们的数据目录、却不在调度器手里的（没被回收的），列出来让用户关
+    orphans = []
+    managed = METER.tree([item["pid"] for item in list(BROWSERS.items.values())])
+    mark = "--user-data-dir=" + BROWSER_DIR + os.sep
+    for pid, cmd in list(METER.cmds.items()):
+        if mark not in cmd or "--type=" in cmd or pid in managed:
+            continue
+        name = cmd.split(mark, 1)[1].split(os.sep, 1)[0]
+        keep.add("o:%d" % pid)
+        mem, cpu = METER.usage("o:%d" % pid, [pid])
+        orphans.append({"pid": pid, "name": name, "memMB": mem, "cpu": cpu})
+        open_folders.setdefault(name, name)
+    # 不经 Kiteline 调度、自己带着调试端口跑的浏览器（agent 自己起的、长期开着给脚本连的）：也列出来，标「不在调度中」
+    for pid, info in _center_foreign_browsers(managed).items():
+        keep.add("x:%d" % pid)
+        mem, cpu = METER.usage("x:%d" % pid, [pid])
+        orphans.append(dict(info, pid=pid, memMB=mem, cpu=cpu, external=True))
+    storage = []
+    for name, path in sorted(folders.items()):
+        size = DISK.get(path)
+        try:
+            used = os.path.getmtime(os.path.join(path, "profile") if os.path.isdir(os.path.join(path, "profile")) else path)
+        except OSError:
+            used = 0
+        storage.append({"name": name, "sessionId": open_folders.get(name) or name, "bytes": size, "lastUsed": int(used * 1000),
+                        "open": name in open_folders, "recs": _center_recs(name)})
+    METER.forget(keep)
+    total = _mem_total_mb()
+    free = _free_mem_mb()
+    queued = 0
+    try:
+        queued = len([n for n in os.listdir(os.path.join(BROWSER_DIR, "requests")) if n.endswith(".wait")])
+    except OSError:
+        pass
+    return {"browsers": browsers, "devices": devices, "orphans": orphans, "storage": storage,
+            "storageDays": STORAGE_DAYS if STORAGE_AUTO else 0,
+            "browser": {"max": BROWSER_MAX, "limit": BROWSERS.limit(), "idle": BROWSER_IDLE // 60,
+                        "queued": max(queued, len(BROWSERS.waiting)), "remote": BROWSERS.remote},
+            "device": {"max": DEVICES.max, "limit": DEVICES.limit(), "idle": DEVICE_IDLE // 60, "queued": len(DEVICES.queue),
+                       "tools": sorted(k for k, v in tools.items() if v)},
+            "totalMB": int(total) if total else None, "freeMB": int(free) if free else None,
+            "diskTotalMB": _disk_room()[0], "diskFreeMB": _disk_room()[1],
+            "inventory": center_inventory(),
+            "log": SCHED.recent(int(since or 0))}
+
+
+DEVICE_USED_FILE = os.path.join(DEVICE_DIR, "used.json")   # 用过的模拟器：kind:名字 → {kind, name, version, first, last, times}
+FLEET_FILE = os.path.join(DATA_DIR, "fleet.json")          # Kiteline 汇总好发下来的各台电脑的清单（device fleet 读它）
+FLEET_FRESH = 900
+_INVENTORY = {"at": 0.0, "sims": None, "browser": None}
+
+
+def _device_used(kind, name):
+    """Agent 用了一台模拟器（申请到、接着用、自己开了被认出来）：记一笔，清单里能看到哪台电脑上用过什么、什么版本"""
+    try:
+        book = _json_file(DEVICE_USED_FILE) or {}
+        now = int(time.time() * 1000)
+        row = book.setdefault(kind + ":" + name, {"kind": kind, "name": name, "first": now, "times": 0})
+        row["last"], row["times"] = now, int(row.get("times") or 0) + 1
+        version = next((s.get("version") for s in (_INVENTORY["sims"] or []) if s["kind"] == kind and s["name"] == name), None)
+        if version:
+            row["version"] = version
+        os.makedirs(DEVICE_DIR, exist_ok=True)
+        _write_json(DEVICE_USED_FILE, book)
+    except (OSError, ValueError, TypeError):
+        pass
+
+
+def _avd_version(avd):
+    """安卓模拟器的系统版本：看它的 config.ini 用的哪个系统镜像（system-images/android-34/… → API 34）"""
+    folder = _avd_folder(avd)
+    if not folder:
+        return ""
+    try:
+        with open(os.path.join(folder, "config.ini"), encoding="utf-8", errors="replace") as handle:
+            found = re.search(r"image\.sysdir\.1\s*=\s*.*?android-([\w.]+)", handle.read())
+        return "API " + found.group(1) if found else ""
+    except OSError:
+        return ""
+
+
+def center_inventory(max_age=60):
+    """这台电脑的清单：装着哪个浏览器、有哪些模拟器（版本、开没开、有没有会话在用、用过几次），现在还能不能再开一台。
+    给调度中心的「清单」页和 agent 的 device fleet 用：别的电脑上已经有的，就不用在这台另装"""
+    now = time.time()
+    if _INVENTORY["sims"] is None or now - _INVENTORY["at"] > max_age:
+        sims = []
+        for row in DEVICES.list_ios():
+            found = re.search(r"SimRuntime\.([A-Za-z]+)-(\d+)-(\d+)", row.get("runtime") or "")
+            sims.append({"kind": "ios", "name": row["name"], "id": row["id"], "state": row.get("state") or "Shutdown",
+                         "version": "%s %s.%s" % found.groups() if found else "", "model": DevicePool.model_of(row)})
+        for row in DEVICES.list_android():
+            sims.append({"kind": "android", "name": row["name"], "id": row.get("id") or "", "state": row.get("state") or "Shutdown",
+                         "version": _avd_version(row.get("avd") or row["name"])})
+        browser = _INVENTORY["browser"]
+        if browser is None:
+            path, kind = find_browser()
+            browser = {}
+            if path and kind != "firefox":
+                code, out = _run_quiet([path, "--version"], timeout=10) if not IS_WINDOWS else (1, b"")
+                text = out.decode("utf-8", "replace").strip().splitlines()[0] if code == 0 and out.strip() else ""
+                found = re.match(r"(.*?)\s+([\d.]+)\s*$", text)
+                browser = {"name": found.group(1) if found else os.path.splitext(os.path.basename(path))[0],
+                           "version": found.group(2) if found else "", "path": path}
+        _INVENTORY.update(at=now, sims=sims, browser=browser)
+    used = _json_file(DEVICE_USED_FILE) or {}
+    busy = {}
+    for item in list(DEVICES.items.values()):
+        busy[(item["kind"], item["name"])] = item.get("holder") or ""
+    rows = []
+    for sim in _INVENTORY["sims"]:
+        row = dict(sim)
+        note = used.get(sim["kind"] + ":" + sim["name"]) or {}
+        if note:
+            row["times"], row["lastUsed"] = int(note.get("times") or 0), note.get("last")
+        if (sim["kind"], sim["name"]) in busy:
+            row["state"] = "Booted"
+            row["holder"] = busy[(sim["kind"], sim["name"])]   # 有会话在用（空 = 开着、已收回，可以直接接着用）
+        rows.append(row)
+    known = {(r["kind"], r["name"]) for r in rows}
+    for note in used.values():   # 用过、现在已经删掉的：留着记录
+        if isinstance(note, dict) and (note.get("kind"), note.get("name")) not in known:
+            rows.append({"kind": note.get("kind"), "name": note.get("name"), "id": "", "state": "Removed", "version": note.get("version") or "",
+                         "times": int(note.get("times") or 0), "lastUsed": note.get("last")})
+    rows.sort(key=lambda r: (r["state"] != "Booted", -(r.get("lastUsed") or 0), r["kind"], r["name"]))
+    tools = DEVICES.available_tools()
+    running = len([i for i in DEVICES.items.values() if i["state"] in ("ready", "booting")])
+    free = _free_mem_mb()
+    total = _mem_total_mb()
+
+    def can_open(kind):
+        if kind == "ios" and not tools.get("xcrun"):
+            return False
+        if kind == "android" and not (tools.get("adb") and tools.get("emulator")):
+            return False
+        return running < DEVICES.limit() and (free is None or free - DEVICE_EST_MB[kind] >= DEVICE_LOW_MEM_MB)
+
+    # 剩余性能：可用内存（GB）× CPU 空闲的比例。几台电脑都有要用的模拟器时，agent 优先去这个数大的那台
+    cores = os.cpu_count() or 1
+    try:
+        load = round(os.getloadavg()[0], 2)
+    except (OSError, AttributeError):
+        load = None
+    spare = round((free or 0) / 1024.0 * max(0.1, 1 - (load or 0) / cores), 1)
+    return {"simulators": rows, "browser": dict(_INVENTORY["browser"] or {}, open=len(BROWSERS.items), max=BROWSERS.limit(),
+                                                 queued=len(BROWSERS.waiting), onClient=bool(BROWSERS.remote)),
+            "device": {"running": running, "limit": DEVICES.limit(), "queued": len(DEVICES.queue),
+                       "canOpen": {"ios": can_open("ios"), "android": can_open("android")},
+                       "has": {"ios": bool(tools.get("xcrun")), "android": bool(tools.get("adb") and tools.get("emulator"))}},
+            "totalMB": int(total) if total else None, "freeMB": int(free) if free else None,
+            "cores": cores, "load": load, "spare": spare,
+            "platform": "windows" if IS_WINDOWS else ("macos" if sys.platform == "darwin" else "linux")}
+
+
+def fleet_for_agent():
+    """device fleet：Kiteline 连着的每台电脑的清单（它汇总后发下来的）；没有或太旧就只给这台的"""
+    data = _json_file(FLEET_FILE) or {}
+    if not (data.get("computers") and time.time() - float(data.get("at") or 0) < FLEET_FRESH):
+        here = center_inventory(max_age=0)
+        here.update(name=socket.gethostname(), here=True)
+        data = {"at": time.time(), "computers": [here], "partial": True}
+    return fleet_rank(data)
+
+
+def fleet_rank(data):
+    """清单按剩余性能从多到少排，并给出每类模拟器该去哪台（prefer）：有这类模拟器、现在还能再开的里面剩余性能最多的那台；
+    都开不了就给有这类模拟器的里面剩余最多的（到那台排队）"""
+    rows = sorted(data.get("computers") or [], key=lambda row: -(row.get("spare") or 0))
+    prefer = {}
+    for kind in ("ios", "android"):
+        having = [row for row in rows if any(sim.get("kind") == kind and sim.get("state") != "Removed" for sim in row.get("simulators") or [])]
+        ready = [row for row in having if ((row.get("device") or {}).get("canOpen") or {}).get(kind)]
+        best = (ready or having or [None])[0]
+        if best:
+            prefer[kind] = {"name": best.get("name"), "host": best.get("host") or "", "here": bool(best.get("here")),
+                            "canOpen": bool(ready), "spare": best.get("spare")}
+    return dict(data, computers=rows, prefer=prefer)
+
+
+CENTER_EXTERNAL = {}   # 开着、但不在调度里的模拟器：设备 key → 条目（只给调度中心看和关，调度器不管它们）
+
+
+def _center_externals():
+    booted = DEVICES.booted_now()
+    for key in list(CENTER_EXTERNAL):
+        if key not in booted or key in DEVICES.items:
+            CENTER_EXTERNAL.pop(key, None)
+    for key, name in booted.items():
+        if key in DEVICES.items or key in CENTER_EXTERNAL:
+            continue
+        kind, ident = key.split(":", 1)
+        since = (DEVICES.booted.get(key) or {}).get("since") or time.time()
+        CENTER_EXTERNAL[key] = {"key": key, "kind": kind, "id": ident, "name": name or ident, "avd": name if kind == "android" else None,
+                                "type": "", "holder": None, "started": since, "used": since, "state": "ready", "ours": False,
+                                "external": True, "viewers": {}, "pid": None, "released": None}
+    return list(CENTER_EXTERNAL.values())
+
+
+def _pid_age(pid):
+    """进程已经跑了多少秒（ps 的 etime：[[天-]时:]分:秒），查不到给 None"""
+    if IS_WINDOWS:
+        return None
+    code, out = _run_quiet(["ps", "-o", "etime=", "-p", str(pid)], timeout=5)
+    found = re.match(r"\s*(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)", out.decode("utf-8", "replace")) if code == 0 else None
+    if not found:
+        return None
+    days, hours, minutes, seconds = (int(x or 0) for x in found.groups())
+    return ((days * 24 + hours) * 60 + minutes) * 60 + seconds
+
+
+def _avd_folder(avd):
+    """安卓模拟器的数据目录（量硬盘用），找不到给 None"""
+    if not avd:
+        return None
+    for home in (os.environ.get("ANDROID_AVD_HOME"), os.path.join(os.path.expanduser("~"), ".android", "avd")):
+        path = os.path.join(home, avd + ".avd") if home else ""
+        if path and os.path.isdir(path):
+            return path
+        try:   # 数据目录放在别处的：<名字>.ini 里的 path= 指着
+            with open(os.path.join(home or "", avd + ".ini"), encoding="utf-8", errors="replace") as handle:
+                found = re.search(r"^path\s*=\s*(.+)$", handle.read(), re.M)
+            if found and os.path.isdir(found.group(1).strip()):
+                return found.group(1).strip()
+        except OSError:
+            pass
+    return None
+
+
+def _center_shutdown_external(item):
+    """调度中心里关一台不在调度里的模拟器：用户点了才关，直接关机"""
+    if item["key"] in DEVICES.items:
+        return
+    tools = DEVICES.available_tools()
+    log("调度中心：关掉不在调度里的模拟器 %s" % item["name"])
+    if item["kind"] == "ios" and tools.get("xcrun"):
+        _run_quiet([tools["xcrun"], "simctl", "shutdown", item["id"]], timeout=60)
+    elif item["kind"] == "android" and tools.get("adb"):
+        _run_quiet([tools["adb"], "-s", item["id"], "emu", "kill"], timeout=10)
+    SCHED.add("device", "close", "", item["name"], why="用户在 Kiteline 里关掉", dev=item["kind"], secs=int(time.time() - item["started"]))
+    CENTER_EXTERNAL.pop(item["key"], None)
+    DEVICES.booted_at = 0.0
+
+
+def _center_close_device(item):
+    """调度中心里点关闭：从会话收回；Kiteline 开的那台直接关机（借来的只还回去，不关）"""
+    ours = item.get("ours")
+    DEVICES.release(item, "用户在 Kiteline 里关掉")
+    if ours and item["key"] in DEVICES.items:
+        DEVICES.shutdown(item, "用户在 Kiteline 里关掉")
+
+
+CENTER_FOREIGN = {}   # 进程号 → {t, tabs, tabTitle, secs}：标签页和已运行时间隔几秒才重新问一次
+
+
+_OWNER_SKIP = {"node", "python", "python3", "bash", "sh", "zsh", "env", "cli.js", "run-driver", "npx", "npm", "uv", "launchd",
+               "init", "systemd", "sudo", "login", "tmux", "screen", "nohup", "timeout"}
+
+
+def _proc_owner(pid):
+    """谁开的这个浏览器：往上找第一个说得出名字的祖先进程 → "uvicorn · mpwechat/backend"，找不到给 ""。
+    解释器（python / node）看它跑的脚本名；playwright 的 driver 跳过；带上那个进程所在的目录（最后两级）"""
+    if IS_WINDOWS:
+        return ""
+    current = pid
+    for _ in range(8):
+        code, out = _run_quiet(["ps", "-o", "ppid=", "-p", str(current)], timeout=3)
+        try:
+            current = int(out.decode().strip()) if code == 0 else 0
+        except ValueError:
+            current = 0
+        if current <= 1:
+            return ""
+        code, out = _run_quiet(["ps", "-o", "command=", "-p", str(current)], timeout=3)
+        words = out.decode("utf-8", "replace").split() if code == 0 else []
+        if not words:
+            return ""
+        name = ""
+        for word in words:
+            if word.startswith("-"):
+                continue
+            base = os.path.basename(word.rstrip("/"))
+            base = re.sub(r"\.(py|js|mjs|cjs)$", "", base)
+            if re.match(r"python[\d.]*$|node$", base) or base.lower() in _OWNER_SKIP or "playwright" in word:
+                if base in ("cli", "run-driver") or "playwright" in word:
+                    name = ""
+                    break
+                continue
+            name = base
+            break
+        app = re.search(r"/([^/]+)\.app/", " ".join(words))
+        if app:
+            name = app.group(1)
+        if not name or name.lower() in _OWNER_SKIP:
+            continue
+        if name.startswith("PM2") or name == "God":
+            name = "PM2"
+        folder = ""
+        try:
+            if os.path.isdir("/proc/%d" % current):
+                folder = os.readlink("/proc/%d/cwd" % current)
+            else:
+                code, out = _run_quiet(["lsof", "-a", "-d", "cwd", "-Fn", "-p", str(current)], timeout=3)
+                folder = next((l[1:] for l in out.decode("utf-8", "replace").splitlines() if l.startswith("n")), "")
+        except OSError:
+            folder = ""
+        parts = [x for x in folder.split("/") if x]
+        if folder and folder.rstrip("/") not in ("", os.path.expanduser("~")):
+            return "%s · %s" % (name, "/".join(parts[-2:]))
+        return name
+    return ""
+
+
+def _profile_label(folder):
+    """数据目录显示成什么：最后一级；叫 profile / Default / User Data 这类通用名时带上上一级（…/<会话>/profile → <会话>/profile）"""
+    parts = [x for x in re.split(r"[/\\]", folder.strip()) if x]
+    if not parts:
+        return ""
+    if len(parts) > 1 and parts[-1].lower() in ("profile", "default", "user data", "userdata", "data", "chrome", "browser"):
+        return "%s/%s" % (parts[-2][:24], parts[-1])
+    return parts[-1]
+
+
+def _center_foreign_browsers(managed=()):
+    """不在调度里的自动化浏览器 → {进程号: {name 程序名, port 调试端口（走管道的是 0）, dir 数据目录名, tabs, tabTitle, secs}}。
+    只认浏览器主进程：命令行带 --remote-debugging-port / --remote-debugging-pipe，数据目录不是我们的"""
+    mark = "--user-data-dir=" + BROWSER_DIR + os.sep
+    out, now = {}, time.time()
+    for pid, cmd in list(METER.cmds.items()):
+        found = re.search(r"--remote-debugging-(?:port=(\d+)|pipe)", cmd)
+        if not found or "--type=" in cmd or mark in cmd or pid in managed:
+            continue
+        head = cmd.split(" --", 1)[0]
+        if not re.search(r"chrom|edge|brave|headless", head, re.I):
+            continue   # 别的带调试端口的程序（编辑器、聊天软件）不算
+        app = re.search(r"/([^/]+)\.app/", head)
+        folder = re.search(r"--user-data-dir=(.+?)(?= --|$)", cmd)
+        port = int(found.group(1) or 0)
+        info = {"name": app.group(1) if app else os.path.basename(head.strip()), "port": port,
+                "dir": _profile_label(folder.group(1)) if folder else ""}
+        cached = CENTER_FOREIGN.get(pid)
+        if not cached or now - cached["t"] > 8:
+            old = cached or {}
+            cached = {"t": now, "tabs": None, "tabTitle": "", "secs": _pid_age(pid),
+                      "owner": old["owner"] if "owner" in old else _proc_owner(pid)}
+            if port:
+                try:
+                    pages = [t for t in (_http_json(port, "/json/list", timeout=1.5) or []) if t.get("type") == "page"]
+                    cached["tabs"] = len(pages)
+                    cached["tabTitle"] = ((pages[0].get("title") or pages[0].get("url") or "") if pages else "")[:80]
+                except Exception:
+                    pass
+            CENTER_FOREIGN[pid] = cached
+        info.update(tabs=cached["tabs"], tabTitle=cached["tabTitle"], secs=cached["secs"], owner=cached["owner"])
+        out[pid] = info
+    for pid in list(CENTER_FOREIGN):
+        if pid not in out:
+            CENTER_FOREIGN.pop(pid, None)
+    return out
+
+
+CENTER_FOREIGN_VIEW = {}   # 进程号 → {viewers {看的人: (档位, 到期)}, casting}：调度中心在看的、不在调度里的浏览器
+
+
+def _jpeg_size(data):
+    """JPEG 的宽高（读 SOF 段），读不出给 None"""
+    i = 2
+    try:
+        while i + 9 < len(data):
+            if data[i] != 0xFF:
+                i += 1
+                continue
+            marker = data[i + 1]
+            if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7:
+                i += 2
+                continue
+            length = struct.unpack(">H", data[i + 2:i + 4])[0]
+            if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+                height, width = struct.unpack(">HH", data[i + 5:i + 9])
+                return width, height
+            i += 2 + length
+    except Exception:
+        pass
+    return None
+
+
+def _center_foreign_capture(port, quality):
+    """连到不在调度里的浏览器的调试端口，对最前面那个标签页截一张 → {data, w, h}，截不到给 None。
+    只读：不附着、不改它的任何状态（别的客户端、agent 照常连着）"""
+    pages = [t for t in (_http_json(port, "/json/list", timeout=1.5) or [])
+             if t.get("type") == "page" and t.get("webSocketDebuggerUrl")]
+    if not pages:
+        return None
+    sock = DeskSocket(pages[0]["webSocketDebuggerUrl"], timeout=6)
+    try:
+        sock.send_text(json.dumps({"id": 1, "method": "Page.captureScreenshot",
+                                   "params": {"format": "jpeg", "quality": quality, "optimizeForSpeed": True}}))
+        deadline = time.time() + 8
+        while time.time() < deadline:
+            _, raw = sock.recv(timeout=6)
+            reply = json.loads(raw.decode("utf-8", "replace"))
+            if reply.get("id") != 1:
+                continue
+            data = (reply.get("result") or {}).get("data")
+            size = _jpeg_size(base64.b64decode(data)) if data else None
+            return {"data": data, "w": size[0], "h": size[1]} if size else None
+    except Exception:
+        return None
+    finally:
+        sock.close()
+    return None
+
+
+def _center_foreign_viewers(pid):
+    now = time.time()
+    return {v: lv for v, (lv, until) in (CENTER_FOREIGN_VIEW.get(pid, {}).get("viewers") or {}).items() if until > now}
+
+
+def _center_foreign_cast(pid):
+    """有人看时把最前面那个标签页的画面连续推过去，没人看了就停。
+    一条连接一直开着用 Page.startScreencast：页面一变就来一帧（缩略每秒最多 8 张、放大 16 张）；
+    页面没变化或标签页在后台不出帧时，隔 2 秒补一张截图。只看不操作，别的客户端、agent 照常连着"""
+    view = CENTER_FOREIGN_VIEW[pid]
+    seq, sock, page, level, info = 0, None, None, None, None
+    checked = last = asked = 0.0
+
+    def drop():
+        if sock:
+            try:
+                sock.close()
+            except Exception:
+                pass
+
+    def push(data, full):
+        size = _jpeg_size(base64.b64decode(data)) if data else None
+        if not size:
+            return
+        emit({"event": "device_frame", "target": "x:%d" % pid, "key": "x:%d" % pid, "seq": seq, "data": data,
+              "cssW": size[0], "cssH": size[1], "url": "", "title": info["tabTitle"] or info["name"],
+              "level": "full" if full else "thumb"})
+
+    try:
+        while _center_foreign_viewers(pid):
+            now = time.time()
+            full = "full" in set(_center_foreign_viewers(pid).values())
+            if sock is None or now - checked > 3:
+                checked = now
+                info = _center_foreign_browsers(METER.tree([item["pid"] for item in list(BROWSERS.items.values())])).get(pid)
+                if not info:
+                    break
+                pages = [t for t in (_http_json(info["port"], "/json/list", timeout=1.5) or [])
+                         if t.get("type") == "page" and t.get("webSocketDebuggerUrl")] if info["port"] else []
+                if not pages:
+                    drop()
+                    sock = page = None
+                    time.sleep(2)
+                    continue
+                if sock is None or pages[0].get("id") != page:
+                    drop()
+                    sock = page = level = None
+                    try:
+                        sock = DeskSocket(pages[0]["webSocketDebuggerUrl"], timeout=6)
+                        page = pages[0].get("id")
+                    except Exception:
+                        sock = None
+                        time.sleep(1)
+                        continue
+            try:
+                if level != full:
+                    side = 1600 if full else 720
+                    sock.send_text(json.dumps({"id": 2, "method": "Page.startScreencast", "params": {
+                        "format": "jpeg", "quality": 70 if full else 50, "maxWidth": side, "maxHeight": side, "everyNthFrame": 1}}))
+                    level = full
+                if now - last > 2 and now - asked > 2:
+                    asked = now
+                    sock.send_text(json.dumps({"id": 1, "method": "Page.captureScreenshot", "params": {
+                        "format": "jpeg", "quality": 70 if full else 45, "optimizeForSpeed": True}}))
+                try:
+                    _, raw = sock.recv(timeout=0.5)
+                except socket.timeout:
+                    continue
+                reply = json.loads(raw.decode("utf-8", "replace"))
+                if reply.get("method") == "Page.screencastFrame":
+                    params = reply.get("params") or {}
+                    sock.send_text(json.dumps({"id": 3, "method": "Page.screencastFrameAck",
+                                               "params": {"sessionId": params.get("sessionId")}}))
+                    if time.time() - last < (0.06 if full else 0.12):
+                        continue
+                    data = params.get("data")
+                elif reply.get("id") == 1:
+                    data = (reply.get("result") or {}).get("data")
+                else:
+                    continue
+                if data:
+                    seq += 1
+                    last = time.time()
+                    push(data, full)
+            except Exception:
+                drop()
+                sock = page = None
+                time.sleep(0.5)
+    finally:
+        drop()
+        view["casting"] = False
+
+
+def _center_foreign_handle(pid, request):
+    """调度中心对一个不在调度里的浏览器（target=x:<进程号>）的操作：看画面、不看了、关掉；不能点按（要操作就在它自己的窗口里）"""
+    op = request.get("op")
+    view = CENTER_FOREIGN_VIEW.setdefault(pid, {"viewers": {}, "casting": False})
+    if op == "watch":
+        view["viewers"][str(request.get("viewer") or "anon")[:64]] = (request.get("level") or "thumb", time.time() + BROWSER_LEASE)
+        if not view["casting"]:
+            view["casting"] = True
+            threading.Thread(target=_center_foreign_cast, args=(pid,), name="foreign-frames", daemon=True).start()
+        return {"tabs": [], "actions": []}
+    if op == "unwatch":
+        view["viewers"].pop(str(request.get("viewer") or "anon")[:64], None)
+        return {}
+    if op == "close":
+        _center_kill_foreign(pid)
+        CENTER_FOREIGN_VIEW.pop(pid, None)
+        return {}
+    if op in ("tab", "actions", "input", "control"):
+        return {"tabs": [], "actions": []}
+    raise RuntimeError("这个浏览器不在调度中，不支持这个操作：%s" % op)
+
+
+def _center_kill_foreign(pid):
+    """结束一个不在调度里的浏览器（用户在调度中心点的）。结束前重新核对它还是那个带调试端口的浏览器主进程"""
+    METER.refresh(max_age=0)
+    info = _center_foreign_browsers(METER.tree([item["pid"] for item in list(BROWSERS.items.values())])).get(pid)
+    if not info:
+        return []
+    _kill_browser(pid)
+    SCHED.add("browser", "kill", "", info["name"], why="用户在 Kiteline 里关掉（不在调度中的浏览器）", pid=pid)
+    log("结束不在调度中的浏览器 %d（%s，端口 %s）" % (pid, info["name"], info["port"] or "-"))
+    return [pid]
+
+
+def _center_kill_orphans(only=0):
+    """结束遗留的浏览器进程（only：只结束这一个）。结束前重新核对：命令行里还带着我们的数据目录、不在调度器手里"""
+    METER.refresh(max_age=0)
+    managed = METER.tree([item["pid"] for item in list(BROWSERS.items.values())])
+    mark = "--user-data-dir=" + BROWSER_DIR + os.sep
+    done = []
+    for pid, cmd in list(METER.cmds.items()):
+        if mark not in cmd or "--type=" in cmd or pid in managed or (only and pid != only):
+            continue
+        name = cmd.split(mark, 1)[1].split(os.sep, 1)[0]
+        _kill_browser(pid)
+        _remove_quiet(os.path.join(BROWSER_DIR, name, "state.json"))
+        SCHED.add("browser", "kill", name, why="用户在 Kiteline 里关掉", pid=pid)
+        log("结束遗留的浏览器进程 %d（%s）" % (pid, name))
+        done.append(pid)
+    return done
+
+
+def _center_recs(name):
+    """一个会话的浏览器操作录像（回放）→ [{id（开始毫秒）, bytes, live 正在录}]，旧的在前。只看文件大小，不读内容"""
+    root = os.path.join(BROWSER_DIR, name, "rec")
+    live = {str(int(item["started"] * 1000)) for sid, item in list(BROWSERS.items.items())
+            if os.path.basename(browser_folder(sid)) == name}
+    out = []
+    try:
+        found = sorted(n for n in os.listdir(root) if n.isdigit())
+    except OSError:
+        return out
+    for rid in found:
+        try:
+            size = sum(e.stat().st_size for e in os.scandir(os.path.join(root, rid)))
+        except OSError:
+            continue
+        out.append({"id": rid, "bytes": size, "live": rid in live})
+    return out
+
+
+def center_clean_recs(names=None, rec=None):
+    """删浏览器操作录像 → {freed, removed 段数}。names：只删这几个会话的（不给 = 全部会话）；rec：只删这一段。正在录的那段不删"""
+    freed, removed = 0, 0
+    try:
+        found = sorted(os.listdir(BROWSER_DIR))
+    except OSError:
+        found = []
+    wanted = set(str(n) for n in names) if names else None
+    for name in found:
+        if name == "requests" or (wanted is not None and name not in wanted):
+            continue
+        gone = 0
+        for row in _center_recs(name):
+            if row["live"] or (rec and row["id"] != str(rec)):
+                continue
+            path = os.path.join(BROWSER_DIR, name, "rec", row["id"])
+            shutil.rmtree(path, ignore_errors=True)
+            if not os.path.isdir(path):
+                freed += row["bytes"]
+                gone += 1
+        if gone:
+            removed += gone
+            DISK.forget(os.path.join(BROWSER_DIR, name))
+            for sid in [s for s in list(BROWSERS.recent) if os.path.basename(browser_folder(s)) == name]:
+                left = len(_center_recs(name))
+                if left:
+                    BROWSERS.recent[sid]["recs"] = left
+                else:
+                    BROWSERS.recent.pop(sid, None)   # 一段都不剩：会话里的「回放」卡片收掉
+                BROWSERS.changed(sid)
+    if removed:
+        SCHED.add("browser", "clean_recs", n=removed, mb=int(freed // 1048576))
+        log("调度中心：删了 %d 段浏览器操作录像，%d MB" % (removed, freed // 1048576))
+    return {"freed": freed, "removed": removed}
+
+
+def center_clean(names=None):
+    """删掉浏览器数据（登录状态、缓存、录像）→ {freed 字节, removed 个数}。names：只删这几个会话的；不给 = 没在用的全删。
+    开着的（调度器手里的、遗留进程在用的）不删"""
+    METER.refresh(max_age=0)
+    busy = {os.path.basename(browser_folder(sid)) for sid in list(BROWSERS.items)}
+    mark = "--user-data-dir=" + BROWSER_DIR + os.sep
+    busy |= {cmd.split(mark, 1)[1].split(os.sep, 1)[0] for cmd in list(METER.cmds.values()) if mark in cmd}
+    wanted = set(str(n) for n in names) if names else None
+    freed, removed = 0, 0
+    try:
+        found = sorted(os.listdir(BROWSER_DIR))
+    except OSError:
+        found = []
+    for name in found:
+        path = os.path.join(BROWSER_DIR, name)
+        if name == "requests" or name in busy or not os.path.isdir(path) or os.path.islink(path) or (wanted is not None and name not in wanted):
+            continue
+        size = DISK.get(path)
+        if size is None:
+            size = DISK.measure(path)
+        shutil.rmtree(path, ignore_errors=True)
+        if os.path.isdir(path):
+            continue
+        DISK.forget(path)
+        freed += size
+        removed += 1
+        for sid in [s for s in list(BROWSERS.recent) if os.path.basename(browser_folder(s)) == name]:
+            BROWSERS.recent.pop(sid, None)   # 录像也删了：会话里的「回放」卡片收掉
+            BROWSERS.changed(sid)
+    if removed:
+        SCHED.add("browser", "clean", n=removed, mb=int(freed // 1048576))
+        log("调度中心：删了 %d 个会话的浏览器数据，%d MB" % (removed, freed // 1048576))
+    return {"freed": freed, "removed": removed}
+
+
+def center_request(request):
+    """cmd=center：op=status（默认）是汇总；其余按 target 找到那一个（b:<会话 id> 浏览器、d:<设备 key> 模拟器）看画面、接管、关掉。
+    和 cmd=browser 的区别：那边按会话找「小窗现在显示的那个」，这边指定是哪一个（一个会话的浏览器和模拟器可以同时看），
+    没有会话持有的模拟器也能看、能关。viewer 以 center: 开头"""
+    op = request.get("op") or "status"
+    if op == "status":
+        return center_status(request.get("since"))
+    if op == "inventory":
+        return center_inventory()
+    if op == "fleet":
+        # Kiteline 把它连着的每台电脑的清单汇总好发下来：存着给 agent 的 device fleet 看
+        rows = [c for c in request.get("computers") or [] if isinstance(c, dict)]
+        _write_json(FLEET_FILE, {"at": time.time(), "computers": rows})
+        return {"saved": len(rows)}
+    if op == "close_all":
+        # 一键关闭：kind=browser 关掉所有浏览器（连同遗留的进程），kind=device 关掉所有模拟器（借来的只收回）
+        closed = 0
+        if request.get("kind") == "device":
+            for item in list(DEVICES.items.values()):
+                _center_close_device(item)
+                closed += 1
+        else:
+            for sid in list(BROWSERS.items):
+                BROWSERS.close(sid, "用户在 Kiteline 里关掉")
+                closed += 1
+            closed += len(_center_kill_orphans())
+        return {"closed": closed}
+    if op == "kill":
+        if request.get("external"):   # 不在调度里的浏览器：只按点的那一个进程号结束，「全部关闭」不碰它们
+            return {"closed": len(_center_kill_foreign(int(request.get("pid") or 0)))}
+        return {"closed": len(_center_kill_orphans(int(request.get("pid") or 0)))}
+    if op == "clean":
+        if request.get("recs"):
+            return center_clean_recs(request.get("names"), request.get("rec"))
+        return center_clean(request.get("names"))
+    target = str(request.get("target") or "")
+    if target.startswith("d:"):
+        item = DEVICES.items.get(target[2:]) or CENTER_EXTERNAL.get(target[2:])
+        if not item:
+            raise RuntimeError("这台模拟器已经关了")
+        if op == "close":
+            if item.get("external"):
+                _center_shutdown_external(item)
+            else:
+                _center_close_device(item)
+            return {}
+        return DEVICES.handle(item, request)
+    if target.startswith("x:"):
+        return _center_foreign_handle(int(target[2:] or 0), request)
+    if not target.startswith("b:"):
+        raise RuntimeError("不认识的目标：%s" % target)
+    return BROWSERS.handle(dict(request, sessionId=target[2:]))
+
+
 def browser_fast(line):
     """cmd=browser 的请求不进主循环排队：输入要跟手，其余的另开线程（连浏览器可能要等几秒，别堵住读线程）"""
     try:
         request = json.loads(line)
     except ValueError:
         return False
+    if isinstance(request, dict) and request.get("cmd") == "center":
+        def reply():
+            response = {"event": "response", "id": request.get("id"), "ok": True}
+            try:
+                response.update(center_request(request))
+            except Exception as exc:
+                response.update({"ok": False, "error": str(exc) or repr(exc)})
+            emit(response)
+
+        target = str(request.get("target") or "")
+        if request.get("op") == "input" and (target.startswith("d:") or BROWSERS.items.get(target[2:], {}).get("link")):
+            reply() if target.startswith("b:") else threading.Thread(target=reply, name="center-op", daemon=True).start()
+        else:
+            threading.Thread(target=reply, name="center-op", daemon=True).start()
+        return True
     if isinstance(request, dict) and request.get("cmd") == "browser_config":
         # 设置里改了「最多同时开几个」「空闲多久回收」
         global BROWSER_MAX, BROWSER_IDLE
@@ -24518,7 +27054,7 @@ def browser_setup(quiet=False):
     with open(target + ".tmp", "wb") as handle:
         handle.write(data)
     os.chmod(target + ".tmp", 0o755)
-    os.replace(target + ".tmp", target)
+    replace_file(target + ".tmp", target)
     return target
 
 
@@ -24698,8 +27234,125 @@ if not IS_WINDOWS:
     FEATURES.append("hosted")
     FEATURES.append("hosted_agents")   # hosted_start 认 agent：别家命令行 agent 也能在后台伪终端里起（配方见 AgentPlugin.launch）
     FEATURES.append("hosted_opts")     # hosted_start 认 launch {mode, model, effort} 和 newSessionId（电脑端新会话标签带着设置开、预先定好会话编号）
-    FEATURES.append("handoff")         # hosted_start 认 handoffFrom：额度用完移交给另一家 agent 前，先把原会话写成交接文件（write_handoff）
     FEATURES.append("hosted_files")    # hosted_start 认 attachFiles [{name, data}]：先存到这台电脑上，提示词里的 {attachments} 换成路径（工单带的提问人截图）
+# 接力几项不分系统（Windows 也是在新控制台里起接手的 agent，交接内容的整理、存放和找目录都是纯 Python）：12-20 发版前 Win11 接口测试发现原来只在 POSIX 上报，Windows 上「换个 Agent 接力」一律被拒
+FEATURES.append("handoff")         # hosted_start 认 handoffFrom：额度用完移交给另一家 agent 前，先把原会话写成交接文件（write_handoff）
+FEATURES.append("handoff3")        # 交接回原会话：handoff_export 认 after（只要这个位置之后的）、limit、git，handoff_save（把交接内容存到这台电脑上）
+FEATURES.append("handoff2")        # 跨电脑接力：handoff_export（整理交接内容、目录指纹）、locate_dir（按挂载点找对应目录）、hosted_start 认 handoffText
+
+def save_handoff(text, name=None):
+    """交接内容存成 ~/.ccpulse/handoff/<哈希>.md，返回路径（文件名不带会话编号：接手的可能是另一个账号）"""
+    folder = os.path.join(DATA_DIR, "handoff")
+    os.makedirs(folder, exist_ok=True)
+    digest = hashlib.sha1((name or text).encode("utf-8")).hexdigest()[:16]
+    path = os.path.join(folder, digest + ".md")
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    return path
+
+
+def handoff_git(cwd):
+    """交接记录里的目录现状：git status --short（最多 60 行）和 diff --stat 的最后一行；不是 git 仓库、读不了返回空"""
+    if not cwd or not folder_reachable(cwd):
+        return ""
+    out = []
+    try:
+        status = subprocess.run(["git", "-C", cwd, "status", "--short", "--branch"], capture_output=True, text=True, timeout=15)
+        if status.returncode != 0:
+            return ""
+        lines = status.stdout.strip().splitlines()
+        out += lines[:60] + (["……（共 %d 行，只列前 60 行）" % len(lines)] if len(lines) > 60 else [])
+        stat = subprocess.run(["git", "-C", cwd, "diff", "--stat", "HEAD"], capture_output=True, text=True, timeout=15)
+        if stat.returncode == 0 and stat.stdout.strip():
+            out.append(stat.stdout.strip().splitlines()[-1].strip())
+    except Exception:  # noqa
+        return ""
+    return "\n".join(out)
+
+
+def dir_fingerprint(path):
+    """目录的指纹：两台电脑挂载同一份文件时一样，各自 clone 的两份不一样（git 的 index 大小和修改时间、当前提交；不是 git 的看顶层几项）"""
+    if not path or not folder_reachable(path):
+        return None
+    out = {}
+    try:
+        index = os.stat(os.path.join(path, ".git", "index"))
+        out["index"] = [index.st_size, int(index.st_mtime)]
+        with open(os.path.join(path, ".git", "HEAD"), encoding="utf-8", errors="replace") as handle:
+            out["head"] = handle.read(200).strip()
+    except OSError:
+        pass
+    try:
+        names = sorted(os.listdir(path))[:40]
+        top = []
+        for name in names:
+            try:
+                st = os.stat(os.path.join(path, name))
+                top.append([name, st.st_size if not os.path.isdir(os.path.join(path, name)) else -1, int(st.st_mtime)])
+            except OSError:
+                continue
+        out["top"] = top
+    except OSError:
+        return out or None
+    return out
+
+
+def _same_dir(a, b):
+    """两份指纹是不是同一份文件：git 的 index 和 HEAD 对得上，或者顶层文件名、大小、修改时间对得上（允许一秒误差）。
+    各自 clone 的两份，文件的修改时间是各自检出的时间，对不上；index 两次读之间可能被 git 改了，所以顶层再比一遍"""
+    if not a or not b:
+        return False
+    if a.get("index") and b.get("index") and a["index"][0] == b["index"][0] and abs(a["index"][1] - b["index"][1]) <= 1 \
+            and a.get("head") == b.get("head"):
+        return True
+    ta, tb = a.get("top") or [], b.get("top") or []
+    return bool(ta) and len(ta) == len(tb) and all(x[0] == y[0] and x[1] == y[1] and abs(x[2] - y[2]) <= 1 for x, y in zip(ta, tb))
+
+
+def mount_roots():
+    """这台电脑上挂载别的电脑文件的地方：sshfs / NFS / SMB 这类网络盘的挂载点、gvfs 的 sftp / smb 目录、home 下一层"""
+    roots = []
+    try:
+        with open("/proc/mounts", encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                parts = line.split()
+                if len(parts) >= 3 and (parts[2].startswith("fuse.") or parts[2] in ("nfs", "nfs4", "cifs", "smbfs", "9p", "virtiofs")):
+                    point = parts[1].replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n").replace("\\134", "\\")
+                    if not point.startswith(("/sys", "/proc", "/snap")) and "gvfsd-fuse" not in parts[0]:
+                        roots.append(point)
+    except OSError:
+        pass
+    for gvfs in globlib.glob("/run/user/*/gvfs/*"):
+        roots.append(gvfs)
+    if sys.platform == "darwin":
+        roots += globlib.glob("/Volumes/*")
+    return roots
+
+
+def locate_dir(path, fingerprint=None):
+    """别的电脑上的目录 path 在这台上是哪个：先看同一路径，再拿路径的后半截（至少两段）接到各个挂载点后面找；
+    给了指纹的要指纹对得上（挂载的是同一份文件），没给的只认同一路径。返回 {path, how}；找不到 path 为 None"""
+    path = str(path or "").replace("\\", "/").rstrip("/")
+    if not path:
+        return {"path": None, "how": "none"}
+    if folder_reachable(path) and (not fingerprint or _same_dir(fingerprint, dir_fingerprint(path))):
+        return {"path": path, "how": "same"}
+    if not fingerprint:
+        return {"path": None, "how": "none"}
+    parts = [p for p in path.split("/") if p]
+    roots = mount_roots()
+    for start in range(len(parts) - 1):   # 后半截从长到短：先试最完整的
+        tail = parts[start:]
+        if len(tail) < 2:
+            break
+        for root in roots:
+            candidate = os.path.join(root, *tail)
+            if candidate.rstrip("/") == path or not folder_reachable(candidate, 1.5):
+                continue
+            if _same_dir(fingerprint, dir_fingerprint(candidate)):
+                return {"path": candidate, "how": "mount"}
+    return {"path": None, "how": "none"}
+
 
 def write_attach_files(files):
     """[{name, data(base64)}] → 存到数据目录 attach/<时间-随机>/ 下的路径（文件名只留最后一段，同名加序号）"""
@@ -25600,7 +28253,7 @@ def _hosted_write(path, value):
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
         json.dump(value, handle, ensure_ascii=False)
-    os.replace(tmp, path)
+    replace_file(tmp, path)
 
 
 class HostedHolder:
@@ -26088,8 +28741,22 @@ class HostedHolder:
                 data = data[os.write(self.fd, data):]
 
     def _dialog(self):
-        """现在是不是停在选择框上（见 claude_dialog）：看最近一段输出"""
-        return claude_dialog(screen_text(self._since(max(0, self.end - 131072))))
+        """现在是不是停在选择框上（见 claude_dialog）。先看最近一段原始输出；说有框时再看屏幕模拟出来的当前画面
+        （同 tmux capture-pane、Windows 控制台），画面上框已经没了就算没框。
+        只看原始输出时：新版 Claude Code 关框只重画变了的几行、不再输出一遍输入提示符，输出里最后出现的还是框底的
+        「esc to cancel」，框关了还当它开着，之后手机发的话全被拦下（12-11 插件矩阵测出：没装 mod 时答完提问再发就被拦）。
+        只看画面也不行：逐行往下写、不重画的程序（测试用的假 Claude）回显方向键会挪乱光标，画面上留着旧框。两边都说有框才算"""
+        kind = claude_dialog(screen_text(self._since(max(0, self.end - 131072))))
+        if not kind:
+            return None
+        try:
+            text = self.screen_now()
+        except Exception as exc:  # noqa  屏幕模拟出错不影响送达
+            log("托管会话 %s：读画面出错，按原始输出判断：%r" % (self.id, exc))
+            return kind
+        if text and text.strip() and not claude_dialog(screen_text(text.encode("utf-8", "replace"))):
+            return None
+        return kind
 
     def _clear_nags(self):
         """推广 / 引导框按 Esc 关掉（最多几次：引导有两页），回最后的状态（None / "dialog" / 还关不掉的 "nag"）"""
@@ -26954,7 +29621,7 @@ class HostedSessions:
             holder_env["PATH"] = shell_path   # 它自己要用的 node 这些也得找得到
         with open(os.path.join(HOSTED_DIR, hid + ".log"), "ab") as errors:
             # 新会话（setsid）：和 watcher、SSH 断开没关系；标准输入输出不连着 watcher 的通道
-            holder = subprocess.Popen([sys.executable, os.path.abspath(__file__), "hold", spec_path], stdin=subprocess.DEVNULL,
+            holder = subprocess.Popen(self_spawn_argv("hold", spec_path), stdin=subprocess.DEVNULL,
                                       stdout=subprocess.DEVNULL, stderr=errors, cwd=cwd, env=holder_env, close_fds=True,
                                       start_new_session=True)
         # 它是 watcher 的子进程：退出后得有人收尸，不然成了僵尸进程，pid_alive 一直当它活着
@@ -27683,7 +30350,7 @@ def desk_log(message):
         return
     try:
         if os.path.getsize(path) > 2 * 1024 * 1024:
-            os.replace(path, path + ".1")
+            replace_file(path, path + ".1")
     except OSError:
         pass
     try:
@@ -28893,7 +31560,7 @@ class Desk:
         path = self._path(name)
         with open(path + ".tmp", "w", encoding="utf-8") as handle:
             json.dump(data, handle, ensure_ascii=False)
-        os.replace(path + ".tmp", path)
+        replace_file(path + ".tmp", path)
 
     def save(self):
         with self.lock:
@@ -29615,7 +32282,7 @@ class Desk:
             if changed:
                 with open(path + ".tmp", "w", encoding="utf-8") as handle:
                     handle.writelines(lines)
-                os.replace(path + ".tmp", path)
+                replace_file(path + ".tmp", path)
         if changed:
             self.changed(conv=conv["id"])
         return changed
@@ -30691,10 +33358,16 @@ def _desk_folder_name(path):
 DESK_AGENT_FOLDERS = {_desk_folder_name(DESK_AGENT_DIR), _desk_folder_name(os.path.realpath(DESK_AGENT_DIR))}
 
 
+_DESK_REAL = {}
+
+
 def desk_internal_cwd(cwd):
     if not cwd:
         return False
-    for base in (DESK_AGENT_DIR, os.path.realpath(DESK_AGENT_DIR)):
+    real = _DESK_REAL.get(DESK_AGENT_DIR)
+    if real is None:
+        real = _DESK_REAL[DESK_AGENT_DIR] = os.path.realpath(DESK_AGENT_DIR)   # 每个会话每秒都问一次：别每次都解析链接（12-15）
+    for base in (DESK_AGENT_DIR, real):
         if cwd == base or cwd.startswith(base + os.sep):
             return True
     return False
@@ -30838,6 +33511,11 @@ def command_ticket(argv):
 
 
 # @part remote/watch/540-watcher.py
+# 交接文件里要抹掉的接口编号（消息、请求、工具调用）和密钥样的串：接手的可能是另一个账号，别把原账号的标识带过去
+HANDOFF_MARK = "接手一项做到一半的工作"   # 接力时发给接手会话的那句的开头（同电脑端 relay 的 HANDOFF_MARK）
+HANDOFF_IDS = re.compile(r"\b(?:msg|req|toolu|srvtoolu)_[A-Za-z0-9]{12,}\b|\bsk-ant-[A-Za-z0-9_-]{12,}")
+
+
 class Watcher:
     def __init__(self, plugins=None):
         self.sessions = {}     # sessionId -> 最近一次快照（含已退出的，便于历史请求）
@@ -30891,6 +33569,15 @@ class Watcher:
         return (plugin and plugin.normalizer_for(path)) or normalize_line
 
     def pump(self):
+        self.pump_tails()
+        # 没有落盘文件可跟的插件自己推：OpenCode 是桥的事件说哪个会话有变就去取最近几条，DeepSeek Harness 是订阅推过来的
+        for sid, items in self.plugins.pump():
+            STAGES.feed(sid, items)
+            emit({"event": "entries", "sessionId": sid, "items": annotate_risk(items)})
+
+    def pump_tails(self):
+        """对话记录、发件箱里新写的行推出去。每个文件先只比大小，没变就不读：主循环一秒一轮之间也每 TAIL_TICK 秒跑一次，
+        记录落盘后最多晚这么久推到各端（12-14：以前要等下一轮，最多晚 1.6 秒）。插件自己推的那部分（plugins.pump）不在这里，照旧一秒一次"""
         # 没有对话文件可跟的会话（DeepSeek Harness 等订阅推过来的，transcriptPath 为空）也要轮询发件箱，
         # 否则它们的 group say / send-image / todo 永远发不出去（GitHub issue #4）
         sids = list(self.tailers.keys()) + [s for s in list(self.outboxes.keys()) if s not in self.tailers]
@@ -30937,49 +33624,142 @@ class Watcher:
             if shown and not held:
                 del self.asks_shown[sid]
                 emit({"event": "reset", "sessionId": sid})
+        # 没人订阅的会话（不在上面的循环里）：补出来的待确认项是经 history 给出去的，撤掉了也要发 reset，
+        # 不然电脑端缓存的那一页一直留着这条（12-11 实测：手表答完、再打开 iPad 还看见上一轮的提问）
+        for sid in [s for s in list(self.asks_shown) if s not in sids and not _ASK_ITEMS.get(s)]:
+            del self.asks_shown[sid]
+            emit({"event": "reset", "sessionId": sid})
         links = PEERS.drain()
         if links:
             emit({"event": "peers", "links": links})
-        # 没有落盘文件可跟的插件自己推：OpenCode 是桥的事件说哪个会话有变就去取最近几条，DeepSeek Harness 是订阅推过来的
-        for sid, items in self.plugins.pump():
-            STAGES.feed(sid, items)
-            emit({"event": "entries", "sessionId": sid, "items": annotate_risk(items)})
 
     # --- 请求 ---
 
     def write_handoff(self, session_id, agent):
-        """交接文件 ~/.ccpulse/handoff/<会话>.md：用户说的话、agent 的回复（用户看得到的那些），最近的在后，最多 60000 字"""
+        """交接文件 ~/.ccpulse/handoff/<哈希>.md（同一台电脑上接力：接手的 agent 直接读这里）"""
+        return save_handoff(self.handoff_text(session_id, agent), session_id)
+
+    def handoff_text(self, session_id, agent, cwd=None, after=0, limit=60000, git=True):
+        """交接文件的内容：给接力的 agent 读的（换个 Agent 接力，见电脑端 relay）。分两部分：
+          · 现状整理：上一次压缩上下文时的总结、最后的任务清单、改过的文件、停下的原因、目录的 git 状态；
+          · 对话：用户说的话、agent 的文字回复（用户看得到的那些）。最开始用户的几句（任务本身）一定留着，其余从最近的往前装。
+        不带会话编号、请求编号、思考和签名、账号邮箱这类标识：接手的可能是另一个账号，交接内容只当一份普通文档。整份最多约 limit 字。
+        after：只要记录里这个位置（行偏移）以后的（同一个会话交回来过一次，再交出去时只带后面那段）；git：要不要带目录的 git 状态"""
         plugin = self.plugins.get(agent) if agent != "claude-code" else None
+        path = None
+        start_items = []
         if plugin is not None and plugin.normalize is None:
-            items, _ = plugin.history(session_id, None, 400)
+            items, more = plugin.history(session_id, None, 1500)
         else:
-            items, _, _ = read_history(self.path_for(session_id), None, 400, plugin.normalize if plugin is not None else None)
-        cwd = (self.sessions.get(session_id) or {}).get("cwd") or ""
-        blocks, total = [], 0
-        for item in reversed(items):
-            kind = item.get("t")
+            path = self.path_for(session_id)
+            normalize = plugin.normalize if plugin is not None else None
+            items, more, _ = read_history(path, None, 1500, normalize)
+            if after:
+                items = [i for i in items if not str(i.get("id") or "").split(".")[0].isdigit() or int(str(i["id"]).split(".")[0]) >= after]
+            elif more:   # 对话很长：任务本身在开头，单独读开头那一段
+                try:
+                    start_items, _, _ = read_history(path, 256 * 1024, 200, normalize)
+                except Exception:  # noqa
+                    start_items = []
+        snap = self.sessions.get(session_id) or {}
+        cwd = snap.get("cwd") or cwd or ""
+        email = ""
+        if path:
+            try:   # 原记录里的账号邮箱：正文里出现也抹掉
+                with open(path, "rb") as handle:
+                    found = re.search(rb'"userEmail"\s*:\s*"([^"]+)"', handle.read(4 * 1024 * 1024))
+                    email = found.group(1).decode("utf-8", "replace") if found else ""
+            except Exception:  # noqa
+                pass
+
+        def scrub(text):
+            text = HANDOFF_IDS.sub("[编号]", str(text)).replace(session_id, "[会话]")
+            return text.replace(email, "[邮箱]") if email else text
+
+        def local(target):
+            """项目里的文件写成相对项目目录的路径：接手的可能在另一台电脑上，同一份文件挂载在别的路径"""
+            root = cwd.rstrip("/") + "/"
+            return target[len(root):] if cwd and target.startswith(root) else target
+
+        def said(item):
             text = (item.get("text") or "").strip()
-            if kind not in ("user", "text") or not text:
-                continue
-            if kind == "user" and text.startswith("<"):
-                continue   # 斜杠命令、系统附带的内容
-            stamp = time.strftime("%m-%d %H:%M", time.localtime((item.get("ts") or 0) / 1000)) if item.get("ts") else ""
-            block = "### %s%s\n\n%s\n" % ("用户" if kind == "user" else "agent 回复", " · " + stamp if stamp else "", text)
-            if total + len(block) > 60000:
+            if item.get("t") not in ("user", "text") or not text:
+                return False
+            return not (item.get("t") == "user" and text.startswith(("<", HANDOFF_MARK)))   # 斜杠命令、系统附带的内容；上一次接力发给它的交接提示
+
+        # 现状整理
+        summary, todos, files, stopped = "", None, [], ""
+        for item in items:
+            kind = item.get("t")
+            if kind == "event" and item.get("detail") and "压缩" in (item.get("text") or ""):
+                summary = item["detail"]
+            elif kind == "event" and item.get("level") == "error":
+                stopped = item.get("text") or ""
+            elif kind in ("user", "text"):
+                stopped = ""   # 出错之后又说过话、又回复过：不算停在出错上
+            elif kind == "tool":
+                data = item.get("input") if isinstance(item.get("input"), dict) else {}
+                if item.get("name") == "TodoWrite" and isinstance(data.get("todos"), list):
+                    todos = data["todos"]
+                elif item.get("name") in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
+                    target = data.get("file_path") or data.get("notebook_path")
+                    if isinstance(target, str) and target:
+                        if target in files:
+                            files.remove(target)
+                        files.append(target)
+        facts = ["## 现状整理", ""]
+        if stopped:
+            facts += ["- 停下的原因：%s" % scrub(stopped)]
+        if files:
+            shown = files[-40:]
+            facts += ["- 改过的文件（%d 个，最近的在后%s；项目里的写成相对项目目录的路径）：" % (len(files), "，只列最近 40 个" if len(files) > 40 else "")]
+            facts += ["  - %s" % scrub(local(f)) for f in shown]
+        if todos:
+            marks = {"completed": "[x]", "in_progress": "[进行中]"}
+            facts += ["- 最后的任务清单："]
+            facts += ["  - %s %s" % (marks.get(t.get("status"), "[ ]"), scrub(t.get("content") or "")) for t in todos if isinstance(t, dict)]
+        git = handoff_git(cwd) if git else ""
+        if git:
+            facts += ["- 目录现状（交接时的 git 状态，接手后请再看一遍）：", "", "```", scrub(git), "```"]
+        if summary:
+            facts += ["", "### 上一次压缩上下文时它写的总结", "", scrub(summary[:15000])]
+        if len(facts) == 2:
+            facts += ["（记录里没有找到可整理的内容，请直接看下面的对话）"]
+        facts_text = "\n".join(facts) + "\n"
+
+        # 对话
+        picked = [item for item in items if said(item)]
+        first = []   # 最开始用户的几句（任务本身）：最多三句
+        for item in ([i for i in start_items if said(i)] if start_items else picked):
+            if item.get("t") != "user" or len(first) >= 3:
                 break
-            blocks.append(block)
-            total += len(block)
+            first.append(item)
+        seen = {item.get("id") for item in first}
+        picked = [item for item in picked if item.get("id") not in seen]
+
+        def block(item):
+            stamp = time.strftime("%m-%d %H:%M", time.localtime((item.get("ts") or 0) / 1000)) if item.get("ts") else ""
+            # 回复里的小标题改成加粗：不和交接记录自己的标题层级混在一起
+            text = re.sub(r"(?m)^#{1,6}\s+(.+)$", r"**\1**", scrub(item["text"].strip()))
+            return "### %s%s\n\n%s\n" % ("用户" if item.get("t") == "user" else "agent 回复", " · " + stamp if stamp else "", text)
+        head_blocks = [block(item) for item in first]
+        total = len(facts_text) + sum(len(b) for b in head_blocks)
+        tail = []
+        for item in reversed(picked):
+            text = block(item)
+            if total + len(text) > limit:
+                break
+            tail.append(text)
+            total += len(text)
+        skipped = len(picked) - len(tail) + (1 if more and start_items else 0)
+        name = "Claude Code" if agent == "claude-code" else (getattr(plugin, "name", "") or agent)
         head = ["# 交接记录", "",
-                "原会话：%s（%s）%s" % (session_id, agent, "，项目 " + cwd if cwd else ""),
+                "原来做这件事的是 %s%s。" % (name, "，项目目录（它那台电脑上的路径）" + cwd if cwd else ""),
                 "生成时间：%s" % time.strftime("%Y-%m-%d %H:%M"), "",
-                "原 agent 因为额度用完停下了。下面是这个会话里用户说过的话和它的回复（按时间先后，太早的省略）。"
+                "它做到一半停下了。先看「现状整理」了解做到哪了，再看下面用户说过的话和它的回复（按时间先后）。"
                 "接手前先检查目录现状、git status 和测试，确认做到哪一步了，再接着做；不要撤掉或覆盖已有的改动。", ""]
-        folder = os.path.join(DATA_DIR, "handoff")
-        os.makedirs(folder, exist_ok=True)
-        path = os.path.join(folder, re.sub(r"[^A-Za-z0-9_.-]", "_", session_id)[:80] + ".md")
-        with open(path, "w", encoding="utf-8") as handle:
-            handle.write("\n".join(head) + "\n" + "\n".join(reversed(blocks)))
-        return path
+        body = ["## 对话", ""] + head_blocks + (["（中间省略了一些较早的对话）\n"] if skipped > 0 else []) + list(reversed(tail))
+        return "\n".join(head) + "\n" + facts_text + "\n" + "\n".join(body)
 
     def path_for(self, session_id):
         snap = self.sessions.get(session_id)
@@ -30994,12 +33774,20 @@ class Watcher:
         cmd = request.get("cmd")
         if cmd == "ping":
             return {"pong": True}
+        if cmd == "snapdelta":
+            # 电脑端要会话列表只发变了的（见 560-main.py 的 SnapDelta）；也用来要一份整份（接不上序号时）
+            SNAP_DELTA["on"] = bool(request.get("on", True))
+            SNAP_DELTA_STATE.request_full()
+            return {"snapdelta": SNAP_DELTA["on"]}
         if cmd == "desk":
             # 工单模式（值守电脑上）：收发消息、等回执都可能慢，放后台线程回
             return respond_later(request, lambda: desk_engine().handle(request))
         if cmd == "skills":
             # 设置里开关变了：电脑端把现在开着的技能告诉我们，马上照着装 / 删（之后定时再对也按这份）
             os.environ["CCPULSE_SKILLS"] = ",".join(str(x) for x in request.get("enabled") or [])
+            if isinstance(request.get("at"), dict):   # 各项的修改时间（见 skill_settings_merge）；老电脑端不带
+                os.environ["CCPULSE_SKILLS_AT"] = ",".join("%s:%d" % (k, int(v)) for k, v in request["at"].items()
+                                                           if k in SKILL_SETTING_KEYS and isinstance(v, (int, float)))
             result = sync_skills()
             # 几个 mod 也马上照新开关装 / 删（原来要等定时再对一遍）
             for sync in (sync_limits_mod, sync_stage_mod, sync_bridge_mod):
@@ -31168,6 +33956,9 @@ class Watcher:
                 ts_to = request.get("beforeTs") or (max(ts_values) + 1 if ts_values else 0)
             outbox = read_outbox(session_id, ts_from, ts_to)
             held = _ASK_ITEMS.get(session_id) if before is None else None
+            if held:
+                # 给出去了就记下：撤掉时发 reset 让电脑端丢掉缓存的这一页（没有端在订阅这个会话时也要发，见 pump）
+                self.asks_shown[session_id] = held["id"]
             return {"items": annotate_risk(items + outbox + ([held] if held else [])), "hasMore": has_more, "end": end}
         if cmd == "media":
             session_id = request.get("sessionId")
@@ -31325,13 +34116,30 @@ class Watcher:
             return {"landed": bool(where), "where": where}
         if cmd == "bridge":
             return self.bridge(request)
+        if cmd == "handoff_export":
+            # 跨电脑接力：整理好交接内容交给电脑端（转给接手的那台），再给出项目目录和它的指纹（那台按指纹认是不是同一份文件）
+            sid = str(request.get("sessionId") or "")
+            cwd = str(request.get("cwd") or (self.sessions.get(sid) or {}).get("cwd") or "")
+            text = self.handoff_text(sid, str(request.get("agent") or "claude-code"), cwd, int(request.get("after") or 0),
+                                     max(5000, min(int(request.get("limit") or 60000), 60000)), request.get("git") is not False)
+            return {"text": text, "cwd": cwd, "fingerprint": dir_fingerprint(cwd)}
+        if cmd == "handoff_save":
+            # 交接回原会话：中间接手的那几段整理好的内容存到这台电脑上，电脑端把路径写进发给原会话的消息里
+            return {"path": save_handoff(str(request.get("text") or ""))}
+        if cmd == "locate_dir":
+            # 跨电脑接力：别的电脑上的项目目录在这台上是哪个（挂载的是同一份文件，路径不一样）
+            return locate_dir(str(request.get("path") or ""), request.get("fingerprint"))
         if cmd == "hosted_start":
             wanted = request.get("agent")
             for inner in ("_recipe", "_claude", "_flags", "_network", "_lead"):   # 只给 watcher 自己用的（见 upgrade_stale），外面传来的不认
                 request.pop(inner, None)
             if request.get("handoffFrom"):
-                # 额度用完移交：原会话里用户说的话和 agent 的回复写成交接文件，提示词里的 {handoff} 换成它的路径
+                # 换个 Agent 接力（同一台电脑）：原会话里用户说的话和 agent 的回复写成交接文件，提示词里的 {handoff} 换成它的路径
                 path = self.write_handoff(str(request.pop("handoffFrom")), str(request.pop("handoffAgent", "") or "claude-code"))
+                request["prompt"] = str(request.get("prompt") or "").replace("{handoff}", path)
+            elif isinstance(request.get("handoffText"), str):
+                # 跨电脑接力：交接内容是原会话所在电脑的 watcher 整理好（handoff_export）、经电脑端带过来的，存到这台电脑上
+                path = save_handoff(request.pop("handoffText"))
                 request["prompt"] = str(request.get("prompt") or "").replace("{handoff}", path)
             if request.get("attachFiles") is not None:
                 # 随会话一起给的文件（工单里提问人发的截图）：存到 ~/.ccpulse/attach/<时间>/，提示词里的 {attachments} 换成一行一个路径
@@ -32119,7 +34927,7 @@ def stdin_reader(inbox):
     try:
         for line in stream:
             line = line.strip()
-            if line and not ('"term"' in line and term_fast(line)) and not ('"browser' in line and browser_fast(line)) \
+            if line and not ('"term"' in line and term_fast(line)) and not (('"browser' in line or '"center"' in line) and browser_fast(line)) \
                     and not fast_lane(line):
                 inbox.put(line)
     except Exception as exc:
@@ -32202,7 +35010,9 @@ SLOW_CMDS = HEAVY_CMDS | frozenset((
     # 上下文构成、撤回改动：要把这段对话记录读一遍（找最后一次压缩、各轮快照）
     "context", "rewind_plan", "rewind", "rewind_undo",
     # 插件的界面步骤（如核对 WorkBuddy 收到没有，最多等十几秒）、经界面新建任务：不能在主循环里等
-    "agent_ui", "agent_new"))
+    "agent_ui", "agent_new",
+    # 接力：整理交接内容要读整段对话记录、跑 git status / diff；按挂载点找对应目录要逐个探测（每个最多 1.5 秒）
+    "handoff_export", "locate_dir"))
 _HEAVY_GATE = threading.BoundedSemaphore(1)
 _SLOW_GATE = threading.BoundedSemaphore(2)
 _OVERVIEW_GATE = threading.BoundedSemaphore(1)
@@ -32456,9 +35266,141 @@ def extend_user_path():
     return added
 
 
+# 主循环兜底：某一步卡住（读卡死的网络盘、等一条久不返回的命令）时，整台电脑的会话列表和心跳都跟着停，
+# 电脑端 45 秒收不到心跳就判链路故障重连，新起的 watcher 照样卡在同一处，越堆越多（12-11 实测的虚拟机攒了约 30 个）。
+# 看门狗在旁边的线程里看着：一圈超过 LOOP_STALL_SECONDS 没转完，就把主线程停在哪写进日志（下回直接看得到卡在哪一步），
+# 并替它发心跳（带 stalled = 已经卡了几秒）。卡满 LOOP_STALL_GIVE_UP 还没好就不再代发，让电脑端照旧重连换一个新的
+LOOP_STALL_SECONDS = 20.0
+LOOP_STALL_GIVE_UP = 600.0
+
+
+class LoopWatchdog(object):
+    def __init__(self):
+        self.beat_at = time.time()
+        self.count = 0
+        self.main = threading.main_thread().ident
+
+    def beat(self, count=None):
+        self.beat_at = time.time()
+        if count is not None:
+            self.count = count
+
+    def start(self):
+        threading.Thread(target=self.run, name="loop-watchdog", daemon=True).start()
+
+    def where(self):
+        frame = sys._current_frames().get(self.main)
+        if frame is None:
+            return "?"
+        stack = traceback.extract_stack(frame)[-6:]
+        return " ← ".join("%s（第 %d 行）" % (item.name, item.lineno) for item in reversed(stack))
+
+    def run(self):
+        told, last_sent = False, 0.0
+        while True:
+            time.sleep(2)
+            stalled = time.time() - self.beat_at
+            if stalled < LOOP_STALL_SECONDS:
+                if told:
+                    log("主循环恢复了")
+                told = False
+                continue
+            if not told:
+                told = True
+                try:
+                    log("主循环 %d 秒没转完一圈，停在：%s" % (stalled, self.where()))
+                except Exception:
+                    pass
+            if stalled < LOOP_STALL_GIVE_UP and time.time() - last_sent >= HEARTBEAT_SECONDS:
+                last_sent = time.time()
+                try:
+                    emit({"event": "heartbeat", "at": int(last_sent * 1000), "count": self.count, "stalled": int(stalled)})
+                except Exception:
+                    return   # 对面已经断开
+
+
+# 会话列表只发变了的（12-15）：电脑端看到 hello 的 features 里有 snapdelta，发 {"cmd": "snapdelta", "on": true} 打开。
+# 打开后先发一份带序号的整份 snapshots，之后只在有会话变了（按整条内容的指纹比）、增删、换顺序时发 snapdelta：
+#   {"event": "snapdelta", "seq": n, "base": n-1, "upsert": [变了的会话], "remove": [没了的 id], "order": [新顺序，变了才带]}
+# 没变化什么都不发（心跳照常 10 秒一次，电脑端 45 秒没动静才当断了）；每 5 分钟再发一次整份兜底。
+# 原来不管变没变每 5 秒发整份（20 个会话约 50 KB），而且签名里没有的字段变了要等这 5 秒才到。
+# 只有拉起这个 watcher、读它标准输出的那台电脑能打开；电脑互联里转过来的是那台电脑还原好的整份
+SNAP_DELTA = {"on": False}
+SNAP_FULL_SECONDS = 300.0
+
+
+class SnapDelta:
+    def __init__(self):
+        self.seq = 0
+        self.fps = {}
+        self.order = []
+        self.full_at = 0.0
+        self.want_full = True
+        self.lock = threading.Lock()
+
+    @staticmethod
+    def fingerprint(snap):
+        return hashlib.sha1(json.dumps(snap, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
+
+    def request_full(self):
+        with self.lock:
+            self.want_full = True
+
+    @staticmethod
+    def unique(snapshots):
+        """同一个会话开在两个窗口里时快照里有两条同 id 的：增量按 id 对，只留一条，和电脑端 SessionStore 的取法一样
+        （startedAt 大的，一样大取后一条）。不去重的话两条只更新其中一条，另一条一直是旧的"""
+        picked = {}
+        for snap in snapshots:
+            sid = snap["sessionId"]
+            old = picked.get(sid)
+            if old is None or (snap.get("startedAt") or 0) >= (old.get("startedAt") or 0):
+                picked[sid] = snap
+        if len(picked) == len(snapshots):
+            return snapshots
+        seen, out = set(), []
+        for snap in snapshots:
+            sid = snap["sessionId"]
+            if sid not in seen:
+                seen.add(sid)
+                out.append(picked[sid])
+        return out
+
+    def publish(self, snapshots, now):
+        snapshots = self.unique(snapshots)
+        fps = {snap["sessionId"]: self.fingerprint(snap) for snap in snapshots}
+        order = [snap["sessionId"] for snap in snapshots]
+        with self.lock:
+            full = self.want_full or now - self.full_at >= SNAP_FULL_SECONDS
+            self.want_full = False
+        if full:
+            self.seq += 1
+            emit({"event": "snapshots", "at": int(now * 1000), "seq": self.seq, "sessions": snapshots})
+            self.full_at = now
+        else:
+            upsert = [snap for snap in snapshots if self.fps.get(snap["sessionId"]) != fps[snap["sessionId"]]]
+            remove = [sid for sid in self.order if sid not in fps]
+            if not upsert and not remove and order == self.order:
+                return
+            self.seq += 1
+            event = {"event": "snapdelta", "at": int(now * 1000), "seq": self.seq, "base": self.seq - 1}
+            if upsert:
+                event["upsert"] = upsert
+            if remove:
+                event["remove"] = remove
+            if order != self.order:
+                event["order"] = order
+            emit(event)
+        self.fps, self.order = fps, order
+
+
+SNAP_DELTA_STATE = SnapDelta()
+
+
 def main():
     added = extend_user_path()
     log("starting v%s on %s (pid %d)" % (WATCHER_VERSION, sys.platform, os.getpid()))
+    self_spawn_path()   # 趁脚本文件还是自己这份时留副本（别的电脑连上来换掉文件后，起子进程用它）
     if added:
         log("PATH 追加：%s" % os.pathsep.join(added))
     emit({
@@ -32491,6 +35433,10 @@ def main():
     _FAST["watcher"] = watcher
     LIVE.start(watcher)    # 正在生成的文字逐字推（见 LiveTap）
     threading.Thread(target=warm_agent_versions, args=(plugins,), daemon=True).start()   # 一键安装面板第一次打开就带上版本太旧的提示
+    # 对话记录索引：开机 20 秒后从新到旧补建（已建好的只读新增部分），之后定时写回；退出时把内存里的写回去
+    threading.Thread(target=log_index_worker, daemon=True).start()
+    import atexit
+    atexit.register(log_index_flush)
     # 分享战绩：启动 2 分钟后先在后台算好近 30 天、之后每天零点过后把昨天定稿（打开分享页不用等）
     prewarm = threading.Timer(120, brag_prewarm, args=(plugins,))
     prewarm.daemon = True
@@ -32500,6 +35446,7 @@ def main():
         sync_limits_mod()
         sync_stage_mod()
         sync_bridge_mod()
+        emit_skill_settings()   # 别的电脑端改得更晚：让电脑端照这台电脑上存的改（见 skill_settings_merge）
     except Exception as exc:
         log("装技能出错：%r" % exc)
     last_skills = time.time()
@@ -32510,9 +35457,12 @@ def main():
     last_emit = 0.0
     last_heartbeat = 0.0
     seen_once = False
+    watchdog = LoopWatchdog()
+    watchdog.start()
 
     while True:
         try:
+            watchdog.beat()
             snapshots = collect_snapshots(debug_state) + plugins.sessions()
             snapshots.sort(key=lambda item: item.get("startedAt") or 0)
             # 同一会话在两个窗口里同时开着（两个进程、同一 sessionId）：只报最后打开的那个，
@@ -32533,13 +35483,14 @@ def main():
                 last_sweep = time.time()
                 threading.Thread(target=_sweep_quiet, args=([snap.get("cwd") for snap in snapshots],),
                                  name="worktree-sweep", daemon=True).start()
-            if time.time() - last_skills > SKILLS_RESYNC_SECONDS:
+            if time.time() - last_skills > SKILLS_RESYNC_SECONDS or skill_settings_changed():   # 别的电脑端改了设置：马上照着装 / 删
                 last_skills = time.time()
                 try:
                     sync_skills()
                     sync_limits_mod()
                     sync_stage_mod()
                     sync_bridge_mod()
+                    emit_skill_settings()
                 except Exception as exc:
                     log("装技能出错：%r" % exc)
 
@@ -32554,11 +35505,13 @@ def main():
                 changed = True
 
             now = time.time()
-            if changed or not seen_once or (now - last_emit) >= 5.0:
+            if SNAP_DELTA["on"]:
+                SNAP_DELTA_STATE.publish(snapshots, now)
+            elif changed or not seen_once or (now - last_emit) >= 5.0:
                 emit({"event": "snapshots", "at": int(now * 1000), "sessions": snapshots})
-                last_signatures = {snap["sessionId"]: signature(snap) for snap in snapshots}
                 last_emit = now
                 seen_once = True
+            last_signatures = {snap["sessionId"]: signature(snap) for snap in snapshots}
 
             # 快照先于增量：客户端收到某会话的条目时，已经知道这个会话
             watcher.pump()
@@ -32570,6 +35523,7 @@ def main():
             if (now - last_heartbeat) >= HEARTBEAT_SECONDS:
                 emit({"event": "heartbeat", "at": int(now * 1000), "count": len(snapshots)})
                 last_heartbeat = now
+            watchdog.beat(len(snapshots))
 
         except BrokenPipeError:
             log("stdout closed, exiting")
@@ -32584,21 +35538,34 @@ def main():
                 return 1
 
         # 等下一轮的同时处理请求：请求到了立即响应，不必等满一秒
+        # 等的时候每 TAIL_TICK 秒看一次对话记录有没有新行（只比文件大小），有就马上推，不等下一轮
         deadline = time.time() + TICK_SECONDS
+        next_tail = time.time() + TAIL_TICK
         while True:
-            remaining = deadline - time.time()
+            now = time.time()
+            remaining = deadline - now
             if remaining <= 0:
                 break
+            if now >= next_tail:
+                next_tail = now + TAIL_TICK
+                try:
+                    watcher.pump_tails()
+                except BrokenPipeError:
+                    return 0
+                except Exception as exc:
+                    log("推新行出错：%r" % exc)
+                continue
             try:
-                raw = inbox.get(timeout=remaining)
+                raw = inbox.get(timeout=min(remaining, next_tail - now))
             except queue.Empty:
-                break
+                continue
             except KeyboardInterrupt:
                 return 0
             try:
                 watcher.respond(raw)
             except BrokenPipeError:
                 return 0
+            watchdog.beat()
 
 
 # 任务阶段说明文字小模型的权重（见 stage_text_kind；重新训练：tools/stage-model/README.md）
@@ -33190,7 +36157,101 @@ _STAGE_TEXT_MODEL = (
 )
 
 
-if __name__ == "__main__":
+# 常驻的进程（watcher 本身、托管会话的 hold）按模块载入本文件：走 __pycache__ 里的预编译结果，
+# 常驻内存约 26 MB；直接 python3 本文件会把三万多行整份编译一遍、编完也不还给系统（3.12 实测常驻 123 MB）。
+# 载入时模块名是 ccpulse_watch_cli，下面的入口照样跑；sys.argv 去掉了 -c 这一项，和直接运行时一样
+# -c 时 sys.path[0] 是当前目录（托管会话在用户项目里起）：先换成脚本所在目录，和直接运行一样，免得项目里的同名 .py 顶替标准库
+CLI_LOADER = ("import importlib.util as u, os, sys; f = sys.argv[1]; sys.argv = sys.argv[1:]; "
+              "sys.path[0] = os.path.dirname(os.path.abspath(f)); "
+              "s = u.spec_from_file_location('ccpulse_watch_cli', f); m = u.module_from_spec(s); "
+              "sys.modules['ccpulse_watch_cli'] = m; s.loader.exec_module(m)")
+
+
+def _self_snapshot():
+    """启动时给自己留一份副本（按内容命名，放 DATA_DIR/run）：同一台机器被装着别的版本的电脑连上时，那边会把
+    ~/.ccpulse/ccpulse-watch.py 换成它那份（版本号一样内容不同也会换）。这时还从那个文件起子进程，起出来的是别的代码——
+    12-15 老版 Kiteline 换掉文件后，新 watcher 经 CLI_LOADER 起的 hold 在旧文件里什么都没做就退了，后台会话起不来、退回 VS Code。
+    → (本文件路径, 启动时的大小和修改时间, 副本路径或 None)"""
+    path = os.path.abspath(__file__)
+    try:
+        stat = os.stat(path)
+        with open(path, "rb") as handle:
+            data = handle.read()
+        folder = os.path.join(DATA_DIR, "run")
+        copy = os.path.join(folder, "ccpulse-watch-%s.py" % hashlib.sha256(data).hexdigest()[:16])
+        if not os.path.exists(copy):
+            os.makedirs(folder, exist_ok=True)
+            temp = "%s.%d.tmp" % (copy, os.getpid())
+            with open(temp, "wb") as handle:
+                handle.write(data)
+            os.replace(temp, copy)
+            # 只留最近的几份（每份约 2 MB）：按修改时间留 5 份
+            olds = sorted((os.path.join(folder, n) for n in os.listdir(folder) if n.startswith("ccpulse-watch-") and n.endswith(".py")),
+                          key=lambda p: os.path.getmtime(p), reverse=True)
+            for old in olds[5:]:
+                try:
+                    os.remove(old)
+                except OSError:
+                    pass
+        return path, (stat.st_size, stat.st_mtime_ns), copy
+    except Exception:  # noqa
+        return path, None, None
+
+
+_SELF_FILE = None
+
+
+def self_spawn_path():
+    """起子进程用哪份脚本：本文件还是启动时那份就用它；被别的版本换掉了就用启动时留的副本"""
+    global _SELF_FILE
+    if _SELF_FILE is None:
+        _SELF_FILE = _self_snapshot()
+    path, stamp, copy = _SELF_FILE
+    try:
+        stat = os.stat(path)
+        if stamp is None or (stat.st_size, stat.st_mtime_ns) == stamp or not copy or not os.path.exists(copy):
+            return path
+    except OSError:
+        if not copy or not os.path.exists(copy):
+            return path
+    return copy
+
+
+def self_spawn_argv(*args):
+    """启动本脚本的常驻子进程用的命令行：POSIX 上经 CLI_LOADER 载入（省掉整份编译）；Windows 不变。
+    脚本文件被装着别的版本的电脑换掉了的，用启动时留的副本（见 _self_snapshot）"""
+    script = self_spawn_path()
+    if not _plain_python():
+        return [sys.executable, "--run-script", script] + list(args)   # 电脑端打包版：没有独立的 python，经它自己的 --run-script 跑
+    if IS_WINDOWS:
+        return [sys.executable, script] + list(args)
+    return [sys.executable, "-c", CLI_LOADER, script] + list(args)
+
+
+def _plain_python():
+    """sys.executable 是不是真的 python 解释器（认得 -c）。电脑端打包版（PyInstaller）里是 Kiteline 程序本身，
+    给它 -c 会当成普通启动，跑起一个 Kiteline 来"""
+    return bool(sys.executable) and not getattr(sys, "frozen", False) \
+        and os.path.basename(sys.executable).lower().startswith("python")
+
+
+def _reexec_as_module():
+    """直接 python3 本文件起的常驻进程（电脑端、SSH 起的 watcher，旧版 watcher 起的 hold）：原地换成按模块载入，
+    进程号、标准输入输出都不变。只在 POSIX；CCPULSE_NO_REEXEC=1 关掉；换不了就照旧跑"""
+    if __name__ != "__main__" or IS_WINDOWS or not _plain_python() or os.environ.get("CCPULSE_NO_REEXEC") == "1":
+        return
+    if len(sys.argv) > 1 and sys.argv[1] != "hold":
+        return   # 子命令（stage、todo……）跑完就退，编译已经发生，换了反而多一次载入
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os.execv(sys.executable, [sys.executable, "-c", CLI_LOADER, os.path.abspath(__file__)] + sys.argv[1:])
+    except OSError:
+        pass
+
+
+if __name__ in ("__main__", "ccpulse_watch_cli"):
+    _reexec_as_module()
     if len(sys.argv) > 2 and sys.argv[1] == "console-run" and IS_WINDOWS:
         sys.exit(console_run_main(sys.argv[2:]))
     if len(sys.argv) > 2 and sys.argv[1] == "console-io" and IS_WINDOWS:
@@ -33198,6 +36259,8 @@ if __name__ == "__main__":
             sys.exit(console_io_main(int(sys.argv[2])))
         except (OSError, ValueError, KeyboardInterrupt):
             os._exit(0)   # 同上：后台小进程出任何 IO 错误都安静退出，不弹窗
+    if len(sys.argv) > 1 and sys.argv[1] == "index-build":
+        sys.exit(command_index_build() or 0)    # watcher 开机补建对话记录索引时调起的子进程
     if len(sys.argv) > 1 and sys.argv[1] == "hold":
         sys.exit(command_hold(sys.argv[2:]))
     if len(sys.argv) > 1 and sys.argv[1] == "attach":

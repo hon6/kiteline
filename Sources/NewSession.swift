@@ -521,7 +521,7 @@ enum PastSessions {
         if let project = project, !project.isEmpty { request["project"] = project; request["limit"] = 300 }
         gather(request, field: "sessions", timeout: 40, only: sourceId) { items, errors, _ in
             let sorted = items.sorted { Digest.number($0["lastActive"]) > Digest.number($1["lastActive"]) }
-            completion(["ok": true, "sessions": sorted, "errors": errors])
+            completion(["ok": true, "sessions": Relay.shared.relist(sorted), "errors": errors])   // 接力过的：一条链一行，用原会话的标题
         }
     }
 
@@ -530,7 +530,10 @@ enum PastSessions {
             func newest(_ item: [String: Any]) -> Double {
                 ((item["hits"] as? [[String: Any]]) ?? []).map { Digest.number($0["ts"]) }.max() ?? Digest.number(item["lastActive"])
             }
-            let sorted = items.sorted { newest($0) > newest($1) }
+            let sorted = items.sorted { newest($0) > newest($1) }.map { item -> [String: Any] in
+                guard let title = Relay.shared.originalTitle(item["key"] as? String ?? "") else { return item }
+                return item.merging(["title": title]) { $1 }   // 接手的会话显示原会话的标题
+            }
             completion(["ok": true, "query": query, "results": sorted, "errors": errors, "truncated": truncated])
         }
     }

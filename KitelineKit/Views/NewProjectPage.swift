@@ -35,7 +35,7 @@ struct NewProjectMenu: KLView {
             }
             Button { creating = true } label: { Label("让 Agent 新建项目", systemImage: "sparkles") }
                 .disabled(online.isEmpty)
-        } label: { Image(systemName: "plus") }
+        } label: { Image(systemName: "plus").topBarIcon().probeSize("项目页新建") }
         .accessibilityLabel("新建项目")
     }
 }

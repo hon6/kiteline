@@ -47,6 +47,7 @@ public partial class App : Application
                     desktop.MainWindow.Opened += (_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(() => Model.PromptLinks.Handle(link), Avalonia.Threading.DispatcherPriority.Background);
                 }
                 desktop.ShutdownRequested += (_, _) => Prefs.Save();
+                UI.StallProbe.Start();   // 界面线程停顿探针，设了环境变量才开
             }
         }
         base.OnFrameworkInitializationCompleted();

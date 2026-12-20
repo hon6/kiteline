@@ -81,7 +81,7 @@ public sealed partial class AppModel : ObservableObject
     public IReadOnlyDictionary<string, PastSession> PastMeta => pastMeta;
     /// 打开某个会话时要跳到的那条（历史搜索的命中、待办出处）
     public Dictionary<string, string> JumpRequests { get; } = new();
-    (string SourceId, string Cwd, HashSet<string> Known, DateTime Until)? awaitNew;
+    (string SourceId, string Cwd, HashSet<string> Known, DateTime Until, DateTime Sent, string? Expect)? awaitNew;
     /// 输入框里没发出去的话：列表里显示「[草稿]」
     readonly Dictionary<string, string> drafts;
     readonly Dictionary<string, double> seen;
@@ -221,14 +221,30 @@ public sealed partial class AppModel : ObservableObject
     }
 
     /// 新建任务开始了：等这个项目里冒出一个新会话，3 分钟内出现就自动打开
-    public void AwaitNewSession(string sourceId, string cwd) =>
-        awaitNew = (sourceId, cwd, Sessions.Select(s => s.Key).ToHashSet(), DateTime.Now.AddMinutes(3));
+    /// known：发送前就有的会话（发之前记，别等主机回了再记：回之前新会话可能已经出现）；expectId：主机预先定好的会话编号（有就先按它认）
+    public void AwaitNewSession(string sourceId, string cwd, HashSet<string> known, DateTime sentUtc, string? expectId = null) =>
+        awaitNew = (sourceId, cwd, known, DateTime.Now.AddMinutes(3), sentUtc, string.IsNullOrEmpty(expectId) ? null : sourceId + "#" + expectId);
+
+    public HashSet<string> SessionKeys() => Sessions.Select(s => s.Key).ToHashSet();
+
+    /// 会话是不是发送之后才起的（startedAt 是毫秒）。没有启动时间的照旧认。发出后头 20 秒只认发送时刻前 5 秒以后起的（列表没收全时，两分钟内在同一目录开的上一个会话会先到，12-15 Win11 测试台），之后才放宽到两分钟（留给两台电脑的钟差）
+    static bool StartedSince(double? startedAt, DateTime sentUtc)
+    {
+        if (startedAt is not { } raw || raw <= 0) return true;
+        var seconds = raw > 1e11 ? raw / 1000 : raw;
+        var margin = DateTime.UtcNow - sentUtc < TimeSpan.FromSeconds(20) ? 5 : 120;
+        return seconds >= new DateTimeOffset(sentUtc).ToUnixTimeSeconds() - margin;
+    }
 
     void CheckAwaitNew()
     {
         if (awaitNew is not { } wait) return;
         if (DateTime.Now > wait.Until) { awaitNew = null; return; }
-        var hit = Sessions.FirstOrDefault(s => !wait.Known.Contains(s.Key) && s.SourceId == wait.SourceId && (s.Cwd == wait.Cwd || (s.Cwd ?? "").StartsWith(wait.Cwd + "/")));
+        // 只认这个目录里发送之后才起的：电脑刚重启、列表还没收全时发送，收齐后目录里的老会话全成了「新出现的」（12-15 Mac 上打开了老会话）
+        var hit = (wait.Expect is { } expect ? Sessions.FirstOrDefault(s => s.Key == expect) : null)
+            // 有编号时先等它 20 秒：别的会话的列表先到、这次的还没进列表时，兜底会接成两分钟内开的上一个（12-15 Win11 测试台）
+            ?? (wait.Expect is not null && DateTime.UtcNow - wait.Sent < TimeSpan.FromSeconds(20) ? null : Sessions.Where(s => !wait.Known.Contains(s.Key) && s.SourceId == wait.SourceId && (s.Cwd == wait.Cwd || (s.Cwd ?? "").StartsWith(wait.Cwd + "/"))
+                && StartedSince(s.StartedAt, wait.Sent)).OrderByDescending(s => s.StartedAt ?? 0).FirstOrDefault());   // 有几个取最晚起的（两分钟内连开两个时不接成上一个）
         if (hit is null) return;
         awaitNew = null;
         Flash(L("新会话已开始"));

@@ -4,8 +4,7 @@ import KitelineKit
 /// 额度用完后的接续（电脑端同名 desktop/kiteline/limit_resume.py）：
 /// 会话因为订阅额度用完停下（watcher 认出的 error.kind = limit，带恢复时间 resetAt），
 ///  · 默认到恢复时间过一分钟自动发「继续」（设置里能关；每个会话能单独取消、改成现在就继续）；
-///  · 或者移交给另一家 agent：在同一台电脑、同一个项目里后台开它，watcher 先把原会话里用户说的话和 agent 的回复写成交接文件，
-///    新 agent 先读交接文件、检查目录、git 状态和测试，再接着做。
+///  · 或者交给另一家 agent 接力（见 Relay）：在同一台电脑、同一个项目里后台开它，对话接在原会话里往下走。
 /// 不碰任何 agent 的凭证和登录：只是到点往会话里发一句话、或者开一个新会话。
 final class LimitResume {
     static let shared = LimitResume()
@@ -26,12 +25,6 @@ final class LimitResume {
     static let afterReset: Double = 60 * 1000   // 恢复时间过一分钟再发：服务端的额度窗口不一定准点放开
     static let stale: Double = 30 * 60 * 1000    // 第一次看到时已经过了恢复时间半小时以上的，不自动继续
     static let continueText = "继续"
-    static func handoffPrompt(_ agentName: String) -> String {
-        "接手一项做到一半的工作：上一个 agent（\(agentName)）在这个项目里做到一半，额度用完停下了。"
-            + "交接文件 {handoff} 里是用户说过的话和它的回复（用户看得到的那些）。"
-            + "先读交接文件，再检查目录现状、git status 和测试，确认已经做到哪一步、哪些改动是它留下的；"
-            + "然后接着把用户的要求做完。不要撤掉或覆盖已有的改动，拿不准的先问用户。"
-    }
 
     private(set) var on = true
     private var items: [String: Item] = [:]
@@ -66,19 +59,22 @@ final class LimitResume {
     /// 看一遍：新停在额度上的排上（开着自动继续时），到点的发「继续」，已经不停在额度上的（你说过话了、会话关了）撤掉
     func scan() {
         let now = Date().timeIntervalSince1970 * 1000
+        Relay.shared.scan()   // 接力时没回会话编号的：认领新出现的会话
         let records = Dictionary(AppState.shared.store.records.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
         var changed = false
         var due: [SessionRecord] = []
         for (key, item) in items {
             let record = records[key]
             let reset = record.flatMap(Self.limit)
-            if reset == nil || reset != item.resetAt {   // 不停在这次额度上了（你说过话了、又跑起来了、会话关了）
+            // 不停在这次额度上了（你说过话了、又跑起来了、会话关了），或者已经交给别家 agent 接力了
+            if reset == nil || reset != item.resetAt || Relay.shared.superseded(key) {
                 items[key] = nil
                 changed = true
             }
         }
         for (key, record) in records {
-            guard let reset = Self.limit(record), items[key] == nil else { continue }
+            // 已经交给别家 agent 接力了的：恢复后不再叫它起来，免得两个 agent 同时改
+            guard let reset = Self.limit(record), items[key] == nil, !Relay.shared.superseded(key) else { continue }
             // 第一次看到时恢复时间早就过了（电脑刚开机、Kiteline 刚启动看到的旧错误）：不自动发，免得一开机把一堆旧会话都叫起来
             let fresh = now < reset + Self.stale
             items[key] = Item(resetAt: reset, at: reset + Self.afterReset, state: on && fresh ? "waiting" : "off")
@@ -148,46 +144,18 @@ final class LimitResume {
             send(record)
             reply(items[key])
         case "handoff":
+            // 交给别家 agent：走接力（Relay），对话接在原会话里往下走
             let agent = body["agent"] as? String ?? ""
-            handoff(record, to: agent) { problem in
-                if let problem { respond(.error(problem, status: 400)); return }
-                self.items[key]?.state = "handoff"
-                self.items[key]?.to = agent
-                reply(self.items[key])
+            Relay.shared.start(key: key, agent: agent, testKey: Delivery.dryRun ? body["testKey"] as? String : nil) { status, result in
+                DispatchQueue.main.async {
+                    guard status == 200 else { respond(.error(result["error"] as? String ?? "接力失败", status: status)); return }
+                    self.items[key]?.state = "handoff"
+                    self.items[key]?.to = agent
+                    reply(self.items[key])
+                }
             }
         default:
             respond(.error("不认识的操作", status: 400))
-        }
-    }
-
-    /// 在同一台电脑、同一个项目里后台开另一家 agent，watcher 先写好交接文件。完成回调：出错原因或 nil
-    private func handoff(_ record: SessionRecord, to agent: String, done: @escaping (String?) -> Void) {
-        let snap = record.snapshot
-        let mine = snap.agent ?? "claude-code"
-        guard !agent.isEmpty, agent != mine else { done("请选择另一家 agent"); return }
-        guard let source = AppState.shared.config.sources.first(where: { $0.id == record.sourceId }), !snap.cwd.isEmpty else {
-            done("找不到会话所在的电脑或项目"); return
-        }
-        let name = mine == "claude-code" ? "Claude Code" : Agents.info(mine).name
-        let prompt = Self.handoffPrompt(name)
-        if Delivery.dryRun {
-            Log.write("[dry-run] 额度移交：\(source.displayName):\(snap.cwd) 交给 \(agent)（交接自 \(snap.sessionId)）：\(prompt)")
-            done(nil); return
-        }
-        guard AppState.shared.source(withId: source.id)?.hostFeatures.contains("handoff") == true else {
-            done("该电脑上的 Kiteline 组件版本较旧，请更新后重试"); return
-        }
-        Hosted.start(source: source, cwd: snap.cwd, prompt: prompt, submit: true, sessionId: nil, agent: agent == "claude-code" ? nil : agent,
-                     extra: ["handoffFrom": snap.sessionId, "handoffAgent": mine], accepted: nil) { result in
-            DispatchQueue.main.async {
-                switch result {
-                case .success(let outcome):
-                    Log.write("额度接续：「\(snap.name)」移交给 \(agent)（\(outcome.sessionId ?? "")）")
-                    done(nil)
-                case .failure(let error):
-                    done(Hosted.agentFailure(error))
-                }
-            }
         }
     }
 }

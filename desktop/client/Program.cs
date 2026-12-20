@@ -17,9 +17,10 @@ static class Program
         // 提示词链接（kiteline://new#…，系统按网址协议传进来）：已经开着一个就交给它，没开着就主窗口出来后弹「新任务」
         var link = Model.PromptLinks.FromArgs(args);
         // 已经开着一个：叫它到前面来，这份退出
-        if (UI.SingleInstance.ActivateExisting(link)) return 0;
+        // 测多列卡顿的测试实例（KITELINE_BENCH_SECS，见 UI.StallProbe）不认已经开着的那份
+        if (!UI.StallProbe.Bench && UI.SingleInstance.ActivateExisting(link)) return 0;
         Model.PromptLinks.Pending = link;
-        UI.SingleInstance.Listen();
+        if (!UI.StallProbe.Bench) UI.SingleInstance.Listen();
         BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
         return 0;
     }

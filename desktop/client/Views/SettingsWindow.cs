@@ -112,6 +112,8 @@ public sealed class SettingsWindow : Window
     }
 
     static Kiteline.Net.Api Api => AppModel.Shared.Api;
+    /// 关后台送达插件的后果（同 Mac 版 SettingsWindow.bridgeOffWarning）
+    static string BridgeOffWarning => L("关闭后，Claude Code 在 VS Code 等编辑器里弹出的提问和权限确认可能无法在手机上显示，手机上无法作出选择，只能回到电脑上处理；手机发来的消息也要切换到 VS Code 或终端才能送达。建议保持开启。");
 
     internal static async void Post(string path, JsonObject body, Action<JsonNode?>? done = null)
     {
@@ -270,7 +272,20 @@ public sealed class SettingsWindow : Window
             Form.Toggle(L("安装网页测试技能"), config["installTestSkill"] is null || config.Truthy("installTestSkill"), on => Set("installTestSkill", on)),
             Form.Toggle(L("安装待办与关键信息技能"), config["installTodoSkill"] is null || config.Truthy("installTodoSkill"), on => Set("installTodoSkill", on)),
             Form.Toggle(L("安装任务阶段技能"), config["installStageSkill"] is null || config.Truthy("installStageSkill"), on => Set("installStageSkill", on)),
-            Form.Toggle(L("安装后台送达插件（Claude Code）"), config["installBridgeMod"] is null || config.Truthy("installBridgeMod"), on => Set("installBridgeMod", on)),
+            Form.Toggle(L("安装后台送达插件（Claude Code）"), config["installBridgeMod"] is null || config.Truthy("installBridgeMod"), async on =>
+            {
+                // 关掉前先讲清后果（12-11 用户关了它，提问卡片出不来、手机上没法选）
+                var toggle = MacSwitch.Firing;
+                if (!on && !await Dialogs.Confirm(BridgeOffWarning, L("仍要关闭"), destructive: true, title: L("关闭后台送达插件？")))
+                {
+                    if (toggle != null) toggle.IsOn = true;
+                    return;
+                }
+                Set("installBridgeMod", on);
+            }),
+            config["installBridgeMod"] is null || config.Truthy("installBridgeMod")
+                ? null
+                : Form.Block(Ui.Text("⚠ " + BridgeOffWarning, 11.5, color: "Orange", lines: 0).Wrap()),
             Form.Toggle(L("安装额度记录插件（Claude Code）"), config["installUsageMod"] is null || config.Truthy("installUsageMod"), on => Set("installUsageMod", on)),
             Form.Row(L("其他编程 agent"), Form.Button(L("在「插件」中管理"), () => Select("plugins"))),
         ], L("技能会装给这台电脑和远端电脑上的各个编程 agent（Claude Code、Codex、OpenCode、DeepSeek Harness 等）。截图技能使 agent 回复时尽量附带相关截图；网页测试技能使 agent 完成网页功能后在浏览器中实际操作一遍，并发来带截图的测试报告；待办与关键信息技能使 agent 把需要以后处理的事加入待办，并把账号、密码等关键信息单独发来，方便收藏；任务阶段技能使 agent 按任务的实际做法规划步骤，并在进入每一步时主动报告，会话列表据此显示「2/4 开发中」；Claude Code 进入下一步却没有报告时，Kiteline 会提醒它补报（未安装时按 agent 的操作自动识别）。后台送达插件让手机发来的消息和确认直接交给 Claude Code 会话，不切换窗口（未安装时切到 VS Code 或终端送达）；额度记录插件在每次回复后记下 Claude Code 的 5 小时和每周额度（未安装时看不到）。各 agent 的接入、开关和兼容情况在「插件」页查看和管理。")));

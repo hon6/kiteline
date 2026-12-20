@@ -3,6 +3,7 @@
 和 Mac 版一样：本机起 watcher 读 Claude Code 会话 → 合并成会话列表 → 手机经 HTTPS（局域网直连，或远程访问经中继）连进来。
 """
 
+import copy
 import getpass
 import io
 import json
@@ -26,7 +27,7 @@ from .plugins import PluginStore
 from .push import WebPush
 from .live import LiveActivities
 from .guest import GuestLinks
-from .desk import Desk
+from .desk import Desk, started_since
 from .groups import Groups
 from .idleclose import IdleClose
 from .records import Audit, Favorites, Inbox, MediaCache, Todos, VoiceStore
@@ -39,7 +40,7 @@ from .store import HOSTED_ISSUES, Store, display_title, hosted_issue
 from . import watcher as watcher_module
 from .watcher import LocalSource, SSHSource
 
-VERSION = "1.0.77"
+VERSION = "1.0.79"
 
 
 class App:
@@ -91,6 +92,8 @@ class App:
         from .limit_resume import LimitResume
         self.limit_resume = LimitResume(self)   # 额度用完后：到恢复时间自动继续，或移交给另一家 agent
         self.store.auto_resume = self.limit_resume.payload_for
+        from .relay import Relay
+        self.relay = Relay(self)   # 换个 Agent 接力：接手的会话和原会话在各端接成一条（见 relay.py）
         self.schedules = Schedules(self)
         self.stuck = reminders.StuckWatch(self)
         self.idle_close = IdleClose(self)
@@ -123,15 +126,14 @@ class App:
     def start(self):
         log.write("Kiteline %s 启动（%s，数据目录 %s）" % (VERSION, config.PLATFORM, config.config_dir()))
         watcher_module.OPENCODE_PLUGIN = bool(self.cfg.mobile.get("installOpenCodePlugin", True))
-        agent_skill.ENABLED = bool(self.cfg.mobile.get("installAgentSkill", True))
-        agent_skill.TEST_ENABLED = bool(self.cfg.mobile.get("installTestSkill", True))
-        agent_skill.TODO_ENABLED = bool(self.cfg.mobile.get("installTodoSkill", True))
-        agent_skill.STAGE_ENABLED = bool(self.cfg.mobile.get("installStageSkill", True))
-        agent_skill.BRIDGE_MOD = bool(self.cfg.mobile.get("installBridgeMod", True))
-        agent_skill.USAGE_MOD = bool(self.cfg.mobile.get("installUsageMod", True))
-        agent_skill.SHRINK_IMAGES = bool(self.cfg.mobile.get("shrinkAgentImages", False))
-        agent_skill.COMPACT_WINDOW = agent_skill.compact_window(self.cfg.mobile.get("compactWindow"))
-        agent_skill.GIT_AUTO = bool(self.cfg.mobile.get("gitAuto", True))
+        agent_skill.APP[0] = self
+        # 升级到带修改时间的版本：改过的开关先记一个时间并存下（见 agent_skill.migrate），不然每次启动都算「刚改的」
+        if agent_skill.migrate(copy.deepcopy(self.cfg.mobile)):
+            try:
+                self.cfg.update(lambda data: agent_skill.migrate(data["mobile"]))
+            except OSError as exc:
+                log.write("保存设置失败：%s" % exc)
+        agent_skill.apply_mobile(self.cfg.mobile)
         watcher_module.STORAGE.update(auto=bool(self.cfg.mobile.get("storageAuto", True)), days=int(self.cfg.mobile.get("storageDays") or 14))
         watcher_module.BROWSER.update(on=self.cfg.mobile.get("browserOn") or "client", max=int(self.cfg.mobile.get("browserMax") or 4),
                                       idle=int(self.cfg.mobile.get("browserIdle") or 10),
@@ -476,7 +478,8 @@ class App:
                     # asks：还挂着的给用户的提醒（u- 编号），agent 核对、撤回用；老 watcher 不认这个字段，忽略
                     source.request({"cmd": "todos", "items": items, "asks": asks or []}, timeout=20)
                 except Exception:  # noqa  老版本 watcher 不认这个请求，不用管
-                    pass
+                    # 也可能是这一次没存上（超时、watcher 那边写文件失败）：忘掉「已经推过这份」，下次待办有变化或重连时照常再推
+                    self.todos._pushed_agents = None
 
         threading.Thread(target=run, name="todos-push", daemon=True).start()
 
@@ -582,7 +585,10 @@ class App:
             if session_id:
                 payload = {k: v for k, v in event.items() if k not in ("event", "sessionId")}
                 payload["key"] = "%s#%s" % (source.id, session_id)
+                if self.relay.handed_at(payload["key"]):
+                    return   # 已经交给别的 agent 接着做的会话：原会话后来冒出的不再显示（见 relay.handed_at）
                 self.server.publish("live", payload)
+                self._relay_mirror("live", payload)
         elif kind in ("entries", "reset"):
             session_id = event.get("sessionId")
             if not session_id:
@@ -590,14 +596,29 @@ class App:
             key = "%s#%s" % (source.id, session_id)
             if kind == "reset":
                 self.server.publish("reset", {"key": key})
+                self._relay_mirror("reset", {"key": key})
                 return
-            items = event.get("items") or []
-            self.server.publish("entries", {"key": key, "items": items})
+            items = self.relay.after_handoff(key, event.get("items") or [])   # 交出去以后原会话冒出的不再显示（见 relay.handed_at）
+            if not items:
+                return
+            own = self.relay.own_items(key, items)
+            if own:
+                self.server.publish("entries", {"key": key, "items": own})
+            self._relay_mirror("entries", {"key": key, "items": items})
             self._agent_items(key, items)
+        elif kind == "skill_settings" and source.kind != "kiteline":
+            # 那台电脑上存的技能设置比我们新（别的电脑端改得更晚）：照它改（见 agent_skill.adopt）
+            threading.Thread(target=agent_skill.adopt, args=(event.get("items"), source.name), name="skill-adopt", daemon=True).start()
         elif kind in ("plugin_error", "plugin_retired") and source.kind != "kiteline":
             self.plugins.on_event(source, event)
         elif kind == "error":
             log.write("[%s] watcher 报错：%s" % (source.name, event.get("message")))
+
+    def _relay_mirror(self, kind, payload):
+        """接手会话的增量：按原会话的 key 再发一份（各端对话页开的是原会话，见 relay.py）"""
+        mirrored = self.relay.mirror(kind, payload.get("key"), payload)
+        if mirrored:
+            self.server.publish(*mirrored)
 
     def _speaker(self, record):
         """对话里怎么称呼这个会话的 agent（「Claude 发来一张图片」「Codex 发来关键信息」）"""
@@ -826,11 +847,12 @@ class App:
         payload = self.store.state_payload(self.host, VERSION, self.me(), viewed_at=self.idle_close.viewed_at)
         payload["platform"] = config.PLATFORM
         payload["agents"] = self.plugins.agent_cards()   # 插件给的 agent 名称和标志：手机内置表里没有的 agent 靠它画
+        payload["sessions"] = self.relay.merge(payload.get("sessions") or [])   # 接力过的会话只留原会话那一行（见 relay.py）
         payload["alerts"] = self.alerts.payload()        # 要人处理的状况（见 alerts.py）
         payload["faces"] = self.faces.payload()          # 用户给会话、给某家 agent 设的头像和昵称（见 faces.py）
         # 收手机发来的文件、按路径取回文件；会话群、群里发图和文件；手机上看这台电脑的新版本、让它更新（手机按它决定给不给入口）
         # hostedSetup = 远端项目后台运行：出口检测、开关、把会话转到后台（/api/hosted/*）
-        payload["features"] = ["files", "groups", "groupMedia", "groupRoles", "groupBoard", "groupTemplates", "groupPrompts", "limitResume", "groupSteer", "hostUpdate", "share", "dirs", "hostedSetup", "translate", "brag", "renameSource", "restart", "editorWindows", "favoriteEdit", "newSessionOnce", "fileCards", "folder", "gitEnable"]
+        payload["features"] = ["files", "groups", "groupMedia", "groupRoles", "groupBoard", "groupTemplates", "groupPrompts", "limitResume", "groupSteer", "hostUpdate", "share", "dirs", "hostedSetup", "translate", "brag", "renameSource", "restart", "editorWindows", "favoriteEdit", "newSessionOnce", "fileCards", "folder", "gitEnable", "relay", "relay2", "relayBack", "relayFork"]
         # editorWindows = 能列出、关掉没有会话在运行的 VS Code 窗口（/api/editor/windows）；closeEditor 是自动关的开关
         payload["hosted"] = {"tipOff": bool(self.cfg.mobile.get("hostedTipOff")), "closeEditor": editor_windows.enabled(self)}
         return payload
@@ -1226,11 +1248,14 @@ class App:
         busy_before = {r.key for r in self.store.records if r.activity in ("busy", "waiting")}
         keys_before = {r.key for r in self.store.records}
         want = os.path.normcase(os.path.normpath(cwd))
+        sent_at = time.time()
 
         def started():
-            # 回得快的（两三秒就答完）等 watcher 发现这个新会话时已经空闲了，看不到「运行中」：这次新出现的会话已经有了回复（usage）也算
+            # 回得快的（两三秒就答完）等 watcher 发现这个新会话时已经空闲了，看不到「运行中」：这次新出现的会话已经有了回复（usage）也算。
+            # 还要是发送之后才起的：刚启动、列表没收全时，目录里原有的会话会被当成新出现的（12-15）
             with self.store.lock:
                 return any(r.source_id == source.id and os.path.normcase(os.path.normpath(r.snap.get("cwd") or "")) == want
+                           and started_since(r.snap.get("startedAt"), sent_at)
                            and ((r.key not in busy_before and r.activity in ("busy", "waiting")) or (r.key not in keys_before and r.snap.get("usage")))
                            for r in self.store.records)
         result = launch_session(cwd, prompt, submit, None, source.kind, source.name, started, source=source, notify=self._launch_failed,

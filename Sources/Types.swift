@@ -60,6 +60,9 @@ struct SessionSnapshot: Codable, Equatable {
     var turnFrom: String?
     var pendingTool: String?
     var pendingId: String?
+    /// 在等确认、却拿不出确认的内容（只能画通用的「需要确认」卡片）时为什么：off = 设置里关了后台送达插件、
+    /// stale = 这个会话启动时插件还没装上、unknown = 别的原因（普通终端窗口里读不到画面）。各端照它提醒到电脑上处理
+    var askHidden: String?
     var startedAt: Double?
     var statusUpdatedAt: Double?
     var updatedAt: Double?
@@ -101,6 +104,8 @@ struct SessionSnapshot: Codable, Equatable {
     var pendingOptions: [PendingOption]?
     /// 这一轮任务做到第几步（watcher 给；老 watcher 没有）
     var stage: StageSnapshot?
+    /// 任务阶段技能关着时 watcher 只给「正在调哪个工具」（单独的字段：已发布的小程序拿到 stage 不看 total 就画；老 watcher 没有）
+    var doing: DoingSnapshot?
     /// 目标（/goal）：agent 围着它跨多轮一直做、每轮结束检查一次（watcher 给；没设目标、老 watcher 没有）
     var goal: GoalSnapshot?
     /// 会话浏览器（agent 正在用 Kiteline 的浏览器时才有，老 watcher 没有）：地址、标题、最近一条指令、请用户接管的说明
@@ -121,8 +126,10 @@ struct SessionSnapshot: Codable, Equatable {
 
     /// 正在做（忙、等确认）且像样的阶段才显示
     var liveStage: StageSnapshot? {
-        guard act == .busy || act == .waiting, let stage, stage.valid else { return nil }
-        return stage
+        if act == .busy || act == .waiting, let stage, stage.valid, !stage.doing { return stage }
+        // 没有阶段、只知道在调哪个工具（任务阶段技能关着）：同一个位置画「Bash ing」/「运行中」，只在忙时
+        if act == .busy, let doing { return StageSnapshot(doing: doing) }
+        return nil
     }
 
     /// 给手机的 caps：没带的 Claude Code 会话是现在 Claude Code 的全套，别家没带就是什么都没有。
@@ -240,6 +247,16 @@ struct StageSnapshot: Codable, Equatable {
     /// 任务分了几部分（几个端）时：正在做哪部分、各部分做到第几步（step 这些说的是正在做的那部分）
     var part: String?
     var parts: [Part] = []
+    /// 不是阶段、只是「正在调哪个工具」（由会话的 doing 字段拼的，见 SessionSnapshot.liveStage；不从 stage 里解）：
+    /// label 是工具名，空 = 没在调工具（显示「运行中」）
+    var doing = false
+
+    init(doing snapshot: DoingSnapshot) {
+        doing = true
+        label = snapshot.tool
+        since = snapshot.since
+        turnAt = snapshot.turnAt
+    }
 
     struct Part: Codable, Equatable {
         var name: String
@@ -266,16 +283,18 @@ struct StageSnapshot: Codable, Equatable {
         if parts.count < 2 { parts = []; part = nil }
     }
 
-    var valid: Bool { total >= 2 && (1...total).contains(step) && !label.isEmpty }
+    var valid: Bool { doing || (total >= 2 && (1...total).contains(step) && !label.isEmpty) }
 
-    /// 列表里那一小块：「2/4 开发中」、分了部分的「iPhone · 2/4 开发中」（步骤名按界面语言换，agent 自定的原样）
-    var short: String { (part.map { "\($0) · " } ?? "") + "\(step)/\(total) \(L(label))" }
+    /// 列表里那一小块：「2/4 开发中」、分了部分的「iPhone · 2/4 开发中」（步骤名按界面语言换，agent 自定的原样）；
+    /// 只知道在调哪个工具的：「Bash ing」「运行中」
+    var short: String { doing ? (label.isEmpty ? L("运行中") : "\(label) ing") : (part.map { "\($0) · " } ?? "") + "\(step)/\(total) \(L(label))" }
 
     /// 各部分的完成情况（小标识前的圆点）
     var dots: [StageDot] { parts.map { $0.done ? .done : $0.name == part ? .current : .pending } }
 
     /// 鼠标停在小标识上的说明：各部分到哪了、agent 的说明
     var tip: String {
+        if doing { return label.isEmpty ? L("运行中") : L("正在调用 %@", label) }
         let rows = parts.map { p -> String in
             if p.done { return "\(p.name)：\(L("已完成"))" }
             let step = p.name == part ? self.step : p.step
@@ -295,6 +314,30 @@ struct StageSnapshot: Codable, Equatable {
             out["parts"] = parts.map { ["name": $0.name, "step": $0.step, "done": $0.done] as [String: Any] }
         }
         return out
+    }
+
+    /// 给手机的 doing 字段（只知道在调哪个工具时用它，不放进 stage）
+    var doingPayload: [String: Any] {
+        var out: [String: Any] = ["tool": label]
+        if let since { out["since"] = Int64(since) }
+        if let turnAt { out["turnAt"] = Int64(turnAt) }
+        return out
+    }
+}
+
+/// 正在调哪个工具（watcher 的 StageTracker.doing_view）：任务阶段技能关着、会话忙时才有。字段缺了、类型不对都不抛错
+struct DoingSnapshot: Codable, Equatable {
+    var tool = ""
+    var since: Double?
+    var turnAt: Double?
+
+    private enum CodingKeys: String, CodingKey { case tool, since, turnAt }
+
+    init(from decoder: Decoder) throws {
+        guard let c = try? decoder.container(keyedBy: CodingKeys.self) else { return }
+        tool = (try? c.decode(String.self, forKey: .tool)) ?? ""
+        since = try? c.decode(Double.self, forKey: .since)
+        turnAt = try? c.decode(Double.self, forKey: .turnAt)
     }
 }
 
