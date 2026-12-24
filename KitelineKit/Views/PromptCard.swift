@@ -16,9 +16,10 @@ struct PromptCard: KLView {
     @State private var collapsed: String?
 
     var klBody: some View {
-        let tool = chat.openTool
-        let signature = "\(session.key)|\(tool?.id ?? "-")|\(session.blocking ?? "")"
-        if session.isWaiting, session.canReply, chat.answeredPrompt != signature {
+        let question = Self.asyncQuestion(session)
+        let tool = question ?? chat.openTool
+        let signature = Self.signature(session, chat)
+        if session.isWaiting || question != nil, session.canReply, chat.answeredPrompt != signature {
             Group {
                 if collapsed == signature {
                     CollapsedBar(symbol: Self.symbol(tool), text: Self.title(session, tool)) {
@@ -435,7 +436,9 @@ private struct QuestionCard: KLView {
         busy = true
         Haptics.tap()
         let payload: [[String: Any]] = questions.enumerated().map { index, question in
-            ["question": question["question"]?.string ?? "", "picked": Array(answers[index].picked), "other": answers[index].other]
+            var row: [String: Any] = ["question": question["question"]?.string ?? "", "picked": Array(answers[index].picked), "other": answers[index].other]
+            if let call = PromptCard.asyncQuestion(session)?.toolId { row["asyncId"] = call }
+            return row
         }
         Task {
             if await model.answer(session.key, tool: tool, answers: payload) {
@@ -448,6 +451,11 @@ private struct QuestionCard: KLView {
     private func skip() {
         guard PromptCard.current(model, session.key, chat) == signature else {
             model.flash(L("%@ 的确认请求已更新，请查看后再操作", "\(session.speaker)"))
+            return
+        }
+        if PromptCard.asyncQuestion(session) != nil {
+            // 异步提问没有可关闭的终端弹窗。Esc 会中断仍在运行的任务。
+            withAnimation(.klSnappy) { chat.answeredPrompt = signature }
             return
         }
         busy = true
@@ -464,7 +472,21 @@ extension PromptCard {
     /// 这个会话现在等你确认的是哪一个（和卡片上的 signature 同一个算法）：按之前核对
     @MainActor
     static func current(_ model: AppModel, _ key: String, _ chat: ChatStore) -> String {
-        "\(key)|\(chat.openTool?.id ?? "-")|\(model.session(key)?.blocking ?? "")"
+        guard let session = model.session(key), session.canReply, session.isWaiting || asyncQuestion(session) != nil else { return "" }
+        return signature(session, chat)
+    }
+
+    static func asyncQuestion(_ session: SessionInfo) -> ChatItem? {
+        guard !session.isWaiting, session.agent == "codex", let item = session.agentOptions?.asyncQuestion,
+              item.name == "AskUserQuestion", let call = item.toolId, !call.isEmpty,
+              item.input?["questions"]?.array.isEmpty == false else { return nil }
+        return item
+    }
+
+    @MainActor
+    private static func signature(_ session: SessionInfo, _ chat: ChatStore) -> String {
+        if let question = asyncQuestion(session) { return "\(session.key)|\(question.id)" }
+        return "\(session.key)|\(chat.openTool?.id ?? "-")|\(session.blocking ?? "")"
     }
 }
 

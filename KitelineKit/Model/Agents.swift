@@ -160,6 +160,7 @@ struct AgentOptions: Codable, Hashable {
     var pending: Bool?
     var models: [Model]?
     var modes: [String]?
+    var asyncQuestion: ChatItem?
 
     func name(of id: String?) -> String {
         guard let id else { return "" }

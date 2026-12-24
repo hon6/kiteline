@@ -4421,6 +4421,7 @@
  "提问人看不到工单和编号，只在问题处理好时收到告知。": "Customers never see tickets or ticket numbers; they're only told when the issue is resolved.",
  "提问人看到同一句": "The requester sees the same text",
  "提问人需要修改套餐次数，系统暂不支持": "The customer needs to change a package's session count, which isn't supported yet",
+ "提问已更新或已回答，请查看最新消息": "The question has changed or was already answered. Check the latest messages.",
  "插件": "Plugins",
  "插件出错": "Plugin Error",
  "插件加载失败：%@": "The plugin failed to load: %@",

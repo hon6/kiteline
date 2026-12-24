@@ -14,13 +14,23 @@ namespace Kiteline.Views;
 public static class PromptCard
 {
     /// 这个会话现在等你确认的是哪一个：按之前核对（点的这一下 Claude 那边刚好换成了下一个确认，就不按）
-    public static string Current(string key, ChatStore chat) => $"{key}|{chat.OpenTool?.Id ?? "-"}|{AppModel.Shared.Session(key)?.Blocking ?? ""}";
+    static ChatItem? AsyncTool(SessionInfo session) =>
+        !session.IsWaiting && session.Agent == "codex" &&
+        session.AsyncQuestion is { Name: "AskUserQuestion", ToolId.Length: > 0 } tool &&
+        tool.Input.Arr("questions") is { Count: > 0 } ? tool : null;
+
+    public static string Current(string key, ChatStore chat)
+    {
+        if (AppModel.Shared.Session(key) is not { CanReply: true } session) return "";
+        if (AsyncTool(session) is { } question) return $"{key}|{question.Id}";
+        return session.IsWaiting ? $"{key}|{chat.OpenTool?.Id ?? "-"}|{session.Blocking ?? ""}" : "";
+    }
 
     public static Control? Make(SessionInfo session, ChatStore chat, double cap)
     {
-        var tool = chat.OpenTool;
         var signature = Current(session.Key, chat);
-        if (!session.IsWaiting || !session.CanReply || chat.AnsweredPrompt == signature) return null;
+        if (signature.Length == 0 || chat.AnsweredPrompt == signature) return null;
+        var tool = AsyncTool(session) ?? chat.OpenTool;
         Control body;
         if (tool is { Name: "AskUserQuestion" } && tool.Input.Arr("questions") is { Count: > 0 }) body = new QuestionCard(session, chat, tool, signature, cap);
         else if (tool is { Name: "ExitPlanMode" }) body = Plan(session, chat, tool.Input.Str("plan") ?? "", signature, cap);
@@ -335,6 +345,8 @@ public sealed class QuestionCard : StackPanel
         {
             ["question"] = q.Str("question") ?? "", ["picked"] = Answers[i].Picked.ToList(), ["other"] = Answers[i].Other,
         }).ToList();
+        if (!session.IsWaiting && tool.ToolId is string id)
+            foreach (var answer in payload) answer["asyncId"] = id;
         if (await AppModel.Shared.Answer(session.Key, tool, payload)) { chat.AnsweredPrompt = signature; chat.Touch(); }
         busy = false;
     }
@@ -344,7 +356,8 @@ public sealed class QuestionCard : StackPanel
         if (busy) return;
         if (PromptCard.Current(session.Key, chat) != signature) { AppModel.Shared.Flash(L("%@ 的确认请求已更新，请查看后再操作", session.Speaker)); return; }
         busy = true;
-        if (await AppModel.Shared.Press(session.Key, "esc", L("已跳过"))) { chat.AnsweredPrompt = signature; chat.Touch(); }
+        // 异步提问没有阻塞弹窗，跳过时不能向仍在工作的终端发送 Esc。
+        if (!session.IsWaiting || await AppModel.Shared.Press(session.Key, "esc", L("已跳过"))) { chat.AnsweredPrompt = signature; chat.Touch(); }
         busy = false;
     }
 }

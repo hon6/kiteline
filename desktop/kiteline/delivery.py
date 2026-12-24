@@ -702,6 +702,13 @@ CLOSE_WHILE_WAITING = ("Claude 正在等你确认。终端中的会话需输入 
 def answer(text, record, source, siblings, answers=None):
     """回答提问：先 Esc 关掉提问框，再把答案作为消息提交。
     Codex、OpenCode 的提问是协议里的请求：把选项原样答回去；对不上待答的提问再退回发一条消息"""
+    if answers and "asyncId" in answers[0]:
+        if record.snap.get("agent") != "codex" or DRY_RUN:
+            return Outcome(False, False, "提问已更新或已回答，请查看最新消息")
+        outcome = _agent_request({"cmd": "codex_async_answer", "answers": answers}, record, source, True)
+        if outcome.get("later"):
+            outcome["submitted"] = False
+        return outcome
     if via_agent(record.snap) and not DRY_RUN:
         outcome = _agent_request({"cmd": "agent_answer", "answers": answers or []}, record, source, True)
         if outcome.ok:

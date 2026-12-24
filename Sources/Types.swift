@@ -459,6 +459,27 @@ struct AgentOptionsInfo: Codable, Equatable {
     var pending: Bool?
     var models: [Model]?
     var modes: [String]?
+    // 这组提问不占用阻塞审批。只透传题目与选项，不能把任意工具当作审批。
+    struct AsyncQuestion: Codable, Equatable {
+        struct Input: Codable, Equatable {
+            struct Question: Codable, Equatable {
+                var question: String
+                var header: String?
+                var options: [[String: String]]
+            }
+            var questions: [Question]
+        }
+        var toolId: String
+        var input: Input
+        var payload: [String: Any] {
+            let questions = input.questions.map { q -> [String: Any] in
+                ["question": q.question, "header": q.header ?? "", "options": q.options, "multiSelect": false]
+            }
+            return ["t": "tool", "name": "AskUserQuestion", "id": "async:" + toolId, "toolId": toolId,
+                    "input": ["questions": questions]]
+        }
+    }
+    var asyncQuestion: AsyncQuestion?
 
     var payload: [String: Any] {
         var out: [String: Any] = [:]
@@ -466,6 +487,7 @@ struct AgentOptionsInfo: Codable, Equatable {
         if let effort { out["effort"] = effort }
         if let mode { out["mode"] = mode }
         if pending == true { out["pending"] = true }
+        if let asyncQuestion { out["asyncQuestion"] = asyncQuestion.payload }
         out["models"] = (models ?? []).map { item -> [String: Any] in
             var row: [String: Any] = ["id": item.id, "name": item.name, "efforts": item.efforts ?? []]
             if let effort = item.effort { row["effort"] = effort }

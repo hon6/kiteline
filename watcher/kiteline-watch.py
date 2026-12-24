@@ -128,7 +128,7 @@ from urllib.parse import quote as url_quote
 from urllib.request import pathname2url
 
 PROTOCOL = 2
-WATCHER_VERSION = "2.38.23"
+WATCHER_VERSION = "2.38.24"
 FEATURES = ["mode_prompt", "agent_setup", "rpc", "entries", "history", "media", "put_file", "tmux", "outbox", "git", "tests", "usage", "digest", "projects", "history_any", "search", "usage_report", "files", "worktree", "project_overview", "agents", "sys", "peers", "plugins", "skills", "machine_info", "todos", "todo_asks", "get_file", "fs", "repo", "limits", "term", "stage", "groups", "goal", "dirs", "brag", "bridge_bid", "term_run", "live", "bridge_wait", "landed", "file_cards", "finds", "folder", "git_enable", "snapdelta"]
 TICK_SECONDS = 1.0
 TAIL_TICK = 0.2   # 一轮之间多久看一次对话记录有没有新行（见 Watcher.pump_tails）
@@ -1821,6 +1821,7 @@ def signature(snap):
     return "|".join(str(x) for x in (
         snap.get("sessionId"), snap.get("status"), snap.get("waitingFor"),
         snap.get("needs"), snap.get("detail"), snap.get("activity"),
+        ((snap.get("agentOptions") or {}).get("asyncQuestion") or {}).get("toolId"),
         snap.get("messageUuid"), snap.get("pendingId"), snap.get("title"), snap.get("turnFrom"),
         snap.get("activityText"), (snap.get("usage") or {}).get("context"), (snap.get("usage") or {}).get("cost"),
         snap.get("terminals"), (snap.get("stage") or {}).get("step"), (snap.get("stage") or {}).get("label"),
@@ -15979,23 +15980,189 @@ def _codex_texts(value, user=False):
     return ""
 
 
-def _codex_question_reply(text):
+def _codex_reply_rows(text):
     """只展开完整的异步问答信封。引用标签的普通消息或格式未知的记录保留原文。"""
     start, end = "<send_user_message_question_reply>", "</send_user_message_question_reply>"
     if not text.startswith(start) or not text.endswith(end):
-        return text
+        return None
     try:
         rows = json.loads(text[len(start):-len(end)])
     except (ValueError, RecursionError):
-        return text
+        return None
     if not isinstance(rows, list) or not rows:
+        return None
+    if not all(isinstance(row, dict) and all(isinstance(row.get(k), str) for k in ("question", "answer")) for row in rows):
+        return None
+    return rows
+
+
+def _codex_question_reply(text):
+    rows = _codex_reply_rows(text)
+    if not rows:
         return text
     pairs = []
     for row in rows:
-        if not isinstance(row, dict) or not all(isinstance(row.get(k), str) for k in ("question", "answer")):
-            return text
         pairs.append("%d. %s\n→ %s" % (len(pairs) + 1, row["question"].strip(), row["answer"].strip()))
     return "\n\n".join(pairs)
+
+
+def _codex_async_item(payload):
+    """调用和异步 AgentMessage 共用 call_id；有些版本只写后者。"""
+    if not isinstance(payload, dict):
+        return None
+    if payload.get("type") == "function_call" and payload.get("name") == "request_user_input_async":
+        call = payload.get("call_id") or payload.get("id")
+        try:
+            args = json.loads(payload.get("arguments") or "{}")
+        except (ValueError, TypeError, RecursionError):
+            return None
+    elif payload.get("type") == "AgentMessage" and payload.get("delivery") == "async":
+        call, args = payload.get("id"), payload
+    else:
+        return None
+    rows = args.get("questions") if isinstance(args, dict) else None
+    if not isinstance(call, str) or not call or not isinstance(rows, list) or not rows:
+        return None
+    for q in rows:
+        title = (q.get("title") or q.get("question")) if isinstance(q, dict) else None
+        if not isinstance(title, str) or not title.strip() or not isinstance(q.get("options") or [], list):
+            return None
+    name, data = codex_tool("request_user_input_async", args)
+    return dict(t="tool", id="async:" + call, name=name, toolId=call, input=data)
+
+
+class CodexAsyncQuestions:
+    """最新一组非阻塞提问。只读当前会话自己的增量，不能从历史翻页或副本继承待答状态。"""
+    def __init__(self, path):
+        self.path = path
+        self.cursor = 0
+        self.file_key = self.current = self.last_call = None
+        self.sending = None
+
+    def refresh(self, sid=None):
+        previous = self.current
+        try:
+            stat = os.stat(self.path)
+            key = (stat.st_dev, stat.st_ino)
+            if self.file_key != key or stat.st_size < self.cursor:
+                self.file_key = key
+                self.last_call = self.current = None
+                self.cursor = max(0, stat.st_size - 4 * 1024 * 1024)
+                if self.cursor:
+                    with open(self.path, "rb") as f:
+                        f.seek(self.cursor)
+                        f.readline()
+                        self.cursor = f.tell()
+            if self.cursor < stat.st_size:
+                with open(self.path, "rb") as f:
+                    f.seek(self.cursor)
+                    for raw in f:
+                        if not raw.endswith(b"\n"):
+                            break
+                        if (b'request_user_input_async' in raw or b'"questions"' in raw or
+                                b'send_user_message_question_reply' in raw or b'turn_aborted' in raw or
+                                (self.current and b'function_call_output' in raw[:400])):
+                            self._read(parse_line(raw))
+                        self.cursor += len(raw)
+        except OSError:
+            return None
+        if sid and self.current and self.current is not previous and self._queued(sid):
+            self.current = None
+        return self.current
+
+    def _queued(self, sid):
+        # watcher 重连时，VS Code 可能还没取走上一份回答。只在发现新题时查该会话的队列。
+        path = codex_queue_db()
+        if not path:
+            return False
+        try:
+            db = sqlite_ro(path, timeout=0.2)
+            try:
+                for (raw,) in db.execute("SELECT payload_json FROM queued_items WHERE thread_id=? AND payload_json LIKE ?",
+                                         (sid, "%send_user_message_question_reply%")):
+                    obj = json.loads(raw)
+                    content = obj.get("UserInput", {}).get("content", [])
+                    if self._matches(_codex_texts(content).strip()):
+                        return True
+            finally:
+                db.close()
+        except (sqlite3.Error, ValueError, TypeError, AttributeError, RecursionError):
+            pass
+        return False
+
+    def _matches(self, text):
+        for row in _codex_reply_rows(text) or []:
+            try:
+                ref = json.loads(row.get("questionItemId"))
+            except (TypeError, ValueError, RecursionError):
+                continue
+            if isinstance(ref, list) and len(ref) == 3 and ref[:2] == ["request_user_input_async", self.last_call]:
+                return True
+        return False
+
+    def _read(self, entry):
+        if not isinstance(entry, dict) or not isinstance(entry.get("payload"), dict):
+            return
+        p = entry["payload"]
+        if entry.get("type") == "event_msg":
+            if p.get("type") == "turn_aborted":
+                self.current = None
+                return
+            if p.get("type") != "item_completed" or not isinstance(p.get("item"), dict):
+                return
+            p = p["item"]
+        elif entry.get("type") != "response_item":
+            return
+        item = _codex_async_item(p)
+        if item:
+            if self.last_call != item["toolId"]:
+                self.last_call, self.current = item["toolId"], item
+            return
+        if not self.current:
+            return
+        if p.get("type") == "function_call_output" and p.get("call_id") == self.last_call:
+            try:
+                ack = json.loads(p.get("output"))
+            except (TypeError, ValueError, RecursionError):
+                return
+            if isinstance(ack, dict) and (ack.get("accepted") is False or ack.get("error")):
+                self.current = None
+            return
+        if p.get("type") == "UserMessage" or (p.get("type") == "message" and p.get("role") == "user"):
+            if self._matches(_codex_texts(p.get("content")).strip()):
+                self.current = None
+
+    def answer(self, answers, send):
+        item = self.refresh()
+        stale = "提问已更新或已回答，请查看最新消息"
+        if not item or self.sending or not isinstance(answers, list) or len(answers) != len(item["input"]["questions"]):
+            raise RuntimeError(stale)
+        call = item["toolId"]
+        rows = []
+        for index, (question, answer) in enumerate(zip(item["input"]["questions"], answers)):
+            if (not isinstance(answer, dict) or answer.get("asyncId") != call or
+                    answer.get("question") != question["question"]):
+                raise RuntimeError(stale)
+            picked = answer.get("picked") or []
+            other = answer.get("other") or ""
+            if not isinstance(other, str) or not isinstance(picked, list) or len(picked) > 1:
+                raise RuntimeError(stale)
+            if picked and (other.strip() or picked[0] not in [opt["label"] for opt in question["options"]]):
+                raise RuntimeError(stale)
+            value = picked[0] if picked else other.strip()
+            if not isinstance(value, str) or not value.strip():
+                raise RuntimeError("未选择任何选项")
+            ref = json.dumps(["request_user_input_async", call, index], separators=(",", ":"))
+            rows.append(dict(questionItemId=ref, question=question["question"], answer=value))
+        text = "<send_user_message_question_reply>\n%s\n</send_user_message_question_reply>" % json.dumps(rows, ensure_ascii=False, separators=(",", ":"))
+        self.sending = call
+        try:
+            result = send(text)
+            if self.current is item and result.get("ok") is not False:
+                self.current = None
+            return result
+        finally:
+            self.sending = None
 
 
 def _codex_attachments(text):
@@ -16036,6 +16203,13 @@ def codex_completed_items(item, base, items):
             out["truncated"] = True
         items.append(out)
     elif kind == "AgentMessage":
+        question = _codex_async_item(item)
+        if question:
+            question.update(base(), brief=tool_brief(question["name"], question["input"]))
+            items.append(question)
+            # 只有 item_completed 时也把工具步骤关掉，以免下一次真实审批误用这组题。
+            items.append(dict(base(), t="result", toolId=question["toolId"], text="", isError=False))
+            return items
         text = (_codex_texts(item.get("content")) or _codex_texts(item.get("text"))).strip()
         if text:
             text, truncated = clip(text, ASSISTANT_TEXT_MAX)
@@ -16107,7 +16281,8 @@ def codex_line_keys(entry):
         if kind == "UserMessage":
             return (("u", payload.get("turn_id"), _codex_texts(item.get("content")).strip()[:300]),)
         if kind == "AgentMessage" and iid:
-            return (("m", iid),)
+            # 异步提问的正文和工具调用指向同一条提问，翻页、实时推送都只保留第一条。
+            return (("t" if _codex_async_item(item) else "m", iid),)
         if kind == "Reasoning" and iid:
             return (("k", iid),)
         if kind in ("CommandExecution", "McpToolCall") and iid:
@@ -34977,6 +35152,7 @@ class Watcher:
     def __init__(self, plugins=None):
         self.agent_queue = AgentQueue()
         self.modes = ModeSwitches(self)
+        self.codex_questions = {}
         self.sessions = {}     # sessionId -> 最近一次快照（含已退出的，便于历史请求）
         self.tailers = {}      # sessionId -> Tailer（transcript；Codex 是 rollout）
         self.outboxes = {}     # sessionId -> Tailer（outbox）
@@ -34998,6 +35174,18 @@ class Watcher:
             agent = snap.get("agent") or "claude-code"
             self.agents[sid] = agent
             path = snap.get("transcriptPath")
+            if agent == "codex" and path and not snap.get("readOnly"):
+                state = self.codex_questions.get(sid)
+                if not state or state.path != path:
+                    state = self.codex_questions[sid] = CodexAsyncQuestions(path)
+                options = dict(snap.get("agentOptions") or {})
+                options.pop("asyncQuestion", None)
+                question = state.refresh(sid if snap.get("queueSend") else None)
+                if question:
+                    options["asyncQuestion"] = question
+                snap["agentOptions"] = options
+            else:
+                self.codex_questions.pop(sid, None)
             tailer = self.tailers.get(sid)
             if path and (tailer is None or tailer.path != path):
                 self.tailers[sid] = Tailer(path)
@@ -35012,6 +35200,8 @@ class Watcher:
                     _GOALS[sid] = goal
             if sid not in self.outboxes:
                 self.outboxes[sid] = Tailer(outbox_path(sid))
+        for gone in self.live - live:
+            self.codex_questions.pop(gone, None)
         self.live = live
         self.modes.tick()
         try:
@@ -35281,6 +35471,14 @@ class Watcher:
         agent = self.agents.get(request.get("sessionId"), "claude-code")
         sid = request.get("sessionId")
         snap = self.sessions.get(sid) if sid in self.live else None
+        if cmd == "codex_async_answer":
+            state = self.codex_questions.get(sid)
+            if (not snap or not state or agent != "codex" or snap.get("readOnly")
+                    or snap.get("activity") == "waiting" or self.modes.display(snap).get("activity") == "waiting"):
+                raise RuntimeError("提问已更新或已回答，请查看最新消息")
+            # 异步回答是带题号的用户消息。绝不走同步审批、Esc 或失败后补发纯文本。
+            return state.answer(request.get("answers"), lambda text: self.plugins.handle("codex", {
+                "cmd": "agent_send", "sessionId": sid, "text": text, "images": []}))
         if cmd == "mode_prompt":
             if not snap or agent != "claude-code" or self.modes.current(snap) not in _CLAUDE_MODES:
                 raise RuntimeError("会话或权限模式已更改，请重新选择")

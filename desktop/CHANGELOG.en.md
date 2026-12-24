@@ -1,5 +1,11 @@
 # Kiteline for Windows and Linux — Release Notes
 
+## 1.0.82（2026-12-24）
+
+### Improvements
+
+- When Codex asks a question while working, you can choose an option or type your own answer. The card closes once answered, and the question appears only once.
+
 ## 1.0.81（2026-12-24）
 
 ### Improvements

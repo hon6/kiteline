@@ -106,6 +106,7 @@ public sealed record SessionInfo
     public string? PermissionMode { get; init; }
     /// 别家 agent（Codex）的模型、思考强度、权限模式（Claude Code 的会话没有）
     public AgentOptions? AgentOptions { get; init; }
+    public ChatItem? AsyncQuestion { get; init; }
     public string? CwdShort { get; init; }
     public int Subagents { get; init; }
     /// 会话里开着几个终端（终端按钮的角标）
@@ -205,6 +206,7 @@ public sealed record SessionInfo
             Ultracode = n.Bool("ultracode"),
             PermissionMode = n.Str("permissionMode"),
             AgentOptions = AgentOptions.Parse(n.Get("agentOptions")),
+            AsyncQuestion = ChatItem.Parse(n.Get("agentOptions").Get("asyncQuestion")),
             CwdShort = n.Str("cwdShort"),
             Subagents = n.Int("subagents") ?? 0,
             Terminals = n.Int("terminals") ?? 0,

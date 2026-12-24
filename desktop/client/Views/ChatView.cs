@@ -427,8 +427,9 @@ public sealed class ChatView : Grid
         UpdateQueue();
         UpdateHostedTip();
         browserDock.Update(session);
-        var signature = session is null ? null : PromptCard.Current(Key, chat) + "|" + session.IsWaiting + session.CanReply + chat.AnsweredPrompt + session.Activity;
-        if (signature == promptSignature && promptCard is not null == (session?.IsWaiting ?? false)) { UpdateWorking(session); return; }
+        var prompt = session is null ? "" : PromptCard.Current(Key, chat);
+        var signature = prompt + "|" + chat.AnsweredPrompt;
+        if (signature == promptSignature && (promptCard is not null) == (prompt.Length > 0 && chat.AnsweredPrompt != prompt)) { UpdateWorking(session); return; }
         promptSignature = signature;
         if (promptCard is not null) deck.Children.Remove(promptCard);
         var cap = ChatPanes.Shared.Count > 1 && Bounds.Height > 0 ? Math.Max(48, Bounds.Height * 0.7 - 210) : double.PositiveInfinity;

@@ -65,6 +65,103 @@ class AgentQueueTest(unittest.TestCase):
     def choose(self, key):
         return self.w.handle(dict(cmd="agent_key", sessionId="s1", key=key))
 
+    def question_setup(self):
+        self.path = Path(self.snap["cwd"]) / "rollout.jsonl"
+        self.snap["transcriptPath"] = str(self.path)
+        self.path.touch()
+        self.questions = [{"title": "选择一个", "options": ["A", "B"]}, {"title": "其他说明"}]
+        self.call = dict(type="function_call", name="request_user_input_async", call_id="call_x",
+                         arguments=json.dumps(dict(questions=self.questions)))
+        self.message = dict(type="AgentMessage", id="call_x", delivery="async", phase="final_answer",
+                            content=[dict(type="Text", text="选择一个\n- A\n- B")], questions=self.questions)
+        self.payload = [dict(question=q["title"], asyncId="call_x", picked=["B"] if i == 0 else [],
+                             other="" if i == 0 else "自定义\n说明") for i, q in enumerate(self.questions)]
+
+    def add_row(self, row):
+        event = row["type"] in ("AgentMessage", "UserMessage")
+        obj = dict(type="event_msg" if event else "response_item",
+                   payload=dict(type="item_completed", item=row) if event else row)
+        with self.path.open("ab") as f:
+            offset = f.tell()
+            f.write(json.dumps(obj).encode() + b"\n")
+        return offset, obj
+
+    def question(self):
+        self.w.track([self.snap])
+        return self.snap.get("agentOptions", {}).get("asyncQuestion")
+
+    def submit_question(self):
+        return delivery.answer("不能回退为普通文本", self.record, self.source, 0, self.payload)
+
+    def test_codex_async_question_round_trip(self):
+        self.question_setup()
+        rows = [self.add_row(self.call), self.add_row(self.message)]
+        self.add_row(dict(type="function_call_output", call_id="call_x", output='{"accepted":true}'))
+        self.add_row(dict(type="function_call", name="exec_command", call_id="next", arguments="{}"))
+        normal = W.codex_dedup_normalizer(str(self.path))
+        items = [item for row in rows for item in normal(*row)]
+        self.assertEqual([(i["t"], i["name"]) for i in items], [("tool", "AskUserQuestion")])
+        card = self.question()
+        self.assertEqual(self.snap["activity"], "busy")
+        self.assertEqual(card["input"]["questions"][0]["options"][1]["label"], "B")
+        self.assertEqual(card["input"]["questions"][1]["options"], [])
+        self.plugins.handle.return_value = dict(message="queued", later=True)
+        out = self.submit_question()
+        self.assertTrue(out.ok)
+        self.assertFalse(out["submitted"])
+        agent, req = self.plugins.handle.call_args[0]
+        self.assertEqual((agent, req["cmd"], req["sessionId"]), ("codex", "agent_send", "s1"))
+        rows = W._codex_reply_rows(req["text"])
+        self.assertEqual([json.loads(it["questionItemId"]) for it in rows],
+                         [["request_user_input_async", "call_x", i] for i in range(2)])
+        self.assertEqual([it["answer"] for it in rows], ["B", "自定义\n说明"])
+        self.assertIsNone(self.question())
+        self.assertFalse(self.submit_question().ok)
+        self.plugins.handle.assert_called_once()
+        self.add_row(dict(type="message", role="user", content=[dict(type="input_text", text=req["text"])]))
+        self.restart()
+        self.assertIsNone(self.question())
+
+    def test_codex_async_event_only_and_external_answer(self):
+        self.question_setup()
+        row = self.add_row(self.message)
+        history = W.normalize_codex_line(*row)
+        self.assertEqual(history[0]["name"], "AskUserQuestion")
+        self.assertEqual(history[1]["t"], "result")
+        self.assertEqual(self.question()["toolId"], "call_x")
+        self.add_row(dict(type="function_call_output", call_id="call_x", output="ok"))
+        self.add_row(dict(type="message", role="assistant", content=[dict(type="output_text", text="继续")]))
+        self.assertEqual(self.question()["toolId"], "call_x")
+        for call in ("other", "call_x"):
+            reply = [{"questionItemId": json.dumps(["request_user_input_async", call, i]),
+                      "question": q["title"], "answer": "B"} for i, q in enumerate(self.questions)]
+            body = "<send_user_message_question_reply>\n%s\n</send_user_message_question_reply>" % json.dumps(reply)
+            self.add_row(dict(type="UserMessage", content=[dict(type="Text", text=body)]))
+            self.assertEqual(self.question() is None, call == "call_x")
+        self.assertFalse(self.submit_question().ok)
+        self.plugins.handle.assert_not_called()
+
+    def test_codex_async_stale_approval_retry(self):
+        self.question_setup()
+        self.add_row(self.call)
+        self.question()
+        self.snap.update(activity="waiting", pendingTool="Bash")
+        self.assertFalse(self.submit_question().ok)
+        self.snap.update(activity="busy", pendingTool=None)
+        self.payload[0]["picked"] = ["wrong"]
+        self.assertFalse(self.submit_question().ok)
+        self.payload[0]["picked"] = ["B"]
+        self.plugins.handle.assert_not_called()
+        self.plugins.handle.side_effect = RuntimeError("offline")
+        self.assertFalse(self.submit_question().ok)
+        self.plugins.handle.assert_called_once()
+        self.assertIsNotNone(self.question())
+        self.add_row(dict(self.call, call_id="call_y"))
+        self.assertFalse(self.submit_question().ok)
+        self.assertEqual(self.question()["toolId"], "call_y")
+        self.add_row(dict(type="function_call_output", call_id="call_y", output='{"accepted":false}'))
+        self.assertIsNone(self.question())
+
     def test_mode_defer_and_idle(self):
         card = self.mode_card()
         self.plugins.handle.assert_not_called()
@@ -295,6 +392,25 @@ class AgentQueueTest(unittest.TestCase):
             # 标记位于两个 4MB 读取块之间。
             path.write_bytes(json.dumps({"type": marker}).encode() + b"x" * (4 * 1024 * 1024 - 7))
             self.assertEqual(W.codex_rollout_turn_state(str(path)), state)
+
+    def test_codex_async_vscode_queue(self):
+        db = self.native_fixture("task_started")
+        self.question_setup()
+        self.path.write_text("")
+        self.add_row(self.call)
+        self.add_row(self.message)
+        self.assertIsNotNone(self.question())
+        reply = self.submit_question()
+        self.assertTrue(reply.ok, reply)
+        self.assertTrue(reply.get("later"))
+        [(thread, payload)] = db.execute("SELECT thread_id, payload_json FROM queued_items")
+        self.assertEqual(thread, "s1")
+        text = json.loads(payload)["UserInput"]["content"][0]["text"]
+        self.assertEqual([row["answer"] for row in W._codex_reply_rows(text)], ["B", "自定义\n说明"])
+        self.restart()
+        self.assertIsNone(self.question())
+        self.assertFalse(self.submit_question().ok)
+        self.assertEqual(db.execute("SELECT count(*) FROM queued_items").fetchone()[0], 1)
 
     def test_codex_delayed_native_send(self):
         db = self.native_fixture("task_started")

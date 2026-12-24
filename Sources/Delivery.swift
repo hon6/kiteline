@@ -255,6 +255,18 @@ enum Delivery {
     /// 对不上待答的提问（比如已经在电脑上答过了）再退回发一条消息
     static func answer(text: String, answers: [[String: Any]] = [], to record: SessionRecord, source: SourceConnection?,
                        completion: @escaping (Outcome) -> Void) {
+        if answers.first?["asyncId"] != nil {
+            guard record.snapshot.agentID == "codex", !dryRun else {
+                completion(Outcome(ok: false, submitted: false, message: "提问已更新或已回答，请查看最新消息"))
+                return
+            }
+            agentRequest(["cmd": "codex_async_answer", "answers": answers], record: record, source: source, submitted: true) { outcome in
+                var result = outcome
+                if result.later { result.submitted = false } // 排队中的回答显示实际投递状态
+                completion(result)
+            }
+            return
+        }
         if viaAgent(record), !dryRun {
             agentRequest(["cmd": "agent_answer", "answers": answers], record: record, source: source, submitted: true) { outcome in
                 if outcome.ok { completion(outcome); return }
