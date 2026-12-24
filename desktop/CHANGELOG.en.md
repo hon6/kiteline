@@ -1,5 +1,47 @@
 # Kiteline for Windows and Linux — Release Notes
 
+## 1.0.80（2026-12-24）
+
+### Improvements
+
+- Fixed a problem where photos sent to Codex could appear as file paths and trigger a missing message warning after Codex had already replied.
+- Fixed a problem where the Close action could appear in a read-only session when a plugin shared controls between sessions.
+- Shortened agent instructions so agents share screenshots when useful. Kiteline now preserves other skills with the same name and keeps extra files when removing a skill.
+- The new task window no longer says that background tasks will open VS Code.
+- Codex background copies now show the conversation and images up to the time of copying, along with read-only permissions before the first message.
+- Fixed starting and resuming sessions when a symbolic link points to the Codex executable bundled with an editor.
+- The computer now closes disconnected or timed-out phone requests without repeatedly logging connection errors.
+- When a batch includes both the original session and the session that took over, Kiteline now restarts the active session only once.
+- Checking the version of GitHub Copilot CLI installed via npm no longer downloads its runtime on Windows.
+- Fixed missing Claude Code details when using a custom configuration folder.
+- On Windows, you can now request firewall access from the pairing screen. Fixed a false indication that access was allowed after changing ports.
+- When a plugin repeatedly fails, Kiteline restores the previous working version. Late or repeated error notifications no longer remove the restored version.
+- On Windows, the voice list remains available if the system is slow to respond.
+
+- Kiteline cancels pending group messages before removing a member or disbanding a group. Group chats check delivery results when computers reconnect.
+- Fixed issues where long Codex tasks could appear finished and group messages could appear delivered while still queued in Codex.
+- Directed group messages stop if a recipient is no longer in the group, preventing accidental broadcasts.
+- Group chats now show delivery results for messages queued in Kiteline. Wait for queued messages to be delivered or cancel them before handing off a session.
+- Fixed an issue where new replies and steps could keep appearing above your most recent message.
+- Kiteline now manages queued messages in Codex and other sessions. You can edit, delete, reorder, or prioritize them before they are sent.
+- Codex sessions with limited controls now show their source, permissions, model, and reasoning effort. On supported computers, click the lock to create a separate background copy with the conversation history.
+- When a command fails, the activity list no longer previews the last two lines of the error, keeping it tidier; tap it to see the full output.
+- Codex sessions running in the background in Kiteline now show context usage and the number of running subagents, and you can set, pause and clear goals: once a goal is set, Codex keeps working in persistent mode until it is done.
+- **Switch model, thinking effort and permission mode in Codex sessions**: When you start a Codex session, you can now choose its model, thinking effort and permission mode (Read-only, Ask for Approval, Auto-Approve, Full Access), just as with Claude Code. During a session, you can change them at any time from the session menu or the buttons below the input box; changes apply to that session only. The models and the efforts each one supports come from Codex on the computer. Most sessions switch immediately; a few (such as ones you started yourself in a terminal outside Kiteline) switch from the next message. Sessions opened in the Codex desktop app or an editor extension are not supported yet.
+- **Codex in VS Code is enough**: If a computer has the Codex extension in VS Code (or a similar editor such as Cursor) but no separate Codex command-line install, Kiteline now uses the copy bundled with the extension. You can start Codex sessions from your phone, and "Install an Agent" shows the sign-in status correctly and can sign you in.
+
+### Bug Fixes
+
+- Kiteline now distinguishes a Claude Code account hold from revoked sign-in authorization and no longer suggests retrying when access is on hold.
+- Kiteline now leaves running background sessions open when Claude Code updates. This prevents unexpected prompts to choose how to resume a conversation.
+- A session that had been handed over to another agent did not receive group messages and could not tell it was in the group. The roster now follows the handoff and shows the current computer even when both sessions are online. You can address a member by the original session title, and handing off a session no longer creates a duplicate member.
+- Fixed repeated errors when checking for sessions while Codex was starting for the first time.
+- Fixed failures when sending SVG images and generating phone-sized test reports with the Snap version of Firefox.
+- Fixed missing controls when several Codex sessions are open in the same project. Long replies no longer hide the current settings, and goals that fail to send no longer appear active.
+- Activity in Codex sessions used to show only a string of "exec" and "wait" entries, with no hint of what was happening. It now shows the commands actually being run.
+- The queue notice in Codex sessions used to say Claude would read the message after the current step; this is now corrected. Messages with images sent to Codex sessions running in the background in Kiteline no longer stay queued forever.
+- When a Codex session running in the background in Kiteline stopped to ask for approval to run a command, it still showed as working on your phone and computer, with no approval buttons, and messages you sent never reached the conversation. It now shows as waiting for confirmation, and you can allow or deny it directly. Messages you send to these sessions are also no longer rejected with "Codex did not receive this message". While Codex is waiting for approval, sending a message or changing a setting now asks you to handle the confirmation first instead of answering it by accident, and the model, thinking effort and mode you chose are kept after Kiteline reopens.
+
 ## 1.0.79（2026-12-20）
 
 ### Improvements

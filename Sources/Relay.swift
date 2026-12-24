@@ -75,6 +75,8 @@ final class Relay {
         guard let data = try? JSONEncoder().encode(Store(chains: locked { chains })) else { return }
         try? FileManager.default.createDirectory(at: AppConfig.directoryURL, withIntermediateDirectories: true)
         try? data.write(to: url, options: .atomic)
+        // 接力链可能在两次会话快照之间才认出编号（或交接回），主动刷新群名单。
+        DispatchQueue.main.async { Groups.shared.sessionsChanged() }
     }
 
     private func locked<T>(_ body: () -> T) -> T {
@@ -204,6 +206,9 @@ final class Relay {
         }
         let snap = record.snapshot
         guard snap.act == .idle else { done(400, ["ok": false, "error": "会话正在运行，请等它停下或先中断"]); return }
+        guard snap.queue?.isEmpty != false else {
+            done(400, ["ok": false, "error": "会话中还有排队消息，请等它们送达或取消后再接力"]); return
+        }
         let mine = snap.agentID
         let targetId = (sourceId?.isEmpty == false ? sourceId : nil) ?? record.sourceId
         let cross = targetId != record.sourceId
@@ -270,7 +275,10 @@ final class Relay {
             }
             guard cross else { DispatchQueue.main.async { launch(snap.cwd, ["handoffText": text]) }; return }
             targetLink.request(["cmd": "locate_dir", "path": exported["cwd"] as? String ?? snap.cwd,
-                                "fingerprint": exported["fingerprint"] ?? NSNull()], timeout: 60) { found in
+                                "fingerprint": exported["fingerprint"] ?? NSNull(),
+                                "projectId": exported["projectId"] ?? NSNull()], timeout: 60) { found in
+                Self.logLocate(found, exported, target.displayName)
+                if case .failure(let error) = found { done(400, ["ok": false, "error": "整理交接内容失败：\(error.description)"]); return }
                 guard case .success(let reply) = found, let cwd = reply["path"] as? String, !cwd.isEmpty else {
                     done(400, ["ok": false, "error": "在「\(target.displayName)」上找不到这个项目的目录：两台电脑要能看到同一份文件（例如都挂载了同一台电脑的文件夹）"])
                     return
@@ -278,6 +286,18 @@ final class Relay {
                 DispatchQueue.main.async { launch(cwd, ["handoffText": text]) }
             }
         }
+    }
+
+    /// 目标电脑上没找到项目目录时记下原因（原来只给界面一句话，日志里查不到是超时、报错还是真的没有）
+    private static func logLocate(_ found: Result<[String: Any], RemoteError>, _ exported: [String: Any], _ target: String) {
+        let why: String
+        switch found {
+        case .success(let reply):
+            if let path = reply["path"] as? String, !path.isEmpty { return }
+            why = "没有对得上的目录"
+        case .failure(let error): why = error.description
+        }
+        Log.write("接力没找到目录（\(target)）：\(why)；原目录 \(exported["cwd"] as? String ?? "?")，项目 id \(exported["projectId"] as? String ?? "没读到")")
     }
 
     /// 第 k 段是哪家 agent
@@ -401,7 +421,10 @@ final class Relay {
                 let missing = "在「\(target.displayName)」上找不到这个项目的目录：两台电脑要能看到同一份文件（例如都挂载了同一台电脑的文件夹）"
                 guard !cwd.isEmpty else { fail(missing); return }
                 guard targetId != mine else { DispatchQueue.main.async { launch(cwd, text, info) }; return }
-                targetLink.request(["cmd": "locate_dir", "path": cwd, "fingerprint": exported["fingerprint"] ?? NSNull()], timeout: 60) { found in
+                targetLink.request(["cmd": "locate_dir", "path": cwd, "fingerprint": exported["fingerprint"] ?? NSNull(),
+                                    "projectId": exported["projectId"] ?? NSNull()], timeout: 60) { found in
+                    Self.logLocate(found, exported, target.displayName)
+                    if case .failure(let error) = found { fail("整理交接内容失败：\(error.description)"); return }
                     guard case .success(let reply) = found, let path = reply["path"] as? String, !path.isEmpty else { fail(missing); return }
                     DispatchQueue.main.async { launch(path, text, info) }
                 }
@@ -441,6 +464,9 @@ final class Relay {
         if let record = store.record(withKey: tail), record.snapshot.act != .idle { fail("会话正在运行，请等它停下或先中断"); return }
         let mine = store.record(withKey: to)
         if let mine, mine.snapshot.act != .idle { fail("要交接回的会话正在运行，请等它停下"); return }
+        if store.record(withKey: tail)?.snapshot.queue?.isEmpty == false || mine?.snapshot.queue?.isEmpty == false {
+            fail("会话中还有排队消息，请等它们送达或取消后再接力"); return
+        }
         let (sourceId, sid) = Self.split(key: to)
         guard let target = AppState.shared.source(withId: sourceId), target.state.isLive else { fail("要接手的电脑当前离线"); return }
         let tailLink = AppState.shared.source(withId: Self.split(key: tail).source)
@@ -563,6 +589,27 @@ final class Relay {
         }
     }
 
+    /// 同 merge，Mac 主窗口自己的列表用：一条链一行，id、标题、开始时间用原会话的，状态、功能、所在电脑用现在接着干的那个的
+    func mergeItems(_ items: [SessionItem]) -> [SessionItem] {
+        let all = locked { chains }
+        guard !all.isEmpty else { return items }
+        let byKey = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var hidden = Set<String>(), replaced: [String: SessionItem] = [:]
+        for (head, chain) in all {
+            let present = ([head] + chain.segs.map(\.key)).compactMap { $0 }.filter { byKey[$0] != nil }
+            guard let liveKey = present.last, var item = byKey[liveKey] else { continue }
+            hidden.formUnion(present.filter { $0 != liveKey })
+            if let tail = chain.segs.last?.key, byKey[tail] == nil, !settling(chain) { hidden.insert(liveKey); continue }   // 接手的会话关了：整条算结束
+            let base = byKey[head]
+            item.id = head
+            item.title = base?.title ?? chain.title ?? item.title
+            item.name = base?.name ?? chain.name ?? item.name
+            item.startedAt = base?.startedAt ?? item.startedAt
+            replaced[liveKey] = item
+        }
+        return items.compactMap { hidden.contains($0.id) ? nil : replaced[$0.id] ?? $0 }
+    }
+
     // MARK: - 对话记录
 
     static func shiftId(_ value: Any?, _ k: Int) -> Any? {
@@ -572,7 +619,10 @@ final class Relay {
         return "\(offset + (k << shift))\(text[dot...])"
     }
 
-    static func split(_ value: Int) -> (Int, Int) { (value >> shift, value & (seg - 1)) }
+    // Codex 副本继承的历史在第一段自己的记录之前，负偏移仍属于第一段。
+    static func split(_ value: Int) -> (Int, Int) {
+        value < 0 ? (0, value) : (value >> shift, value & (seg - 1))
+    }
 
     /// 第 k 段的对话项改成拼接后的样子：行偏移、图片引用加基数；交接提示那句不显示
     static func shiftItems(_ items: [[String: Any]], _ k: Int) -> [[String: Any]] {

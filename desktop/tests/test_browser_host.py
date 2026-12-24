@@ -10,7 +10,7 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 os.environ["KITELINE_CONFIG_DIR"] = tempfile.mkdtemp(prefix="kiteline-unit-")
 
-from kiteline import restart, server, store, watcher  # noqa: E402
+from kiteline import relay, restart, server, store, watcher  # noqa: E402
 from kiteline.httpd import Request  # noqa: E402
 
 FAILED = 0
@@ -126,16 +126,20 @@ performed = []
 class RestartApp:
     def __init__(self, records):
         self.store = FakeStore(records, {"local": local})
+        self.relay = relay.Relay(self)
 
 
 busy = store.Record("local", "本机", "local", {"sessionId": "busy", "activity": "busy"})
 idle = store.Record("local", "本机", "local", {"sessionId": "idle", "activity": "idle"})
 app = RestartApp([busy, idle])
+app.relay.chains = {"local#old": {"segs": [{"key": "local#idle"}]},
+                    "local#original": {"segs": [{"key": "local#busy"}]}}
 r = restart.SessionRestart(app)
 r._perform = lambda record: performed.append(record.key)
-result = r.restart(["local#busy", "local#idle", "local#gone"])
+result = r.restart(["local#original", "local#busy", "local#old", "local#idle", "local#gone"])
 time.sleep(0.3)
-check("空闲的马上重启", result["restarted"] == ["local#idle"] and "local#idle" in performed, result)
+check("接力前后两段一起选中，空闲的接手会话只重启一次", result["restarted"] == ["local#idle"]
+      and performed == ["local#idle"], (result, performed))
 check("正在工作的排队（不打断）", result["queued"] == ["local#busy"] and r.is_pending("local#busy"))
 check("不存在的报原因", result["failed"] and result["failed"][0]["key"] == "local#gone")
 busy.snap["activity"] = "idle"

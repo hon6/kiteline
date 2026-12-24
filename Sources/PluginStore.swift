@@ -499,6 +499,8 @@ final class PluginStore: ObservableObject {
         let body = manifest(staging)?["kind"] as? String == "skills" ? "skills.json" : "plugin.py"
         guard let manifest = manifest(staging), manifest["id"] as? String == id, "\(manifest["version"] ?? "")" == version,
               fm.fileExists(atPath: staging.appendingPathComponent(body).path) else { return "插件包内容和索引对不上" }
+        diskLock.lock()
+        defer { diskLock.unlock() }
         let current = root.appendingPathComponent(id)
         let previous = root.appendingPathComponent(".previous").appendingPathComponent(id)
         do {
@@ -507,7 +509,11 @@ final class PluginStore: ObservableObject {
                 try fm.createDirectory(at: previous.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try fm.moveItem(at: current, to: previous)
             }
-            try fm.moveItem(at: staging, to: current)
+            do { try fm.moveItem(at: staging, to: current) }
+            catch {
+                if fm.fileExists(atPath: previous.path) { try fm.moveItem(at: previous, to: current) }
+                throw error
+            }
         } catch {
             return "换上新版本失败：\(error.localizedDescription)"
         }
@@ -529,20 +535,38 @@ final class PluginStore: ObservableObject {
         return process.terminationStatus == 0 ? String(decoding: data, as: UTF8.self) : nil
     }
 
+    // 下载完成后的目录替换在后台执行，停用通知在主线程处理。
+    private static let diskLock = NSLock()
+
     /// 退回上一版本；没有上一版本就删掉（用内置的）。badVersion 记下来，以后不再自动装它
     func rollback(_ id: String, badVersion: String? = nil) {
         let fm = FileManager.default
         let current = Self.pluginsDir.appendingPathComponent(id)
         let previous = Self.pluginsDir.appendingPathComponent(".previous").appendingPathComponent(id)
         if let badVersion, !prefs.bad.contains("\(id)@\(badVersion)") { prefs.bad.append("\(id)@\(badVersion)"); savePrefs() }
-        try? fm.removeItem(at: current)
-        let kept = Self.manifest(previous)?["version"].map { "\($0)" } ?? ""
-        if fm.fileExists(atPath: previous.path), !prefs.bad.contains("\(id)@\(kept)") {
-            try? fm.moveItem(at: previous, to: current)
-            Log.write("插件 \(id) 已退回上一版本 \(kept)")
-        } else {
-            try? fm.removeItem(at: previous)   // 上一版本也是坏的（或没有）：回到内置的
-            Log.write("插件 \(id) 已删除，改用内置版本")
+        do {
+            Self.diskLock.lock()
+            defer { Self.diskLock.unlock() }
+            // 重复或迟到的停用通知不能再动已恢复的版本。
+            if let badVersion, Self.manifest(current)?["version"].map({ "\($0)" }) != badVersion { return }
+            let kept = Self.manifest(previous)?["version"].map { "\($0)" } ?? ""
+            let retired = Self.pluginsDir.appendingPathComponent(".retired-" + UUID().uuidString)
+            try fm.moveItem(at: current, to: retired)
+            if !kept.isEmpty, !prefs.bad.contains("\(id)@\(kept)") {
+                do { try fm.moveItem(at: previous, to: current) }
+                catch {
+                    try fm.moveItem(at: retired, to: current)
+                    throw error
+                }
+                Log.write("插件 \(id) 已退回上一版本 \(kept)")
+            } else {
+                try? fm.removeItem(at: previous)
+                Log.write("插件 \(id) 已删除，改用内置版本")
+            }
+            try? fm.removeItem(at: retired)
+        } catch {
+            Log.write("插件 \(id) 退回失败：\(error.localizedDescription)")
+            return
         }
         reconnect()
         rebuild()
@@ -603,8 +627,9 @@ final class PluginStore: ObservableObject {
         let raw = event.raw
         let id = raw["id"] as? String ?? ""
         if event.kind == "plugin_retired" {
-            if source.config.id == "local", FileManager.default.fileExists(atPath: Self.pluginsDir.appendingPathComponent(id).path) {
-                rollback(id, badVersion: raw["version"] as? String)
+            if source.config.id == "local", let version = raw["version"] as? String, !version.isEmpty,
+               FileManager.default.fileExists(atPath: Self.pluginsDir.appendingPathComponent(id).path) {
+                rollback(id, badVersion: version)
             }
             return
         }

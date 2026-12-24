@@ -1,7 +1,7 @@
 {
  "id": "zcode",
  "name": "ZCode",
- "version": "1.1.4",
+ "version": "1.1.5",
  "summary": "智谱的 agent 编程桌面应用：查看会话、状态和完整对话；使用 API Key 添加的模型时可从手机发消息、确认、回答提问和中断",
  "summaryEn": "Zhipu's agentic coding desktop app: view sessions, status and full conversations; with models added using an API key, send messages, confirm, answer questions and interrupt from your phone",
  "needs": [
@@ -102,8 +102,8 @@
  ],
  "speaker": "ZCode",
  "caps": [],
- "notes": "修复：在 macOS 27 上，ZCode 没有在读写数据时，Kiteline 读不出它的会话记录，插件会报错「unable to open database file」。",
- "notesEn": "Fixed: on macOS 27, Kiteline could not read ZCode's session records while ZCode was not using its data, and the plugin reported \"unable to open database file\".",
+ "notes": "修复命令行启动后更改进程名称，导致手机上看不到正在运行的会话的问题。",
+ "notesEn": "Fixed an issue where active sessions disappeared from the phone after the ZCode CLI changed its process name.",
  "gaps": [
   {
    "kind": "unsupported",

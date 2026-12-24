@@ -962,11 +962,19 @@ def create(kl):
             window = (info["opened"] or info["near"])[0]
             beat = self.beats().get(window) or {}
             folders = [f for f in beat.get("folders") or [] if within(info["cwd"], f)] or list(beat.get("folders") or [])
-            self.fills[sid] = {"text": text, "window": window, "ts": time.time()}
-            focus = {"do": "focus", "app": "cursor", "folder": folders[0] if folders else info["cwd"]}
+            folder = folders[0] if folders else info["cwd"]
+            # 另有窗口和它同名（同样的工作区名，或打开着同名目录）：电脑端按标题切前台可能切到那一个，
+            # 这时让扩展填字前核对自己的窗口在前台，切错了就不填（电脑端也就不按回车）。没有同名的照旧直接填：
+            # Linux / Windows 上窗口切到前台后编辑器的「已在前台」状态会晚一会儿才变，一律核对会把以前能发的也拦下
+            base = os.path.basename(str(folder).rstrip("/\\")).lower()
+            others = [b for pid, b in self.beats().items() if pid != window]
+            twin = any((beat.get("name") and b.get("name") == beat.get("name"))
+                       or (base and any(os.path.basename(str(f).rstrip("/\\")).lower() == base for f in b.get("folders") or []))
+                       for b in others)
+            self.fills[sid] = {"text": text, "window": window, "ts": time.time(), "twin": twin}
+            focus = {"do": "focus", "app": "cursor", "folder": folder}
             if beat.get("name"):
-                # 窗口标题里显示的工作区名：多根工作区（「Untitled (Workspace)」）的标题里没有项目目录名，按目录找不到窗口（12-11）。
-                # 只有新扩展报这个名字，新扩展填字前会核对自己的窗口在前台，同名窗口切错了也不会按错
+                # 窗口标题里显示的工作区名：多根工作区（「Untitled (Workspace)」）的标题里没有项目目录名，按目录找不到窗口（12-11）
                 focus["title"] = beat["name"]
             return {"message": "已发送", "ui": [focus,
                                                 {"do": "plugin", "step": "fill"}, {"do": "key", "name": "enter"}]}
@@ -976,7 +984,7 @@ def create(kl):
             fill = self.fills.pop(sid, None)
             if step != "fill" or not fill or time.time() - fill["ts"] > 60:
                 raise RuntimeError("要发送的内容已过期，请重新发送")
-            self.ide_call("send", sid, [fill["window"]], text=fill["text"])
+            self.ide_call("send", sid, [fill["window"]], text=fill["text"], needFocus=bool(fill.get("twin")))
             return "已填入"
 
         def key(self, sid, key):

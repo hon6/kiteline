@@ -1,7 +1,7 @@
 {
  "id": "grok",
  "name": "Grok Build CLI",
- "version": "1.2.3",
+ "version": "1.2.4",
  "summary": "Grok Build 的终端版（命令 grok）：查看会话、状态和完整对话；在 tmux 中运行、或由 Kiteline 在后台运行时可回复、确认、回答提问和中断",
  "summaryEn": "Grok Build's terminal app (the grok command): view sessions, status and full conversations; reply, confirm, answer questions and interrupt when it runs in tmux or in the background through Kiteline",
  "needs": [
@@ -69,8 +69,8 @@
  ],
  "speaker": "Grok",
  "caps": [],
- "notes": "适配 Grok Build 2.0（新的统一版命令行）：新版换了会话的存储方式，之前新建后一直认不出会话、手机上看不到对话，现在能正常查看、回复、确认（按确认框上实际的编号按，新版有两种确认框、编号不同；新版的「总是允许这条命令」）、回答提问、中断和恢复，token 用量也照常统计。已在 Mac、Linux 上用 Grok Build 2.0.15 实测；1.x 版照旧支持。",
- "notesEn": "Supports Grok Build 2.0 (the new unified CLI): it stores sessions differently, so new sessions were never recognized and their conversations didn't show on your phone. You can now view, reply, confirm (using the numbers actually shown, since the new version has two kinds of confirmation prompts with different numbering; including the new \"Always allow this command\"), answer questions, interrupt and resume as before, and token usage is counted. Tested with Grok Build 2.0.15 on Mac and Linux; 1.x keeps working.",
+ "notes": "修复部分版本的确认框选项编号变化后，点击「允许」却执行了「拒绝」的问题。仅在确认框明确提供时显示「总是允许这条命令」。",
+ "notesEn": "Fixed an issue where selecting Allow could reject a request when Grok changed the order of the options. The option to always allow a command now appears only when Grok offers it.",
  "gaps": [
   {
    "kind": "untested",

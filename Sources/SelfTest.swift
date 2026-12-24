@@ -779,6 +779,12 @@ extension SelfTest {
                 delay = 1.8
             }
         case "select": KitelineModel.shared.selection = arg
+        case "panemenu":
+            // 标签「更多」菜单按哪个会话出：panemenu:<key>，日志里写找到的会话、能交接回 / 带着内容新开的项（接力过的会话这里曾经是空的，12-20）
+            let item = KitelineModel.shared.session(arg)
+            Log.write("[capture] panemenu \(arg)：\(item.map { "\($0.title)｜\($0.sourceId)｜canReply=\($0.canReply)" } ?? "没找到会话，菜单是空的")；"
+                + "发给 \(KitelineModel.shared.record(arg)?.key ?? "无")；交接回 \(KitelineKit.relayBacks(arg).map(\.label))；新开 \(KitelineKit.forkChoices(arg).map(\.label))；"
+                + "列表 \(KitelineModel.shared.sessions.map { "\($0.id)=\($0.title)" })")
         case "layout":
             // 两套界面：layout:new 新版 / layout:classic 经典版；layout:setup 弹布局设置；layout:cols=<几栏几块> 直接摆；layout:top|bottom 状态栏位置
             switch arg {

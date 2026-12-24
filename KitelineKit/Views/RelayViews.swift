@@ -13,9 +13,24 @@ extension AppModel {
     func relay(_ key: String, agent: String, agentName: String, sourceId: String? = nil) async -> Bool {
         var body: [String: Any] = ["agent": agent]
         if let sourceId { body["sourceId"] = sourceId }
+        return await relayWork(key, L("正在交给 %@，整理交接记录并启动…", agentName)) {
+            _ = try await self.api.postData("/api/relay", ["key": key], body: body)
+            return L("已交给 %@ 接着做，它会先读交接记录、检查项目现状", agentName)
+        }
+    }
+
+    /// 接力、交接回、带着内容新开都要等电脑端几秒到几十秒：期间提示一直挂着（底部提示 + 会话页底部的「正在……」），
+    /// 做完换成结果、出错显示原因；同一个会话上一次还没做完不让再点（12-20 反馈：点了没任何反应）
+    private func relayWork(_ key: String, _ note: String, _ work: () async throws -> String) async -> Bool {
+        if relayBusy[key] != nil {
+            flash(L("上一次交接还在进行，请稍候"))
+            return false
+        }
+        relayBusy[key] = note
+        hold(note)
+        defer { relayBusy[key] = nil }
         do {
-            _ = try await api.postData("/api/relay", ["key": key], body: body)
-            flash(L("已交给 %@ 接着做，它会先读交接记录、检查项目现状", agentName))
+            flash(try await work())
             return true
         } catch {
             show(error)
@@ -32,14 +47,9 @@ extension AppModel {
     /// 交接回前面干过的会话：它自己接着做，中间那几段整理好带给它
     @discardableResult
     func relayBack(_ key: String, to: RelayInfo.Back) async -> Bool {
-        flash(L("正在交接回 %@，整理中间的内容…", to.label))
-        do {
-            _ = try await api.postData("/api/relay", ["key": key], body: ["backTo": to.key])
-            flash(L("已交接回 %@，它会先读中间的交接记录再接着做", to.label))
-            return true
-        } catch {
-            show(error)
-            return false
+        await relayWork(key, L("正在交接回 %@，整理中间的内容…", to.label)) {
+            _ = try await self.api.postData("/api/relay", ["key": key], body: ["backTo": to.key])
+            return L("已交接回 %@，它会先读中间的交接记录再接着做", to.label)
         }
     }
 
@@ -62,18 +72,13 @@ extension AppModel {
     /// 带着这个会话的内容，给选的 agent 另开一个会话；原会话不动。新会话出现后自动打开
     @discardableResult
     func fork(_ key: String, to target: RelayTarget) async -> Bool {
-        flash(L("正在带着内容新开会话：%@…", target.label))
-        do {
-            let data = try await api.postData("/api/relay", ["key": key], body: ["fork": true, "agent": target.agent, "sourceId": target.sourceId])
+        await relayWork(key, L("正在带着内容新开会话：%@…", target.label)) {
+            let data = try await self.api.postData("/api/relay", ["key": key], body: ["fork": true, "agent": target.agent, "sourceId": target.sourceId])
             let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
             if let cwd = reply["cwd"] as? String {
-                awaitNewSession(sourceId: target.sourceId, cwd: cwd, expectId: reply["sessionId"] as? String)
+                self.awaitNewSession(sourceId: target.sourceId, cwd: cwd, expectId: reply["sessionId"] as? String)
             }
-            flash(L("已新开会话，它会先读一遍内容，再等你安排"))
-            return true
-        } catch {
-            show(error)
-            return false
+            return L("已新开会话，它会先读一遍内容，再等你安排")
         }
     }
 
@@ -181,6 +186,25 @@ struct RelayButton: KLView {
             }
             pending = nil
         }
+    }
+}
+
+/// 会话页底部、输入栏上面：正在接力 / 交接回 / 带着内容新开时一直挂着的「（转圈）正在……」
+struct RelayBusyPill: KLView {
+    let text: String
+
+    var klBody: some View {
+        HStack(spacing: 6) {
+            ProgressView().controlSize(.small)
+            Text(text).lineLimit(1)
+        }
+        .font(.ui(.caption)).klFontWeight(.semibold)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .background(Theme.claude.opacity(0.08), in: Capsule())
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .combine)
     }
 }
 

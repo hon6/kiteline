@@ -28,7 +28,8 @@ from urllib.request import pathname2url
 
 RECENT_MS = 12 * 3600 * 1000      # 开着 ZCode 时，列出最近 12 小时动过的会话
 MAX_SESSIONS = 8
-PROCESS = re.compile(r"(?i)(ZCode\.app/|ZCode\.exe|/zcode(\.cjs)?(\s|$)|zcode-(linux|darwin|windows)|/squashfs-root/zcode|\.mount_ZCode)")
+# CLI 启动后会把整条命令行改成 zcode-cli。ps_text 行首还带有进程号。
+PROCESS = re.compile(r"(?i)(^\s*(?:\d+\s+)?zcode-cli\s*$|ZCode\.app/|ZCode\.exe|/zcode(\.cjs)?(\s|$)|zcode-(linux|darwin|windows)|/squashfs-root/zcode|\.mount_ZCode)")
 READ_ONLY = ("这台电脑上找不到 ZCode 的命令行程序（zcode 或桌面版自带的那份），会话只能查看；请在电脑上的 ZCode 中回复和确认",
              "Couldn't find ZCode's command-line program on this computer (zcode or the copy bundled with the desktop app), so sessions are view-only. Reply and confirm in ZCode on your computer.")
 HINT_SENT = ("从手机发的这一轮在 Kiteline 后台运行：这一轮要确认的命令、要回答的提问会出现在手机上。电脑上的 ZCode 窗口不会实时显示这一轮，退出 ZCode 再打开就能看到；在电脑上发起的那一轮，请在电脑上确认。",

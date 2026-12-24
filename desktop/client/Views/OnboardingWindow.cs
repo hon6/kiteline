@@ -394,6 +394,7 @@ public sealed class OnboardingWindow : Window
         var expiryText = Ui.Text("", 11, color: "Text2");
         var pairedIcon = Ui.Sym("iphone", 14, "Text2");
         var pairedText = Ui.Text(L("等待手机配对…"), 12.5);
+        var firewall = new SettingsWindow.PhoneFirewall();
         double expiry = 0;
         var query = "";
         var bases = new List<string>();
@@ -416,11 +417,15 @@ public sealed class OnboardingWindow : Window
             catch (Exception e) { AppModel.Shared.Flash(e.Message); }
         }
 
+        var polling = false;
         async void Poll()
         {
+            if (polling) return;
+            polling = true;
             try
             {
                 var status = await AppModel.Shared.Api.Get("/api/desktop/status");
+                firewall.UpdateFrom(status);
                 var count = status.Arr("devices").Items().Count();
                 if (count != known)
                 {
@@ -431,6 +436,7 @@ public sealed class OnboardingWindow : Window
                 }
             }
             catch { }
+            finally { polling = false; }
         }
 
         var seconds = 0;
@@ -475,7 +481,7 @@ public sealed class OnboardingWindow : Window
         cards.Children.Add(pair);
         return Ui.VFill(18,
             Header(L("在手机上使用 Kiteline"), L("iPhone 安装 Kiteline App，安卓手机使用 Kiteline 微信小程序；与这台电脑配对后，即可在手机上查看会话、回复消息和处理确认请求。Apple Watch App 随 iPhone 自动安装。")),
-            cards,
+            firewall, cards,
             Card.Make(Ui.H(8, pairedIcon, pairedText, new Spacer(), Form.Button(L("更多选项"), () => SettingsWindow.Open("phone"))), 12),
             Ui.Text(L("在外部网络（如 5G、其他 Wi-Fi）中使用：在设置的「远程访问」中开启，需订阅 Kiteline Pro。"), 11.5, color: "Text2", lines: 0).Wrap());
     }

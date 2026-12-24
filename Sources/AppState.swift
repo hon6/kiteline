@@ -464,13 +464,20 @@ final class AppState {
             if let stage = snap.liveStage { if stage.doing { item["doing"] = stage.doingPayload } else { item["stage"] = stage.payload } }
             if let goal = snap.goal, goal.valid { item["goal"] = goal.payload }   // 目标（/goal）：在做的、结束不久的
             // 排队等 Claude 读的消息（输入框上方的排队列表）；没有这个字段 = 改不了（老 mod），客户端只看本地记下的
-            if let queue = snap.queue { item["queue"] = queue.map { ["id": $0.id, "text": $0.text] } }
+            if let queue = snap.queue {
+                item["queue"] = queue.map { q -> [String: Any] in
+                    var row: [String: Any] = ["id": q.id, "text": q.text]
+                    if q.paused == true { row["paused"] = true }
+                    return row
+                }
+            }
             if let value = snap.message { item["preview"] = value }
             if let effort = snap.effort {
                 if let level = effort.effort { item["effort"] = level }
                 if let on = effort.ultracode { item["ultracode"] = on }
                 if let mode = effort.mode { item["permissionMode"] = mode }
             }
+            if let options = snap.agentOptions { item["agentOptions"] = options.payload }   // Codex 的模型、强度、模式（现在用的 + 能选的）
             if let count = snap.subagents, count > 0 { item["subagents"] = count }
             if snap.readOnly == true { item["readOnly"] = true }   // 只能看、不能远程操作（Proma 这类）
             if let reason = snap.readOnlyReason, !reason.isEmpty {
@@ -658,6 +665,19 @@ extension AppState: SourceConnectionDelegate {
             var stats = event.raw
             stats.removeValue(forKey: "event")
             DispatchQueue.main.async { self.updateMachineStats(source.config.id, stats) }
+        case "agent_queue_results":
+            guard let results = event.raw["results"] as? [String: String] else { return }
+            DispatchQueue.main.async { Groups.shared.queueResults(results) }
+        case "agent_queue_ready":
+            guard source.config.kind != .kiteline, let sid = event.raw["sessionId"] as? String,
+                  let qid = event.raw["qid"] as? String, qid.hasPrefix("kq-") else { return }
+            DispatchQueue.main.async {
+                guard let record = self.store.record(withKey: "\(source.config.id)#\(sid)"),
+                      !Relay.shared.superseded(record.key), Delivery.viaAgent(record) else { return }
+                Delivery.queue(action: "flush", qid: qid, text: nil, dir: nil, record: record, source: source) { result in
+                    if !result.ok && !result.gone { Log.write("排队消息未能送达，已暂停自动发送") }
+                }
+            }
         case "skill_settings":
             // 那台电脑上存的技能设置比我们新（别的电脑端改得更晚）：照它改（见 SkillSettings）
             guard source.config.kind != .kiteline, let items = event.raw["items"] as? [String: Any] else { return }

@@ -110,7 +110,7 @@ enum Delivery {
                     // 图片按图片给（Codex、OpenCode 都收本地图片路径），不拼进文字；文件只能写成路径交给它自己读。
                     // ui：这台 Mac 会替插件按键（插件回动作单时执行，见 runUIActions；Cursor 编辑器空闲时发消息靠它）
                     let kinds = zip(paths, attachments.map { $0.file })
-                    agentRequest(["cmd": "agent_send", "text": compose(text: text, images: [], files: kinds.filter { $0.1 }.map { $0.0 }),
+                    agentRequest(["cmd": "agent_send", "kitelineQueue": true, "text": compose(text: text, images: [], files: kinds.filter { $0.1 }.map { $0.0 }),
                                   "images": kinds.filter { !$0.1 }.map { $0.0 }, "ui": ["keys", "open", "paste"]],
                                  record: record, source: source, submitted: true, completion: completion)
                     return
@@ -218,7 +218,7 @@ enum Delivery {
                         return
                     }
                     completion(result == "later"
-                               ? Outcome(ok: true, submitted: true, message: "已排队，Claude 完成当前这一步后会读到", later: true, qid: reply["qid"] as? String)
+                               ? Outcome(ok: true, submitted: true, message: "已排队，当前这一步完成后会读到", later: true, qid: reply["qid"] as? String)
                                : Outcome(ok: true, submitted: true, message: "已提交"))
                 } else if checkWaiting, let problem = waitingProblem(record) {
                     completion(Outcome(ok: false, submitted: false, message: problem))
@@ -681,6 +681,17 @@ enum Delivery {
         // 「还没发出去的第一句」（后台新建时 Claude Code 停在提示框上，watcher 放进排队列表的那条）不在送达插件的队里，
         // 由后台会话的守护进程处理：插件没加载也能改、能删、能立即发送
         let firstPrompt = qid == Delivery.firstPromptQid
+        if viaAgent(record), !firstPrompt {
+            guard qid.hasPrefix("kq-") else {
+                completion(Outcome(ok: false, submitted: false, message: "消息已交给原应用，请在原应用中管理")); return
+            }
+            var fields: [String: Any] = ["cmd": "agent_queue", "action": action, "qid": qid, "ui": ["keys", "open", "paste"]]
+            if let text { fields["text"] = text }
+            if let dir { fields["dir"] = dir }
+            if let on { fields["on"] = on }
+            agentRequest(fields, record: record, source: source, submitted: action == "now" || action == "flush", completion: completion)
+            return
+        }
         guard firstPrompt || viaBridge(record) else {
             completion(Outcome(ok: false, submitted: false, message: "这个会话不支持排队消息")); return
         }
@@ -738,17 +749,25 @@ enum Delivery {
             switch result {
             case .success(let response):
                 let message = response["message"] as? String ?? "已送达"
+                if response["gone"] as? Bool == true {
+                    completion(Outcome(ok: false, submitted: false, message: message, gone: true)); return
+                }
                 // 插件回了动作单：照着在这台 Mac 上按（远端来源的会话界面也在这台 Mac 上）
                 if let actions = response["ui"] as? [[String: Any]], !actions.isEmpty {
                     DispatchQueue.main.async {
                         runUIActions(actions, local: record.kind == .local, sessionId: record.snapshot.sessionId, source: source) { problem in
+                            if let claim = response["claim"] as? String, let qid = payload["qid"] as? String {
+                                source.request(["cmd": "agent_queue", "sessionId": record.snapshot.sessionId, "action": "finish",
+                                                "qid": qid, "claim": claim, "success": problem == nil], timeout: 10) { _ in }
+                            }
                             completion(problem.map { Outcome(ok: false, submitted: false, message: $0) }
                                        ?? Outcome(ok: true, submitted: submitted, message: message))
                         }
                     }
                     return
                 }
-                completion(Outcome(ok: true, submitted: submitted, message: message))
+                // 会话正在工作时发的（watcher 回 later）：各端放进「排队中」列表，出现在对话里再收掉（各家 agent 都这样，12-22 用户）
+                completion(Outcome(ok: true, submitted: submitted, message: message, later: submitted && response["later"] as? Bool == true, qid: response["qid"] as? String))
             case .failure(let error):
                 completion(Outcome(ok: false, submitted: false, message: error.description))
             }

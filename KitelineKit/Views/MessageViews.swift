@@ -958,7 +958,7 @@ struct PendingMessage: KLView {
     private var laterNote: some View {
         HStack(spacing: 4) {
             Image(systemName: "clock")
-            Text("排队中，Claude 完成当前这一步后会读到").multilineTextAlignment(.trailing)
+            Text("排队中，当前这一步完成后会读到").multilineTextAlignment(.trailing)
         }
         .font(.ui(.caption2))
         .foregroundStyle(.secondary)

@@ -37,6 +37,8 @@ final class ChatStore: KLObservable {
     @Tracked var voices: [String: VoiceClip] = [:]
     /// 刚在手机上切过的权限模式：Claude Code 要等你下一句话才把新模式写进记录，在那之前按切过去的显示
     @Tracked var modeOverride: (mode: PermissionMode, baseline: String?)?
+    /// 刚切的 Codex 权限模式（read-only / workspace / auto-review / full-access）：watcher 报出新模式之前按切过去的显示
+    @Tracked var agentModeOverride: (mode: String, baseline: String?, send: String)?
     /// 关闭的会话页输入框下面那排选的权限模式、模型、思考等级、目标（ResumeChips）：发消息恢复会话时带上，发出后清掉
     @Tracked var resumeTune = ResumeTune()
     /// 刚在手机上换的模型：要等 Claude 下一次回复，用量里的模型才变，在那之前按换过去的显示（send 是发的那条 /model，发送失败就不算）
@@ -79,6 +81,7 @@ final class ChatStore: KLObservable {
         var editable: Bool
         /// 还在发往电脑的路上（发的时候 Claude 正忙，先列在这里）：还不能强插
         var sending = false
+        var paused = false
     }
 
     /// 排队列表：电脑给了队列就按它（加上刚发、还没出现在里面的）；老版本（没有队列）列这台设备记下的排队消息
@@ -94,7 +97,7 @@ final class ChatStore: KLObservable {
         if let draft = queueDraft, now.timeIntervalSince(draft.at) < 4 { queue = draft.items }
         queue.removeAll { gone.contains($0.id) }
         let known = Set(queue.map(\.id))
-        return queue.map { QueueRow(id: $0.id, text: $0.text, editable: true) }
+        return queue.map { QueueRow(id: $0.id, text: $0.text, editable: true, paused: $0.paused == true) }
             + mine.filter { !$0.seen && !known.contains($0.qid ?? "") }
                 .map { QueueRow(id: $0.qid ?? $0.id, text: label($0), editable: false, sending: $0.state == .sending) }
     }
@@ -281,7 +284,7 @@ final class ChatStore: KLObservable {
         var items = items
         if let live { items[live.id] = live }
         for item in held { items[item.id] = item }
-        return ChatLayout.build(items: items, results: results, pending: pending, activity: activity, expanded: expanded, newSince: newSince)
+        return ChatLayout.build(items: items, results: results, pending: pending, activity: activity, expanded: expanded, newSince: newSince, baseOffset: baseOffset)
     }
 }
 

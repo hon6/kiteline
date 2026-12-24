@@ -34,6 +34,8 @@ struct NewSessionSheet: View {
     @State private var launchModel: String?
     @State private var launchEffort: String?
     @State private var launchGoal: String?
+    /// Codex 的权限模式（read-only / workspace / auto-review / full-access）；Claude 的在 launchMode
+    @State private var agentMode: String?
     @State private var goalText = ""
     /// 原地展开的是哪个：mode / model / effort / goal
     @State private var tray: String?
@@ -391,7 +393,24 @@ struct NewSessionSheet: View {
 
     // MARK: 模式 / 模型 / 强度 / 目标
 
-    private var optionChips: some View {
+    /// 选了 Codex 这类能带启动设置的 agent：它的模型列表、强度、模式（launchMode 只给 Claude，Codex 的模式记在 agentMode）
+    private var agentOptions: AgentOptions? { otherAgent?.options }
+
+    @ViewBuilder private var optionChips: some View {
+        if let options = agentOptions {
+            FlowLayout(spacing: 6) {
+                optionChip("mode", symbol: CodexMode.symbol(agentMode), text: agentMode.map { CodexMode.title($0) } ?? L("默认模式"),
+                           set: agentMode != nil, enabled: true)
+                optionChip("model", symbol: "cpu", text: launchModel.map { options.name(of: $0) } ?? L("默认模型"), set: launchModel != nil, enabled: true)
+                optionChip("effort", symbol: "bolt", text: L("强度：%@", launchEffort.map { EffortLevel.name($0) } ?? L("默认")),
+                           set: launchEffort != nil, enabled: true)
+            }
+        } else {
+            claudeChips
+        }
+    }
+
+    private var claudeChips: some View {
         FlowLayout(spacing: 6) {
             optionChip("mode", symbol: launchMode?.symbol ?? "shield", text: launchMode.map(\.title) ?? L("默认模式"), set: launchMode != nil, enabled: isClaude)
             optionChip("model", symbol: "cpu", text: launchModel.map(modelName) ?? L("默认模型"), set: launchModel != nil, enabled: isClaude)
@@ -444,6 +463,53 @@ struct NewSessionSheet: View {
 
     @ViewBuilder
     private func trayView(_ key: String) -> some View {
+        if let options = agentOptions, key != "goal" {
+            agentTray(key, options)
+        } else {
+            claudeTray(key)
+        }
+    }
+
+    /// Codex 的：模式四档、它缓存的模型列表、所选模型支持的强度（没选模型按列表第一个）
+    @ViewBuilder
+    private func agentTray(_ key: String, _ options: AgentOptions) -> some View {
+        switch key {
+        case "mode":
+            optionList(rows: [(nil as String?, L("默认模式"), L("照电脑上 Codex 的默认设置"))]
+                       + (options.modes ?? CodexMode.all).map { ($0, CodexMode.title($0), CodexMode.detail($0)) },
+                       selected: agentMode) { id in agentMode = id }
+        case "model":
+            optionList(rows: [(nil as String?, L("默认模型"), L("照电脑上 Codex 的设置"))] + (options.models ?? []).map { ($0.id, $0.name, "") },
+                       selected: launchModel) { id in
+                launchModel = id
+                // 换了模型、原来选的强度它不支持：回到默认
+                if let effort = launchEffort, !options.efforts(of: id ?? options.models?.first?.id).contains(effort) { launchEffort = nil }
+            }
+        default:
+            let levels = [nil] + options.efforts(of: launchModel ?? options.models?.first?.id).map { Optional($0) }
+            FlowLayout(spacing: 4) {
+                ForEach(levels, id: \.self) { level in
+                    let on = launchEffort == level
+                    Button {
+                        withAnimation(Liquid.flow) { launchEffort = level }
+                        closeTray(after: 0.26)
+                    } label: {
+                        Text(level.map { EffortLevel.name($0) } ?? L("默认")).font(.ui(.footnote).weight(.medium))
+                            .foregroundStyle(on ? Color.primary : Color.secondary)
+                            .padding(.horizontal, 12).padding(.vertical, 8)
+                            .background(on ? Theme.claude.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(LiquidPressStyle(scale: 0.9))
+                }
+            }
+            .padding(4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+    }
+
+    @ViewBuilder
+    private func claudeTray(_ key: String) -> some View {
         switch key {
         case "mode":
             optionList(rows: [(nil as String?, L("默认模式"), L("照电脑上 Claude Code 的默认设置"))]
@@ -684,10 +750,17 @@ struct NewSessionSheet: View {
             let rows = agentChoices.map { id in
                 let row = agents.first { $0.id == id }
                 return PickRow(id: id, title: row?.label ?? Agents.info(id).name,
-                        sub: row?.reason ?? (id == Agents.defaultID ? L("模式、模型、强度、目标都可设") : L("用这台电脑上的默认设置")),
+                        sub: row?.reason ?? (id == Agents.defaultID ? L("模式、模型、强度、目标都可设")
+                                             : row?.options != nil ? L("模式、模型、强度都可设") : L("用这台电脑上的默认设置")),
                         on: agent == id, glyph: id) {
+                    if agent != id {
+                        // 各家的模型、强度写法不同：换了 agent 就清掉选过的，免得把 Claude 的模型名带给 Codex
+                        launchModel = nil
+                        launchEffort = nil
+                        agentMode = nil
+                    }
                     agent = id
-                    if id != Agents.defaultID { tray = nil }
+                    if id != Agents.defaultID, row?.options == nil { tray = nil }
                     go(.main)
                 }
             }
@@ -809,6 +882,13 @@ struct NewSessionSheet: View {
                 if isClaude {
                     var launch: [String: String] = [:]
                     if let launchMode { launch["mode"] = launchMode.rawValue }
+                    if let launchModel { launch["model"] = launchModel }
+                    if let launchEffort { launch["effort"] = launchEffort }
+                    if !launch.isEmpty { body["launch"] = launch }
+                } else if agentOptions != nil {
+                    // Codex：当它的启动参数带上（-m、-c model_reasoning_effort、-s / -a），会话出来就是选好的，不用再切
+                    var launch: [String: String] = [:]
+                    if let agentMode { launch["mode"] = agentMode }
                     if let launchModel { launch["model"] = launchModel }
                     if let launchEffort { launch["effort"] = launchEffort }
                     if !launch.isEmpty { body["launch"] = launch }

@@ -663,7 +663,10 @@ def create(kl):
                 updated = int(os.path.getmtime(wire) * 1000) if os.path.isfile(wire) else int(state.get("updatedAt") or now)
                 cwd = state.get("cwd") or ""
                 self.cwds[sid] = cwd
-                tmux = term_pane(pid)
+                # Windows 上存活的扩展进程也可能有 console 标识。先认 SDK 的身份，不能把面板消息发给控制台。
+                client = record.get("clientIdentity") or "kimi_code_cli"
+                form = CLIENT_FORMS.get(client, "cli" if "cli" in client else client)
+                tmux = term_pane(pid) if form == "cli" else None
                 self.pids[sid] = pid
                 pending = note["pending"]
                 self.pending[sid] = pending
@@ -683,9 +686,7 @@ def create(kl):
                     activity, reason, waiting = "idle", note["message"], None
                 title = state.get("title") if state.get("title") and state.get("titleKind") != "placeholder" else None
                 title = (title or note["first"] or state.get("lastPrompt") or sid[8:16])[:60]
-                client = record.get("clientIdentity") or "kimi_code_cli"
-                form = CLIENT_FORMS.get(client, "cli" if "cli" in client else client)
-                ro_text = READ_ONLY_FORM.get(form, READ_ONLY) if os.name != "nt" else READ_ONLY
+                ro_text = READ_ONLY_FORM.get(form, READ_ONLY)
                 self.forms[sid] = form
                 # VS Code 里、装了配套扩展的窗口：能从手机发消息（确认、中断只能在电脑上）
                 window = self.windows.get(pid) if form == "vscode" else None
@@ -712,7 +713,7 @@ def create(kl):
 
         def _pid(self, sid):
             pid = self.pids.get(sid)
-            if not pid or not term_pane(pid):
+            if self.forms.get(sid) != "cli" or not pid or not term_pane(pid):
                 raise RuntimeError("这个 Kimi Code 会话不在 tmux 里运行，只能查看；在 tmux 中启动 kimi，或在 Kiteline 新建任务时选择 Kimi Code（由 Kiteline 在后台运行）后，就可以从手机回复和确认")
             return pid
 
@@ -720,7 +721,7 @@ def create(kl):
             if images:
                 text = (text + "\n" + "\n".join("@" + p for p in images)).strip()
             pid = self.pids.get(sid)
-            if self.forms.get(sid) == "vscode" and pid and not term_pane(pid):
+            if self.forms.get(sid) == "vscode":
                 return self.send_vscode(sid, pid, text)
             kl.tmux_send(self._pid(sid), text, [], True)
             return "已发送"
@@ -754,14 +755,14 @@ def create(kl):
             return "已填入"
 
         def key(self, sid, key):
-            if self.forms.get(sid) == "vscode" and not term_pane(self.pids.get(sid) or 0):
+            if self.forms.get(sid) == "vscode":
                 raise RuntimeError(VSCODE_LOCAL[0])
             # 等审批：1 / 2 / 3；没有待确认时 Esc 中断这一轮
             kl.tmux_send(self._pid(sid), "", [key], False)
             return "已选择" if key not in ("esc", "escape") else "已发送 Esc"
 
         def answer(self, sid, answers):
-            if self.forms.get(sid) == "vscode" and not term_pane(self.pids.get(sid) or 0):
+            if self.forms.get(sid) == "vscode":
                 raise RuntimeError(VSCODE_LOCAL[0])
             pid = self._pid(sid)
             pending = self.pending.get(sid)
@@ -785,6 +786,9 @@ def create(kl):
                 time.sleep(0.3)
             kl.tmux_send(pid, "", [], True)
             return "已回答"
+
+        def closable(self, snap):
+            return self.forms.get(snap.get("sessionId")) == "cli" and bool(snap.get("tmuxPane"))
 
         def close(self, sid):
             pid = self._pid(sid)

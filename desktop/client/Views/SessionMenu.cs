@@ -244,5 +244,7 @@ public static class SessionMenu
 public static class Effort
 {
     public static readonly (string Id, string Name)[] Levels = [("auto", "自动"), ("low", "低"), ("medium", "中"), ("high", "高"), ("xhigh", "超高"), ("max", "最高")];
-    public static string Name(string id) => L(Levels.FirstOrDefault(l => l.Id == id).Name ?? id);
+    /// 别家 agent 才有的档（Codex：minimal、ultra、persistent）：只用来显示名字
+    static readonly (string Id, string Name)[] Extra = [("none", "不思考"), ("minimal", "极低"), ("ultra", "极致"), ("persistent", "持续")];
+    public static string Name(string id) => Levels.Concat(Extra).FirstOrDefault(l => l.Id == id).Name is { } name ? L(name) : id;
 }

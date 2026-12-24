@@ -895,7 +895,12 @@ def api_error_info(raw, ref_ms=None):
     raw = (raw or "").strip()
     low = raw.lower()
     reset = None
-    if "limit" in low and any(k in low for k in ("hit your", "usage limit", "session limit", "weekly limit", "rate limit")):
+    # 暂停使用与本地授权撤销是两种状态。服务端提示可能同时带登录或申诉链接，先于通用错误识别。
+    if "your account is on hold" in low:
+        kind, text = "auth", "该账号已暂停使用 Claude Code。请在 Claude 官方页面查看详情或申诉。"
+    elif "oauth token revoked" in low:
+        kind, text = "auth", "Claude Code 登录授权已撤销。请在电脑上查看账号状态。"
+    elif "limit" in low and any(k in low for k in ("hit your", "usage limit", "session limit", "weekly limit", "rate limit")):
         kind, text = "limit", "Claude 用量已达上限"
         reset = _reset_at(raw, ref_ms)
         if not reset:
@@ -3106,24 +3111,67 @@ def _sandbox_attempts(kind):
     return [False, True] if (kind != "firefox" and sys.platform.startswith("linux")) else [False]
 
 
+def _firefox_snap_dir(path):
+    """Ubuntu 的 /usr/bin/firefox 可能只是转到 Snap 的脚本。Snap 使用独立的 /tmp。"""
+    if not sys.platform.startswith("linux") or not os.path.isfile("/snap/bin/firefox"):
+        return None
+    if path != "/snap/bin/firefox":
+        try:
+            with open(path, "rb") as handle:
+                launcher = handle.read(4096)
+            if not launcher.startswith(b"#!") or b"/snap/bin/firefox" not in launcher:
+                return None
+        except OSError:
+            return None
+    import pwd
+    # Snap 按系统用户找数据目录，和进程临时设置的 HOME 可能不同。
+    base = os.path.join(pwd.getpwuid(os.getuid()).pw_dir, "snap", "firefox", "common")
+    os.makedirs(base, exist_ok=True)
+    return base
+
+
+def _snap_input_url(url, folder):
+    """仅暂存浏览器看不到的本地文件，保留报告的缩放参数与卡片编号。"""
+    from urllib.parse import urlsplit, unquote
+    parts = urlsplit(url)
+    if parts.scheme != "file" or parts.netloc:
+        return url
+    source = unquote(parts.path)
+    if not (source.startswith("/tmp/") or "/." in source) or not os.path.isfile(source):
+        return url
+    staged = os.path.join(folder, "input" + os.path.splitext(source)[1])
+    shutil.copyfile(source, staged)
+    return parts._replace(path=urlsplit(file_url(staged)).path).geturl()
+
+
 def browser_screenshot(url, out, width, height, scale=2, wait_ms=2500):
     path, kind = find_browser()
     if not path:
         raise RuntimeError("这台机器上没找到可用的浏览器（Chrome / Chromium / Edge / Firefox），截不了网页")
     out = os.path.abspath(out)
+    snap_dir = _firefox_snap_dir(path) if kind == "firefox" else None
     for no_sandbox in _sandbox_attempts(kind):
-        profile = tempfile.mkdtemp(prefix="ccpulse-shot-")
+        scratch = tempfile.mkdtemp(prefix="ccpulse-shot-", dir=snap_dir)
+        profile = scratch
         try:
             if kind == "firefox":
-                cmd = [path, "--headless", "--no-remote", "--profile", profile, "--screenshot", out,
+                target = out
+                if snap_dir:
+                    profile = os.path.join(scratch, "profile")
+                    os.mkdir(profile)
+                    target = os.path.join(scratch, "output.png")
+                    url = _snap_input_url(url, scratch)
+                cmd = [path, "--headless", "--no-remote", "--profile", profile, "--screenshot", target,
                        "--window-size=%d,%d" % (width, height), url]
             else:
                 cmd = _chrome_command(path, kind, profile, width, height, scale, wait_ms, no_sandbox) + ["--screenshot=" + out, url]
             subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90)
+            if snap_dir and os.path.isfile(target):
+                shutil.copyfile(target, out)
         except subprocess.TimeoutExpired:
             pass
         finally:
-            shutil.rmtree(profile, ignore_errors=True)
+            shutil.rmtree(scratch, ignore_errors=True)
         if os.path.exists(out) and os.path.getsize(out) > 100:
             return out
     raise RuntimeError("浏览器没有产出截图（%s）" % os.path.basename(path))
@@ -3410,6 +3458,11 @@ _REPORT_JS = """
   var m = /^#card-(\\d+)$/.exec(location.hash);
   if (m) {
     document.documentElement.className = 'single';
+    var scale = Number(new URLSearchParams(location.search).get('scale'));
+    if (scale > 1) {
+      document.body.style.transform = 'scale(' + scale + ')';
+      document.body.style.transformOrigin = 'top left';
+    }
     var card = document.getElementById('card-' + m[1]);
     if (card) card.className += ' on';
   }
@@ -3864,14 +3917,18 @@ def _report_render(html_path, cards, out_dir):
         measured = [int(x) for x in match.group(1).split(",") if x.isdigit()]
         if len(measured) == len(heights) and all(measured):
             heights = measured
+    # Firefox 的 --screenshot 始终按 1 倍图输出，放大画布和卡片，保留手机宽度的排版。
+    firefox = find_browser()[1] == "firefox"
+    factor = REPORT_SCALE if firefox else 1
+    url = file_url(html_path) + ("?scale=%d" % factor if firefox else "")
     outs = [None] * len(cards)
 
     def shoot(index):
         out = os.path.join(out_dir, "%02d.png" % (index + 1))
         try:
             # 3 倍图最高 16384 像素（浏览器上限），再长的截掉底部
-            outs[index] = browser_screenshot(file_url(html_path) + "#card-%d" % index, out, REPORT_WIDTH,
-                                             min(max(heights[index], 200), 16000 // REPORT_SCALE), scale=REPORT_SCALE, wait_ms=2000)
+            outs[index] = browser_screenshot(url + "#card-%d" % index, out, REPORT_WIDTH * factor,
+                                             min(max(heights[index], 200), 16000 // REPORT_SCALE) * factor, scale=REPORT_SCALE, wait_ms=2000)
         except Exception:
             pass
 
@@ -4213,417 +4270,175 @@ SKILLS_RESYNC_SECONDS = 300   # 隔一会儿再对一遍：新装了一家 agent
 
 _SKILL_SCREENSHOTS = """---
 name: tars-screenshots
-description: 每次给用户回复进展或结论时都要用。用户常在手机上的 Kiteline 里看这个会话，希望每条消息尽量附上相关截图（界面效果、网页、测试和命令结果、图表）。用 shot / send-image 截图并发到他手机上；要用图表、表格讲清楚的结论，写成网页用 send-page 发。回复别的会话发来的消息时不用：只回给发信的会话。
+description: 在 Kiteline 会话中发送界面截图、测试结果、图片或可视化网页。纯文字答复无需配图。
 ---
 
-<!-- tars-skill v6 -->
+<!-- tars-skill v7 -->
 
-# 每次回复都附上截图
+# 发送截图或网页
 
-用户经常不在电脑前，用手机上的 Kiteline 看你的回复。**每次给出进展或结论之前，先想想有什么能截图说明的，截了发给用户**，再写文字回复。
-
-## 截什么
-
-- 改了界面、网页 → 截改完的页面（开发服务器地址）
-- 跑了测试、构建、部署、命令 → 把关键输出截成图
-- 查了网页、文档、报错页面 → 截相关页面
-- 生成了图片、图表 → 直接发
-- 纯讨论、没有可视内容 → 不用硬截
-
-## 怎么截、怎么发（会自动发到当前会话）
+用户要求或图像有助于说明结果时，选一项发到当前会话。检查画面和附件，排除密码、密钥和个人隐私。群内通知不用另发给用户。
 
 ```bash
-{{cmd}} shot http://localhost:5173 --caption "改完的首页"             # 网页，默认手机尺寸
-{{cmd}} shot http://localhost:5173 --desktop --caption "桌面版"        # 桌面尺寸
-{{cmd}} shot --text test.log --caption "测试结果：全部通过"             # 文本输出渲染成图
-npm test 2>&1 | tail -40 | {{cmd}} shot --text - --title "npm test" --caption "测试结果"
-{{cmd}} send-image a.png b.png --caption "说明"                          # 已有的图片
+{{cmd}} shot http://localhost:5173 --caption "手机首页"
+{{cmd}} shot http://localhost:5173 --desktop --caption "桌面首页"
+{{cmd}} shot --text test.log --caption "测试结果"
+{{cmd}} send-image a.png b.png --caption "修改前后"
+{{cmd}} send-page report.html --title "耗时对比" --caption "首页加载时间缩短"
 ```
 
 {{screen}}
 
-## 用网页回复（可视化）
-
-结论要靠图表、对比表、流程图、架构图才讲得清时（数据分析、性能对比、方案比较、调用关系），写一个网页发过去，比一大段文字好懂。用户在手机上轻点就能在 Kiteline 里打开，可以缩放、点开交互；在电脑上用浏览器打开。
-
-```bash
-{{cmd}} send-page report.html --title "接口耗时对比" --caption "一句话结论"
-```
-
-- 写成一个 .html 文件：样式写在页面里，深色、浅色都看得清，先按手机竖屏宽度排版（`<meta name="viewport" content="width=device-width, initial-scale=1">`）。
-- 图表可以用 CDN 上的库（如 cdn.jsdelivr.net 的 Chart.js、ECharts、Mermaid）；同目录引用的图片、CSS、JS 会自动打包进去。
-- --caption 写一句结论，推送和对话里会直接显示；文字回复里照常写要点，网页是补充。
-- 简单的结果用截图（shot）就够，别为了发网页而发网页。
-
-## 注意
-
-- 截图失败（比如机器上没有浏览器）就算了，照常回复，不要为截图反复折腾。
-- 不要截含密码、密钥、个人隐私的画面。
-- 发完不用在回复里贴图片路径。你自己读过的图片，手机上本来就能看到。
-
-## 别的会话发来的消息
-
-别的会话发来的消息（`<cross-session-message>`，或 Kiteline 会话群里别的会话的发言）是会话之间的往来，不用再告诉用户：
-- 能不回就不回：对方只是通知、说收到、道谢的，不回；要回只回给发信的会话：SendMessage 发回来信的 from；群里用 group say。
-- 平时少主动给别的会话发消息（每条都会让对方带着整段上下文跑一轮，费 token）：只在遇到问题要它帮忙、要它配合或交接结果时才发，不播报进度。
-- 不给用户截图、发图，也不另写给用户的汇报；回完用一句话说明回了什么就结束。
-- 用户事先交代过由你汇总汇报的，照他的安排。
+网页优先适配手机，资源放在同一目录。发过的内容无需重复发送。发送失败时用文字说明结果。
 """
 
 _SKILL_PLAYWRIGHT = """---
 name: tars-playwright-report
-description: 网页功能做完或修完、准备汇报之前，或用户要求测试、验证、验收、回归、跑端到端（E2E）测试时使用：用 Playwright 在真实浏览器里把用户操作走一遍、每一步截图，生成图文测试报告发到用户手机上的 Kiteline，再根据结果汇报或继续修。
+description: 验证网页交互或回归用户流程，用 Playwright 测试并向 Kiteline 发送图文报告。
 ---
 
-<!-- tars-playwright v2 -->
+<!-- tars-playwright v3 -->
 
-# 用 Playwright 实测网页，图文报告发到手机
+# 网页验收
 
-用户常在手机上的 Kiteline 里看你的进展。网页上的功能做完或修好以后，不要只说「应该好了」：在真实浏览器里把用户会做的操作走一遍，每一步截图，生成图文测试报告发给用户，再写结论。
+仅改样式时按需截图。涉及交互时，在测试环境走主流程和相关异常分支。使用测试数据，避免真实账号、线上下单、付款或删除操作。截图避开敏感信息。
 
-## 什么时候用
-
-- 做完新功能、修完 bug、改了交互，汇报之前先自己验证
-- 用户说「测一下」「验证」「验收」「回归」「跑 E2E」
-- 只改了样式、不涉及操作：用 tars-screenshots 技能的 shot 截一张就够
-- 不是网页（命令行工具、纯后端）：不用这个技能
-
-## 1. 准备
-
-1. 确认被测页面打得开。开发服务器没在跑，就按项目的方式在后台启动，测完关掉你启动的进程。
-2. 项目里已经有 Playwright（有 playwright.config.*，或依赖里有 @playwright/test）：用项目自己的，测试照它的目录和写法放。
-3. 没有：不要往用户的项目里装依赖、加文件，运行
-
-   ```bash
-   {{cmd}} e2e-setup <项目名>
-   ```
-
-   它在 ~/.ccpulse/e2e 准备一份公用的 Playwright（自动选可用的 npm 源和浏览器，优先用电脑上已装的 Chrome / Edge），给这个项目建一个测试文件夹，并打印测试放哪、怎么跑。第一次可能要下载约 100 MB，命令超时设到 10 分钟。
-
-## 2. 写测试
-
-- 照用户的真实操作写：打开页面 → 点击、输入 → 断言看到的结果。选择器优先 getByRole、getByLabel、getByText。
-- 每一步用下面的 step 包起来，步骤名用用户的语言写清楚这一步做了什么：报告按步骤名配截图。
-- 测主流程，加上这次改动相关的关键分支（错误提示、空状态）。一个用例 3～6 步，用例数量够说明问题就行：报告是给用户在手机上看的，越简单越好。
-- 不用真实的账号和密码（用测试账号，或者问用户）；不要对线上环境做提交订单、删除、付款这类会改数据的操作。
+1. 优先用项目已有的 Playwright。没有时运行 `{{cmd}} e2e-setup <项目名>`，在返回的独立目录写测试。
+2. 按用户操作组织步骤，用 `getByRole` 等定位元素并断言结果。用步骤名附上截图，失败时也保留现场。
 
 ```ts
-import { test, expect, type Page } from '@playwright/test';
-
-// 做完一步截一张图，图名就是步骤名（出错时也截，报告里能看到出错时的页面）
-async function step(page: Page, title: string, body: () => Promise<void>) {
-  await test.step(title, async () => {
-    try {
-      await body();
-    } finally {
-      const shot = await page.screenshot().catch(() => null);
-      if (shot) await test.info().attach(title, { body: shot, contentType: 'image/png' });
-    }
-  });
-}
-
-test('登录后进入控制台', async ({ page }) => {
-  await step(page, '打开登录页', async () => {
-    await page.goto('http://localhost:5173/login');
-    await expect(page.getByRole('heading', { name: '登录' })).toBeVisible();
-  });
-  await step(page, '输入账号密码并提交', async () => {
-    await page.getByLabel('邮箱').fill('demo@example.com');
-    await page.getByLabel('密码').fill('demo1234');
-    await page.getByRole('button', { name: '登录' }).click();
-  });
-  await step(page, '看到控制台首页', async () => {
-    await expect(page).toHaveURL(/dashboard/);
-  });
+await test.step('查看列表', async () => {
+  try {
+    await expect(page.getByRole('list')).toBeVisible();
+  } finally {
+    const shot = await page.screenshot().catch(() => null);
+    if (shot) await test.info().attach('查看列表', { body: shot, contentType: 'image/png' });
+  }
 });
 ```
 
-## 3. 运行
-
-- 公用工作区：在 e2e-setup 打印的文件夹里运行 `npx playwright test --project=mobile`（手机尺寸 390×844）。桌面网站用 `--project=desktop`（1440×900），两种都要就去掉 `--project`。结果写在同一文件夹的 results.json。
-- 项目自己的 Playwright：
-
-  ```bash
-  PLAYWRIGHT_JSON_OUTPUT_NAME="$HOME/.ccpulse/e2e/<项目名>-results.json" npx playwright test <测试文件> --reporter=list,json
-  ```
-
-- 没通过时，先分清是测试写错了还是功能真有问题：功能问题就修代码再跑，不要为了通过去改断言、删步骤。报错、截图和 trace 在 test-results 文件夹里。
-
-## 4. 发报告
+3. 独立目录运行 `npx playwright test --project=mobile`，桌面版选 `desktop`。项目内用 `--reporter=list,json` 并设置 `PLAYWRIGHT_JSON_OUTPUT_NAME` 指向结果文件。
+4. 核实失败原因，修复后重跑，保留有效断言。只发最终报告，文字说明通过和未通过的流程。
 
 ```bash
-{{cmd}} report <results.json 或它所在的文件夹> --title "登录流程"
+{{cmd}} report results.json --title "网页验收"
 ```
 
-- 自动排成适合手机看的图：一张总览（结论、通过几个、没通过的原因），每个用例一张按步骤排的截图，连同几行文字摘要发到当前会话；还会打印电脑上完整报告的位置。
-- 改了再测时只发最后一次的报告，调试过程中的不用发。
-- 不是用 @playwright/test 跑的（比如 Python 版 Playwright），把每步截图存成图片，写一个步骤清单交给 report：
+其他工具可用步骤清单，截图路径相对清单文件。失败时填 `error`。报告生成失败就用文字汇报，测完关闭自己启动的服务。
 
-  ```json
-  {"title": "登录流程", "tests": [
-    {"title": "登录后进入控制台", "status": "passed", "duration": 3200, "steps": [
-      {"title": "打开登录页", "screenshot": "shots/1.png"},
-      {"title": "看到控制台首页", "screenshot": "shots/2.png"}]}]}
-  ```
-
-  status 写 passed / failed / skipped，没通过的加 "error": "原因"；截图路径相对清单文件。
-
-## 5. 回复用户
-
-- 用一两句话说结论：测了哪些流程、结果如何、发现并修好了什么；还没通过的，说明原因和下一步。
-- 报告已经发到手机，回复里不用贴图片路径，也不用把报告内容再抄一遍。
-
-## 出问题时
-
-- e2e-setup 失败（没有 Node.js、下载失败）：说明原因，改用 tars-screenshots 技能的 shot 截图汇报，不要反复折腾。
-- Linux 上浏览器起不来、提示缺系统库：请用户运行 `sudo npx playwright install-deps chromium`，不要自己用 sudo；截图里中文显示成方框是缺中文字体（如 fonts-noto-cjk），同样请用户安装。
-- report 失败：把报错告诉用户，照常用文字汇报。
+```json
+{"tests":[{"title":"列表","status":"passed","steps":[{"title":"查看列表","screenshot":"list.png"}]}]}
+```
 """
 
 _SKILL_TODOS = """---
 name: tars-todos
-description: 待办分两种：你自己以后要接着做的事（这次做不完、要等条件满足、做到一半）用 todo 记下并随做随更新进度，用户能看到是哪个会话在处理、到哪一步了，做完或不用做了马上 todo done 关掉（不关的话用户那边越堆越多）；只有用户能做的事（注册账号、申请 AppID / Key、付款、在后台操作、提供密码）用 todo --user 提醒他，他可以现在处理或加入自己的待办。给出账号密码、密钥、服务器地址这类以后还要用的关键信息时，用 keyinfo 单独发给用户方便收藏。不要只在回复里写「以后记得……」。
+description: 在 Kiteline 记录跨会话待办、提醒用户处理必要事项，或收藏用户指定的信息。
 ---
 
-<!-- tars-todos v5 -->
+<!-- tars-todos v6 -->
 
-# 待办和关键信息：交给用户的 Kiteline
+# 待办和收藏
 
-用户在手机上的 Kiteline 里有「待办」和「收藏」。待办分两块：**你（agent）自己的待办**和**用户的待办**，别混在一起。
-
-## 你自己的待办（todo）
-
-你以后要接着做的事：这次做不完的、要等条件满足的（例：「Windows / Linux 端还没改，等测试虚拟机能开了再改」）、做到一半的。
-用户不用管，他只看是哪个会话在处理、做到哪一步了，所以**做的时候要随时更新**。
+只记录需要以后继续的工作。先查重，已有事项沿用原编号。用创建时返回的编号替换示例，进展有变化时更新，完成或取消及时关闭。
 
 ```bash
-{{cmd}} todo "Windows/Linux 客户端：读图缩略图、看大图左右滑" --detail "代码已写好未测，补丁在 docs/pending.patch；等测试虚拟机能开后应用并实测"
-# → 打印编号，如 t-3fa2c1，记住它
-{{cmd}} todo start t-3fa2c1 "开始做：先应用补丁"
-{{cmd}} todo progress t-3fa2c1 "补丁已应用，Win11 上实测通过，Linux 还在测"
-{{cmd}} todo done t-3fa2c1 "两端都实测通过，已装到测试机"
-{{cmd}} todo list            # 还没做完的：这个会话的在前，也列别的会话、别的电脑上记的
+{{cmd}} todo list
+{{cmd}} todo "验证桌面版" --detail "等测试机上线后复测登录流程"
+{{cmd}} todo start t-3fa2c1 "开始复测"
+{{cmd}} todo progress t-3fa2c1 "已验证登录，正在测试重连"
+{{cmd}} todo done t-3fa2c1 "登录和重连通过"
 ```
 
-- 标题一句话，`--detail` 写清楚背景、涉及的文件和命令、做到哪一步、怎么算做完——接手的可能是另一个会话，看不到这次的对话。
-- **做完一定要关**：做完马上 `todo done <编号> "结果"`；不用做了（需求取消、重复了、被别的会话做掉了）也用 done，说明里写原因。跟用户说「做完了」之前先 `todo list` 对一遍，这个会话名下其实已经做完的都关掉。发图、发报告时还有没关的，命令输出会提醒你。
-- 开始做一件事之前先 `todo list`：别的会话（包括别的电脑上的）可能已经记过同一件事——别重复记，用 `todo start <它的编号>` 接手；顺手做掉了别的会话记的事，也把它关掉。
-- 不要记：马上就要做的、已经做完的、可有可无的建议；同一件事不要重复记（记的时候有相近的会提示你）。
-
-## 只有用户能做的事（todo --user）
-
-需要用户亲自动手的（注册账号、申请 AppID / Key、付款、在网站后台操作、提供账号密码……）：
+只有用户能完成的事项用 `--user`。用户处理完或不再需要时关闭提醒，未完成的保留。等待期间继续其他工作。
 
 ```bash
-{{cmd}} todo --user "在微信开放平台申请小程序 AppID" --detail "网址、步骤；拿到后把 AppID 发给我"
-# → 打印提醒的编号，如 u-7c21e0，记住它
-{{cmd}} todo done u-7c21e0 "用户已在对话里给了 AppID"   # 事情解决了、不需要了：撤掉这条提醒
+{{cmd}} todo --user "确认发布范围" --detail "请确认是否包含测试渠道"
+{{cmd}} todo done u-7c21e0 "范围已确认"
+{{cmd}} keyinfo "项目文档" --field "地址=https://example.org/docs"
 ```
 
-- 用户会收到提醒，可以选「现在处理」或「加入待办」稍后处理；处理好后他会回到这个会话告诉你。
-- 在那之前别卡住：能先做的先做，用占位值的地方写清楚。
-- **提醒也要收尾**：用户常常没去点待办，而是直接在对话里配合处理了（给了你要的账号、说了一句「好了」、你自己确认已经搞定），
-  或者后来发现不需要他做了——这时马上 `todo done u-xxxxxx "原因"` 撤掉，不然那条提醒一直挂在他的待办里。
-  他回话之后、汇报「做完了」之前，都把自己发出去还挂着的提醒对一遍（`todo list` 末尾会列出来）；还没处理的别撤。
-
-## 关键信息（keyinfo）
-
-给出以后还要用的信息时（测试账号和密码、生成的密钥、服务器地址和端口、后台入口……），除了回复里提一句，再用 keyinfo 单独发一份，用户可以一键收藏、一键复制：
-
-```bash
-{{cmd}} keyinfo "测试环境管理员账号" --field "地址=https://staging.example.com/admin" --field "账号=admin@example.com" --secret "密码=Xy7#k2pQ" --note "只在测试环境用"
-```
-
-- 密码、令牌、私钥这类用 `--secret`（手机上默认遮住，点一下才显示）；其他用 `--field`；补充说明用 `--note`。
-- 只发用户需要知道的、你生成的或用户给你的信息；不要从用户电脑里翻找别的密码发出来。
+仅收藏用户指定的信息。不要查找、索取或自动发送密码、令牌、私钥或验证码。
 """
 
 _SKILL_TERMINAL = """---
 name: tars-terminal
-description: 要开终端窗口跑命令时（签名打包这类要桌面会话 / 登录钥匙串的、要让用户看着跑的长任务、交互式程序），不要 open -a Terminal、osascript 开终端、写 .command 双击，也不要在桌面上弹任何终端窗口：用 `{{cmd}} term run -- 命令`，命令在 Kiteline 里这个会话的终端面板新开一个标签跑，标签上写着在哪台设备上；要在另一台电脑上跑加 `--on 设备名`。
+description: 签名打包、交互程序或需要用户实时查看的命令使用 Kiteline 会话终端，避免弹出桌面窗口。
 ---
 
-<!-- tars-terminal v1 -->
+<!-- tars-terminal v2 -->
 
-# 在会话终端里跑命令
+# 会话终端
 
-用户在手机和电脑上的 Kiteline 里跟进好几个会话。你在桌面上另开终端窗口，用户既看不到是哪个会话开的，手机上也看不见；
-交给 Kiteline 跑，命令出现在**这个会话**的终端面板里（标签写着「Mac Studio · build.sh」这样的设备名和命令名），
-用户在手机、电脑上都能看实时输出、敲字、按 Ctrl+C；命令一结束终端就退出、标签自动收掉。
+普通命令照常运行。需要桌面会话或交互时，使用当前会话的终端标签。
 
 ```bash
-{{cmd}} term run -- bash ios/build.sh device                       # 在会话所在的电脑上跑，目录是当前目录
-{{cmd}} term run --title 打包 -- "make release && ls dist"          # 一个参数就整串交给 shell；--title 改标签名
-{{cmd}} term run --on mac --cwd ~/项目 -- bash ios/release.sh        # 到另一台电脑上跑（Kiteline 里来源的名字，或 mac / 本机）
-{{cmd}} term run --timeout 1800 -- npm run e2e                     # 超时停掉（退出码 124）
+{{cmd}} term run -- bash build.sh
+{{cmd}} term run --on mac --cwd ~/项目 --title 打包 -- bash ios/build.sh device
+{{cmd}} term run --timeout 1800 -- npm run e2e
 ```
 
-- 输出原样打回给你（去掉颜色），命令结束后带它的退出码退出：照常看输出、判断成败。
-- 退出码 125 = Kiteline 没接手（这台电脑上没在运行、设备名不对、那台没连上），原因写在输出里；这时才考虑别的办法。
-- 平常的命令照常在你自己的 Bash 里跑，**只有原本要开终端窗口的才用这个**。
-- 经 ssh 到另一台电脑上调这个命令时，带上会话：`ssh 主机 "KITELINE_SESSION=$CLAUDE_CODE_SESSION_ID {{cmd}} term run -- …"`，
-  不然标签不会出现在会话的终端面板里；能直接用 `--on` 的就别经 ssh。
+优先用 `--on` 指定设备。经 SSH 调用时传递 `KITELINE_SESSION=$CLAUDE_CODE_SESSION_ID`。退出码 124 表示超时，125 表示 Kiteline 未接手，其他按原命令判断。
 """
-
 
 _SKILL_BROWSER = """---
 name: kiteline-browser
-description: 要操作网页时（打开网页看效果、测网页功能、点按钮填表单、登录后台、抓网页内容、截网页图）一律用 Kiteline 的浏览器，不要自己另起浏览器（不要 playwright 的 launch()、不要 npx playwright open、不要自己开无界面 Chrome）。连固定入口 http://127.0.0.1:9339：agent-browser 用 `{{ab}} --session <会话> --cdp 9339 open 网址`，playwright-cli 用 `attach --cdp=http://127.0.0.1:9339`，脚本用 connectOverCDP；Playwright MCP 已经指到这里，直接用。用户在手机和电脑上能看到实时画面和你的每条指令；遇到登录、验证码、滑块用 `{{cmd}} browser ask --note "说明"` 请用户接管；网页报错用 `{{cmd}} browser logs` 看。要用 iOS 模拟器、安卓模拟器时先 `{{cmd}} device acquire --kind ios|android` 申请（Kiteline 排队、按内存调度、闲置自动关），不要自己 simctl boot / emulator -avd。
+description: 用 Kiteline 会话浏览器操作网页、查看报错或请用户接管登录。使用 iOS 或安卓模拟器前申请设备。
 ---
 
-<!-- kiteline-browser v2 -->
+<!-- kiteline-browser v3 -->
 
-# 用 Kiteline 的浏览器操作网页
+# 会话浏览器
 
-用户在手机和电脑上的 Kiteline 里跟进这个会话：你一用浏览器，会话里就浮出一个小窗口，实时显示你正在操作的网页和每条指令，
-用户可以放大看、可以接管（替你登录、过验证码）。你自己另起的浏览器用户看不到，还会多占几百 MB 内存，**所以不要自己开浏览器**。
-
-浏览器由 Kiteline 调度：每个会话一个（无界面的 Chrome / Edge），第一次连上时自动打开，空闲 10 分钟自动回收；
-登录状态存在硬盘上，回收后再用还在。电脑内存紧张、同时用浏览器的会话太多时会排队（命令会多等一会儿，不是出错）。
-
-## 首选 agent-browser（快、省 token）
+连接 `http://127.0.0.1:9339`，复用会话浏览器，避免另起实例。agent-browser 未安装时运行 `{{cmd}} browser setup`。每个任务用独立的 `--session`，页面变化后重新获取元素编号。
 
 ```bash
-AB={{ab}}                                   # 没有就先装：{{cmd}} browser setup（下载约 20 MB，装好打印路径）
-S="$CLAUDE_CODE_SESSION_ID"                 # 不是 Claude Code 的话，换成这个任务独有的短名字
-$AB --session "$S" --cdp 9339 open https://example.com
-$AB --session "$S" --cdp 9339 snapshot -i          # 网页压成短文本，可操作的元素编号 @e1、@e2……
-$AB --session "$S" --cdp 9339 click @e3
-$AB --session "$S" --cdp 9339 fill @e5 "hello"
-$AB --session "$S" --cdp 9339 press Enter
-$AB --session "$S" --cdp 9339 screenshot /tmp/page.png
+S="${CLAUDE_CODE_SESSION_ID:-kiteline-$}"
+{{ab}} --session "$S" --cdp 9339 open https://example.com
+{{ab}} --session "$S" --cdp 9339 snapshot -i
+{{ab}} --session "$S" --cdp 9339 click @e3
+{{cmd}} browser logs
+{{cmd}} browser ask --note "请完成登录后点交还"
+{{cmd}} browser close
 ```
 
-- `--cdp 9339` 连 Kiteline 的固定入口，Kiteline 自己认出是哪个会话、接到这个会话的浏览器上。**`--session` 一定要带**：
-  不带的话几个会话共用 agent-browser 的同一个后台，会操作到别的会话的浏览器。
-- 操作完、网页变了要重新 `snapshot -i` 拿新编号。更多命令看 `$AB --help`。
+登录、验证码或付款确认由用户接管，交还后再继续。Playwright MCP 可直接使用，脚本用 `chromium.connectOverCDP('http://127.0.0.1:9339')` 和已有的 context。连接失败先查 `{{cmd}} browser status`。
 
-## 其他写法
+## 模拟器
 
-- playwright-cli：`playwright-cli attach --cdp=http://127.0.0.1:9339`，之后照常用它的命令。
-- 自己写 Playwright 脚本：`const browser = await chromium.connectOverCDP('http://127.0.0.1:9339'); const context = browser.contexts()[0];`
-  （Python：`p.chromium.connect_over_cdp("http://127.0.0.1:9339")`），用已有的 context 开页面，**不要 `chromium.launch()`**。
-- Playwright MCP（`mcp__playwright__*` 工具）：Kiteline 已经让它连到这个浏览器了，直接用。
-- chrome-devtools-mcp：启动参数里带 `--browserUrl http://127.0.0.1:9339`。
-
-## 遇到要人来做的：请用户接管
-
-登录（尤其要短信、扫码、二次验证）、验证码、滑块、付款确认这类你过不去或不该替用户做的，不要硬试：
+先查可用设备，按需申请，排队时等待。复用现有机型，避免自行创建或启动。只操作返回的 `id`，用完交还。
 
 ```bash
-{{cmd}} browser ask --note "请登录 GitHub，登好后点交还"
+{{cmd}} device fleet
+{{cmd}} device acquire --kind ios
+{{cmd}} device release
 ```
 
-用户手机上会收到提醒，在实时画面里自己操作，点「交还」后这条命令返回（带着用户的留言），你接着做。默认最多等 15 分钟（`--timeout 秒`）。
-
-## 网页报错：看控制台和网络
-
-```bash
-{{cmd}} browser logs          # 当前这一页的控制台报错、网页异常、失败的网络请求（4xx/5xx、连不上）
-{{cmd}} browser logs --all    # 最近 200 条（跨页面）
-```
-
-改完前端、点完按钮没反应时先看一眼，比截图猜快。要更深入（性能录制、看某个请求的详细内容）可以用 chrome-devtools-mcp 连同一个浏览器（见上）。
-
-## iOS 模拟器、安卓模拟器：经 Kiteline 申请
-
-模拟器很吃内存（iOS 约 1.5 GB、安卓约 3 GB），由 Kiteline 统一调度：同时开着的有上限，满了或内存不够会**排队**（命令会等，不是出错），
-闲置、会话结束会自动关。**不要自己 `xcrun simctl boot`、`emulator -avd` 开新的**。
-**不要新建模拟器（`simctl create`、新 AVD），也不要给项目单独建一台**：不同项目的 App 可以装在同一台模拟器上，互不影响。
-要哪种机型就用 `--model` 按机型要，Kiteline 会把同机型里已有的那一台给你（各项目共用，被占着就排队等）；
-只有必须是某一台（上面有别处拿不到的数据）时才用 `--name`。
-
-```bash
-D=$({{cmd}} device acquire --kind ios)       # 或 --kind android；要别的机型加 --model ipad / --model "iPhone 18 Pro Max"（按机型复用已有的）
-echo "$D"                                      # {"kind": "ios", "id": "<UDID 或 emulator-5556>", "name": …}
-ID=$(echo "$D" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
-xcrun simctl install "$ID" Build/App.app && xcrun simctl launch "$ID" com.example.app     # iOS
-adb -s "$ID" install app.apk && adb -s "$ID" shell am start -n com.example/.MainActivity  # 安卓
-{{cmd}} device release                         # 用完了交还（不还也会在 30 分钟没用后自动收回）
-```
-
-- 用户在手机和电脑上的会话小窗里能看到模拟器的实时画面、能接管（安卓直接能点；iOS 要这台电脑装了 AXe）。
-- 点、滑、截屏、读界面元素推荐用成熟的工具：mobile-mcp（iOS + 安卓）、XcodeBuildMCP / AXe（iOS）、adb（安卓），
-  操作的都是你申请到的那台（用上面的 id）。
-- `{{cmd}} device status` 看开着哪几台、谁在用、上限和排队；`{{cmd}} device list` 看有哪些能用。
-- `{{cmd}} device fleet` 看 Kiteline 连着的**每台电脑**上有什么：浏览器和版本、各个模拟器和系统版本、开没开、谁在用、用过几次、现在还能不能再开一台（`canOpen`）。**这台电脑上没有要用的模拟器时，先看这个：别的电脑上已经有的，就到那台去用（`host` 是它的 ssh 地址，在那台上同样 `device acquire`），不要在这台另装 Xcode / Android SDK / 系统镜像。** 几台电脑都有时，用 `prefer.ios` / `prefer.android` 指的那台：它是有这类模拟器、还能再开的电脑里剩余性能最多的（`spare` = 可用内存 × CPU 空闲比例，清单也按它从多到少排）；`prefer` 里 `canOpen` 是 false 表示每台都满了，到那台排队。
-
-## 其他
-
-- 用完了可以 `{{cmd}} browser close` 马上释放；不关也会自动回收。
-- `{{cmd}} browser status` 看这台电脑上开着几个浏览器、各占多少内存。
-- 连 9339 连不上（Kiteline 没在这台电脑上运行）时才考虑别的办法。
+安卓用 `--kind android`。按机型加 `--model`，指定某台已有设备用 `--name`。本机缺设备时优先使用已有设备的电脑。
 """
-
 
 _SKILL_STAGES = """---
 name: tars-stages
-description: 做任务时报告进度阶段。用户在手机和电脑上的 Kiteline 里同时看好几个会话，每个会话名下显示做到哪一步（如「2/4 开发中」「iPhone · 3/4 测试中」）。接到要动手的任务先按这件事实际怎么做规划步骤：`{{cmd}} stage --steps "复现,定位,修复,验证,汇报"`（分几个端、几个模块的再加 --parts "Mac,iPhone,Windows/Linux"）；进入每一步时 `{{cmd}} stage <第几步> [--part 哪部分] --note "在做什么"`；做完 `{{cmd}} stage done`。
+description: 多步骤任务切换阶段时用 `{{cmd}} stage <第几步>` 更新 Kiteline 进度。简短问答跳过。
 ---
 
-<!-- tars-stages v3 -->
+<!-- tars-stages v4 -->
 
-# 报告任务阶段
+# 任务进度
 
-用户常同时开着好几个会话，在 Kiteline 的会话列表里看哪几个在工作、各到哪一步：「正在工作」前面显示「2/4 开发中」这样的标识，对话页上有任务进展。
-没规划的任务只按你调用的工具粗略推断成默认四步（读代码 → 调研，改文件 → 开发，跑测试 → 测试，发图、提交、安装、部署 → 汇报 / 发布），只进不退。
-**你规划过步骤的任务不做推断，只认你报的**：规划完不报，列表会一直停在第 1 步；报一次停一次，所以每进入一步都要报。
-
-## 1. 开始任务：按这件事实际怎么做规划步骤
-
-步骤照这次任务真实的做法来，不是固定的四步。步骤名用户一眼看得懂（2～5 个字），一般 3～6 步：
+按实际流程规划。规划后从第一步开始，只在阶段变化时更新，完成后收尾。继续同一任务时用 `stage show` 查看进度，换任务再重新规划。
 
 ```bash
-{{cmd}} stage --steps "复现,定位,修复,验证,汇报"            # 修 bug
-{{cmd}} stage --steps "调研了解,方案设计,开发中,测试中,发布中"   # 新功能
-{{cmd}} stage --steps "调研了解,汇报"                        # 只是查清楚一个问题
-{{cmd}} stage --steps default                                # 默认流程：这个项目记过流程就用它，否则是调研了解 / 开发中 / 测试中 / 汇报中
+{{cmd}} stage --steps "复现,定位,修复,验证"
+{{cmd}} stage 2 --note "检查消息投递"
+{{cmd}} stage 修复
+{{cmd}} stage 4
+{{cmd}} stage done
 ```
 
-- 一两句话就能答完的问题不用规划、不用报。
-- 规划完列表显示第 1 步；接着做第 2 步时 `stage 2`，依次往下，**每一步都要报**。
-- 规划在这个会话里一直有效，用户中途回「继续」也接着算；换了一件事就重新 `--steps`。
-
-## 2. 分几个端、几个模块做的：分部分
-
-每部分各走一遍上面的步骤，列表显示成「●●○ iPhone · 2/4 开发中」（圆点是各部分的完成情况）：
-
-```bash
-{{cmd}} stage --steps "开发,测试,安装" --parts "Mac,iPhone,Windows/Linux"
-{{cmd}} stage 1 --part Mac --note "侧栏加标识"
-{{cmd}} stage 测试 --part Mac
-{{cmd}} stage done --part Mac                 # 这部分做完了
-{{cmd}} stage 开发 --part iPhone              # 接着做下一部分
-```
-
-- 各部分都要的公共工作（比如先改共用的后台）可以单列一部分，如 --parts "公共,Mac,iPhone"。
-- 同时推进几部分时，报的是你此刻在做的那部分；某部分卡住等条件（比如等测试机）就先做别的部分，回头再接着报。
-
-## 3. 进入每一步时报一下，做完收尾
-
-```bash
-{{cmd}} stage 2 --note "改登录页和接口"      # 写序号或步骤名都行
-{{cmd}} stage 修复 --note "边界条件"          # 验证时发现问题回去改：报回那一步
-{{cmd}} stage show                            # 看现在的规划、做到哪
-{{cmd}} stage done                            # 整个任务做完（分了部分的用 done --part 一部分一部分关，或 done --all）
-```
-
-- 只报阶段变化，不用每个命令都报；`--note` 几个字说清在做什么（列表里放不下长句）。
-- 改代码、编译、跑测试反复穿插是一步里的事，不用来回报；真的回到前面某一步（比如验证发现方案要改）才报回去。
-- 发图、记待办时如果命令输出提醒「列表上还停在第几步」，说明你很久没报了，按实际补报。
-- 默认四步时写「发布」显示成「发布中」，写「汇报」显示「汇报中」。
-
-## 4. 用户和你约定了固定流程
-
-用户说「我们的流程是……」或者这个项目一向这么做：加 `--remember` 记成这个项目的默认流程，以后开始任务时 `stage --steps default` 就用它。
-
-```bash
-{{cmd}} stage --steps "需求确认,开发,自测,评审,上线" --remember
-{{cmd}} stage --steps default --remember      # 这个项目恢复默认四步
-```
+多个模块分别推进时，规划加 `--parts "电脑,手机"`，更新及完成时加 `--part 手机`，全部完成可用 `stage done --all`。用户明确要求记住流程时加 `--remember`，以后用 `stage --steps default`。
 """
 
-# 各平台截桌面怎么截（截图技能里那一句）
 _SKILL_SCREEN = {
     "mac": "macOS 上截桌面或某个窗口：`screencapture -x /tmp/s.png`（需要屏幕录制权限），再用 send-image 发。",
     "windows": "Windows 上截整个屏幕：在 PowerShell 里用 `Add-Type -AssemblyName System.Windows.Forms,System.Drawing` 后把 "
@@ -4632,7 +4447,7 @@ _SKILL_SCREEN = {
 }
 
 SKILLS_BUILTIN = {
-    "version": "1.0.7",   # 整份数据的版本（同插件版本号）：下发的技能包版本更高才换
+    "version": "1.0.8",   # 整份数据的版本（同插件版本号）：下发的技能包版本更高才换
     # 各家 agent 读技能的目录（当前用户的）；when：这个目录在，说明这台电脑装了这家；unless：这个在就不用另装（别家已经读到）
     "targets": [
         {"agent": "claude-code", "dir": "~/.claude/skills", "when": "~/.claude"},          # OpenCode 也读这里
@@ -4855,7 +4670,7 @@ def _skill_path(text):
         return None
     homes = {"CODEX_HOME": os.environ.get("CODEX_HOME") or os.path.join(HOME, ".codex"), "DSH_HOME": DSH_HOME}
     text = re.sub(r"\$(\w+)|\$\{(\w+)\}", lambda m: homes.get(m.group(1) or m.group(2)) or os.environ.get(m.group(1) or m.group(2)) or m.group(0), text)
-    return os.path.expanduser(text)
+    return os.path.normpath(os.path.expanduser(text))
 
 
 def self_command():
@@ -4891,13 +4706,41 @@ def render_skill(skill):
 def skill_targets(data):
     """这台电脑上要装技能的目录：[(agent, 目录)]，同一个目录只出现一次"""
     out = []
+    seen = set()
     for target in data.get("targets") or []:
         if not isinstance(target, dict):
             continue
         when, unless, folder = _skill_path(target.get("when")), _skill_path(target.get("unless")), _skill_path(target.get("dir"))
-        if folder and when and os.path.exists(when) and not (unless and os.path.exists(unless)) and folder not in [f for _, f in out]:
+        if not folder or not when or not os.path.exists(when) or (unless and os.path.exists(unless)):
+            continue
+        key = os.path.normcase(os.path.abspath(folder))
+        if key not in seen:
+            seen.add(key)
             out.append((str(target.get("agent") or ""), folder))
     return out
+
+
+def _write_skill_file(path, text):
+    """多台电脑可能同时同步到同一目录，各自使用独立临时文件。"""
+    folder = os.path.dirname(path)
+    os.makedirs(folder, exist_ok=True)
+    tmp = tempfile.NamedTemporaryFile(dir=folder, mode="w", encoding="utf-8", newline="\n", delete=False)
+    try:
+        with tmp:
+            tmp.write(text)
+        replace_file(tmp.name, path)
+    finally:
+        if os.path.exists(tmp.name):
+            os.remove(tmp.name)
+
+
+def _remove_skill_file(path):
+    """只移除自己写的说明，保留用户放在同目录的脚本和参考资料。"""
+    os.remove(path)
+    try:
+        os.rmdir(os.path.dirname(path))
+    except OSError:
+        pass  # 目录非空
 
 
 def sync_skills(enabled=None, data=None):
@@ -4913,27 +4756,33 @@ def sync_skills(enabled=None, data=None):
         for skill in skills:
             folder = os.path.join(root, skill["name"])
             path = os.path.join(folder, "SKILL.md")
-            current = read_text(path)
             try:
+                if os.path.islink(folder) or os.path.islink(path):
+                    continue
+                current = read_text(path)
+                if os.path.lexists(path) and (not current or skill["marker"] not in current):
+                    continue  # 用户或其他插件有同名技能，开关两侧都不接管
                 if skill.get("id") in enabled:
                     text = render_skill(skill)
                     if current != text:
-                        os.makedirs(folder, exist_ok=True)
-                        with open(path + ".tmp", "w", encoding="utf-8", newline="\n") as handle:
-                            handle.write(text)
-                        replace_file(path + ".tmp", path)
+                        _write_skill_file(path, text)
                         result["installed"].append(path)
                 elif current and skill["marker"] in current:
-                    shutil.rmtree(folder, ignore_errors=True)
+                    _remove_skill_file(path)
                     result["removed"].append(path)
             except OSError as exc:
                 log("装技能 %s 到 %s 失败：%s" % (skill["name"], root, exc))
         for old in data.get("legacy") or []:
             folder = os.path.join(root, str(old.get("name") or ""))
-            current = read_text(os.path.join(folder, "SKILL.md"))
-            if old.get("name") and current and str(old.get("marker") or "") in current:
-                shutil.rmtree(folder, ignore_errors=True)
-                result["removed"].append(folder)
+            path = os.path.join(folder, "SKILL.md")
+            if not old.get("name") or not old.get("marker") or os.path.islink(folder) or os.path.islink(path):
+                continue
+            if old["marker"] in (read_text(path) or ""):
+                try:
+                    _remove_skill_file(path)
+                    result["removed"].append(folder)
+                except OSError as exc:
+                    log("移除旧技能 %s 失败：%s" % (folder, exc))
     try:
         sync_browser_env("browser" in enabled)   # Playwright MCP 连 Kiteline 的浏览器（跟着浏览器技能开关）
     except Exception as exc:
@@ -11786,7 +11635,79 @@ def project_overview(limit=40, since=None, extra=None):
     with ThreadPoolExecutor(max_workers=8) as pool:
         for project, info in zip(targets, pool.map(lambda p: quick_git(p["cwd"]), targets)):
             project["git"] = info
+        for project, pid in zip(targets, pool.map(lambda p: project_id(p["cwd"]), targets)):
+            if pid:
+                project["projectId"] = pid
     return projects
+
+
+PROJECT_ID_FILE = os.path.join(".kiteline", "project.json")
+
+
+def project_id(cwd, create=True):
+    """项目的唯一 id：项目目录下 .kiteline/project.json 里的 id，没有就生成一个写进去（12-20）。
+    同一个文件夹经 sshfs / gvfs / 网络盘挂到几台电脑、挂载路径各不相同时，各台电脑读到的是同一个文件、同一个 id，
+    电脑端据此把它们合成一个项目（不再只靠比路径末尾）。是 git 仓库的，把 .kiteline/ 写进 .git/info/exclude，git status 里不冒出来；
+    各自 clone 的两份各生成各的 id，不会被认成同一份。home、根目录不写；写不进去（只读、没权限）就不报 id"""
+    if not isinstance(cwd, str) or not is_abs_path(cwd):
+        return None
+    root = cwd.rstrip("/\\") or cwd
+    if root in ("/", HOME.rstrip("/\\")) or re.fullmatch(r"[A-Za-z]:", root):
+        return None
+    path = os.path.join(root, PROJECT_ID_FILE)
+    # 隔着两层网络挂载（sshfs 里再套 gvfs）读，偶尔会冒一次「Operation not permitted」，马上再读就好（12-21 实测）：
+    # 一次读不到就当没有 id，接力会找不到目录。文件不存在是确定的，不重试
+    for attempt in range(4):
+        try:
+            with open(path, encoding="utf-8") as handle:
+                pid = (json.load(handle) or {}).get("id")
+            if isinstance(pid, str) and re.fullmatch(r"[A-Za-z0-9_-]{8,64}", pid):
+                return pid
+            break
+        except (FileNotFoundError, NotADirectoryError, AttributeError):
+            break
+        except (OSError, ValueError):
+            if attempt < 3:
+                time.sleep(0.3)
+    if not create or not os.path.isdir(root):
+        return None
+    pid = uuid_hex()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        # 'x'：几台电脑同时给同一个文件夹生成时只有一个写得进，别的读它写的那个
+        with open(path, "x", encoding="utf-8") as handle:
+            json.dump({"id": pid, "note": "Kiteline project id: the same folder mounted on several computers is one project"}, handle)
+    except FileExistsError:
+        return project_id(cwd, create=False)
+    except OSError:
+        return None
+    _exclude_kiteline(root)
+    return pid
+
+
+def uuid_hex():
+    return hashlib.sha1(os.urandom(32)).hexdigest()[:24]
+
+
+def _exclude_kiteline(root):
+    """git 仓库：.kiteline/ 写进 .git/info/exclude（只在本仓库生效，不改用户的 .gitignore）"""
+    info = os.path.join(root, ".git", "info")
+    if not os.path.isdir(os.path.join(root, ".git")):
+        return
+    exclude = os.path.join(info, "exclude")
+    try:
+        try:
+            with open(exclude, encoding="utf-8") as handle:
+                text = handle.read()
+        except FileNotFoundError:
+            text = ""
+        if any(line.strip() in (".kiteline", ".kiteline/", "/.kiteline", "/.kiteline/") for line in text.splitlines()):
+            return
+        os.makedirs(info, exist_ok=True)
+        with open(exclude, "a", encoding="utf-8") as handle:
+            handle.write(("" if not text or text.endswith("\n") else "\n") + "/.kiteline/\n")
+    except OSError:
+        pass
 
 
 def repo_info(cwd):
@@ -15910,6 +15831,14 @@ def codex_tool(name, args):
         if isinstance(args.get("workdir"), str):
             out["cwd"] = args["workdir"]
         return "Bash", out
+    if name == "exec" and isinstance(args.get("input"), str):
+        # Codex 的脚本模式（0.179）：模型写一段 JS，里面用 tools.exec_command 跑命令。把命令解析出来，显示成「运行命令」
+        # （原来整段只显示一个「exec」，看不出在做什么，12-22 用户）
+        commands, reason = codex_exec_commands(args["input"])
+        out = {"command": "\n".join(commands) if commands else codex_script_brief(args["input"])}
+        if reason:
+            out["description"] = reason
+        return "Bash", out
     if name == "apply_patch":
         return patch_tool(args.get("input") or args.get("patch") or "")
     if name == "update_plan":
@@ -15933,10 +15862,61 @@ def codex_tool(name, args):
     return name or "tool", args
 
 
+def _js_string(text, start):
+    """text[start] 是引号（' " `）：读出这个 JS 字符串字面量 → (内容, 结束位置)；读不完回 (None, start)"""
+    quote, i, out = text[start], start + 1, []
+    while i < len(text):
+        ch = text[i]
+        if ch == "\\" and i + 1 < len(text):
+            nxt = text[i + 1]
+            out.append({"n": "\n", "t": "\t", "r": ""}.get(nxt, nxt))
+            i += 2
+            continue
+        if ch == quote:
+            return "".join(out), i + 1
+        out.append(ch)
+        i += 1
+    return None, start
+
+
+def codex_exec_commands(script):
+    """脚本模式的 JS 里要跑的命令：tools.exec_command({cmd: "…"})、包一层的 eval(load(…))("…")；还有说明（justification）"""
+    commands, reason, pos = [], None, 0
+    pattern = re.compile(r"""(?:\bcmd\s*:\s*|\)\s*\(\s*)(?:String\.raw\s*)?(['"`])""")
+    while True:
+        match = pattern.search(script, pos)
+        if not match:
+            break
+        value, end = _js_string(script, match.end() - 1)
+        if value is None:
+            break
+        pos = end   # 从字符串后面接着找：命令里面的「)(」不算
+        if value.strip() and "${" not in value[:2]:
+            commands.append(value.strip())
+    hit = re.search(r"""\bjustification\s*:\s*(['"`])""", script)
+    if hit:
+        reason, _ = _js_string(script, hit.end() - 1)
+    return commands, reason
+
+
+def codex_script_brief(script):
+    """解析不出命令的脚本：第一行有内容的代码"""
+    line = next((line.strip() for line in script.splitlines() if line.strip() and not line.strip().startswith("//")), "")
+    return line[:200] or "运行脚本"
+
+
 # Codex 往对话里塞的上下文（环境、说明、技能），不是用户说的话
 CODEX_CONTEXT_TAGS = ("environment_context", "user_instructions", "permissions instructions", "skills_instructions",
                       "apps_instructions", "collaboration_mode", "user_shell_command", "subagent_notification",
                       "INSTRUCTIONS", "personality_spec")
+
+
+def _codex_raw_text(output):
+    if isinstance(output, list):
+        return "\n".join(part.get("text") for part in output if isinstance(part, dict) and isinstance(part.get("text"), str)), False
+    if isinstance(output, dict):
+        return output.get("content") if isinstance(output.get("content"), str) else "", False
+    return (output if isinstance(output, str) else ""), False
 
 
 def _codex_output(output):
@@ -15950,6 +15930,11 @@ def _codex_output(output):
     else:
         text = output if isinstance(output, str) else ""
         failed = False
+    head = re.match(r"Script (completed|failed|running with cell ID \S+)\nWall time [^\n]*\nOutput:\n?", text)
+    if head:
+        # 脚本模式的输出头：「Script completed / Wall time / Output:」；失败的算出错
+        failed = failed or head.group(1) == "failed"
+        text = text[head.end():]
     match = re.search(r"Process exited with code (-?\d+)", text[:400])
     if match:
         failed = failed or match.group(1) != "0"
@@ -15993,12 +15978,34 @@ def _codex_texts(value):
     return ""
 
 
+def _codex_attachments(text):
+    """后台终端把图片路径接在正文末尾（CodexPlugin._send_message），旧记录也要还原为图片。"""
+    if ATTACH_PREFIX not in text:
+        return text, []
+    # 只拆末尾由 put_file 生成的路径。按标记切，允许用户目录含空格；仍由 split_attachments 校验真实路径。
+    parts = text.split(ATTACH_PREFIX)
+    pattern = re.escape(os.path.join(INBOX_DIR, "")) + r"\d{8}[/\\]\d{6}-[0-9a-f]{6}-[\w.-]+"
+    inline = []
+    while len(parts) > 1 and re.fullmatch(pattern, parts[-1].rstrip()):
+        _, refs = split_attachments(ATTACH_PREFIX + parts[-1])
+        if not refs:
+            break
+        inline.append(refs[0])
+        parts.pop()
+    if not inline:
+        return split_attachments(text)
+    body = ATTACH_PREFIX.join(parts)
+    # 无正文时发送端自动补这句，用户自己写的同一句与标记之间还会有空格。
+    cleaned, attached = split_attachments("" if body == "请查看我发来的图片：" else body.rstrip())
+    return cleaned, attached + inline[::-1]
+
+
 def codex_completed_items(item, base, items):
     """Codex 0.166 起 rollout 里的 event_msg/item_completed（GitHub issue #3）：有的版本、形态只记这种，不记 response_item。
     和 response_item 重复的那份由 codex_dedup_normalizer 按「文件里先出现的为准」去掉"""
     kind = item.get("type")
     if kind == "UserMessage":
-        text, attached = split_attachments(_codex_texts(item.get("content")).strip())
+        text, attached = _codex_attachments(_codex_texts(item.get("content")).strip())
         if not text and not attached:
             return []
         text, truncated = clip(text, USER_TEXT_MAX)
@@ -16020,6 +16027,8 @@ def codex_completed_items(item, base, items):
         thought = (_codex_texts(item.get("summary_text")) or _codex_texts(item.get("summary"))
                    or _codex_texts(item.get("raw_content")) or _codex_texts(item.get("content"))).strip()
         items.append(dict(base(), t="thinking", text=clip(thought, ASSISTANT_TEXT_MAX)[0]))
+    elif kind == "CommandExecution" and str(item.get("id") or "").startswith("exec-"):
+        pass   # 脚本模式里跑的命令：脚本那一行（custom_tool_call exec）已经显示成这条命令了
     elif kind == "CommandExecution":
         tool, tool_input = codex_tool("exec_command", {"cmd": item.get("command")})
         if isinstance(item.get("cwd"), str):
@@ -16119,6 +16128,17 @@ class CodexDedup:
 
     def __init__(self, path):
         self.path, self.scanned, self.first, self.lock = path, 0, {}, threading.Lock()
+        # 脚本模式：跑得久的脚本先回「Script running with cell ID N」，之后模型用 wait(cell_id) 等结果。
+        # cells：cell → 脚本的 call_id；waits：wait 的 call_id → cell
+        self.cells, self.waits = {}, {}
+
+    def cell_owner(self, call_id, upto):
+        """wait 这次调用等的是哪个脚本（它的 call_id）；不是 wait 回 None"""
+        with self.lock:
+            if upto >= self.scanned:
+                self._scan()
+            cell = self.waits.get(call_id)
+            return self.cells.get(cell) if cell else None
 
     def first_offset(self, key, upto):
         with self.lock:
@@ -16132,7 +16152,7 @@ class CodexDedup:
         except OSError:
             return
         if size < self.scanned:
-            self.scanned, self.first = 0, {}
+            self.scanned, self.first, self.cells, self.waits = 0, {}, {}, {}
         try:
             with open(self.path, "rb") as handle:
                 handle.seek(self.scanned)
@@ -16149,8 +16169,23 @@ class CodexDedup:
             if b'"item_completed"' not in raw and not (b'"response_item"' in raw and (
                     b'"message"' in raw[:400] or b'call' in raw[:400] or b'"reasoning"' in raw[:400])):
                 continue
-            for key in codex_line_keys(parse_line(raw)):
+            entry = parse_line(raw)
+            for key in codex_line_keys(entry):
                 self.first.setdefault(key, offset)
+            if b'"wait"' in raw[:600] or b"cell ID" in raw[:600]:
+                payload = (entry or {}).get("payload") if isinstance((entry or {}).get("payload"), dict) else {}
+                if payload.get("type") == "function_call" and payload.get("name") == "wait":
+                    try:
+                        cell = str(json.loads(payload.get("arguments") or "{}").get("cell_id"))
+                    except (ValueError, AttributeError):
+                        cell = None
+                    if cell and payload.get("call_id"):
+                        self.waits[payload["call_id"]] = cell
+                elif payload.get("type") in ("custom_tool_call_output", "function_call_output"):
+                    text, _ = _codex_raw_text(payload.get("output"))
+                    hit = re.match(r"Script running with cell ID (\S+)", text)
+                    if hit and payload.get("call_id") and hit.group(1) not in self.cells:
+                        self.cells[hit.group(1)] = payload["call_id"]
         self.scanned = cursor
 
 
@@ -16173,6 +16208,19 @@ def codex_dedup_normalizer(path):
         items = normalize_codex_line(offset, entry)
         if not items:
             return items
+        payload = entry.get("payload") if isinstance(entry, dict) and isinstance(entry.get("payload"), dict) else {}
+        ptype = payload.get("type")
+        if ptype == "function_call" and payload.get("name") == "wait":
+            return []   # 等脚本的结果：不单独占一行，结果并到那个脚本上（下面）
+        if ptype in ("custom_tool_call_output", "function_call_output"):
+            raw, _ = _codex_raw_text(payload.get("output"))
+            if raw.startswith("Script running with cell ID"):
+                return []   # 还在跑：脚本那一行照旧显示在跑，等 wait 拿到结果
+            owner = dedup.cell_owner(payload.get("call_id"), offset)
+            if owner:
+                return [dict(item, toolId=owner) for item in items if item.get("t") == "result"]
+            if payload.get("call_id") in dedup.waits:
+                return []   # 等的那个脚本找不到：不留没头的结果
         keys = codex_line_keys(entry)
         if not keys:
             return items
@@ -16242,7 +16290,7 @@ def normalize_codex_line(offset, entry):
                     url = block.get("image_url") if isinstance(block.get("image_url"), str) else ""
                     mime = url[5:url.find(";")] if url.startswith("data:") and ";" in url else "image/png"
                     images.append({"ref": "%d.%d" % (offset, index), "mime": mime})
-            text, attached = split_attachments("\n\n".join(texts))
+            text, attached = _codex_attachments("\n\n".join(texts))
             if text or images or attached:
                 text, truncated = clip(text, USER_TEXT_MAX)
                 item = dict(base(), t="user", text=text)
@@ -16307,7 +16355,15 @@ def normalize_codex_line(offset, entry):
 def codex_media(path, ref):
     """rollout 里用户发的图（data URL）→ {"mime", "data"}"""
     offset_text, _, index_text = ref.partition(".")
-    entry = parse_line(read_line_at(path, int(offset_text)) or b"") or {}
+    offset = int(offset_text)
+    if offset < 0:
+        for parent, cutoff, shift in codex_history_bases(path):
+            if shift <= offset < shift + cutoff:
+                path, offset = parent, offset - shift
+                break
+        else:
+            raise RuntimeError("图片不存在：%s" % ref)
+    entry = parse_line(read_line_at(path, offset) or b"") or {}
     blocks = ((entry.get("payload") or {}).get("content")) or []
     block = blocks[int(index_text)] if int(index_text) < len(blocks) else {}
     url = block.get("image_url") if isinstance(block, dict) else None
@@ -16362,6 +16418,10 @@ def scan_codex_rollout(path):
                 calls.pop(item.get("toolId"), None)
             elif item["t"] == "user" and result["firstUser"] is None:
                 result["firstUser"] = item.get("text")
+    if not result["firstUser"] and not start and b'"history_base"' in lines[0]:
+        # 副本还没说过话时，用继承的提问做标题，避免只显示会话编号。
+        inherited, _, _ = codex_history(path, None, 30)
+        result["firstUser"] = next((i.get("text") for i in inherited if i["t"] == "user"), None)
     if calls:
         last = list(calls.values())[-1]
         result["pendingTool"], result["pendingBrief"], result["pendingId"] = last["name"], last.get("brief"), last.get("toolId")
@@ -16665,7 +16725,8 @@ class CodexLink:
 
     # --- 手机上的操作 ---
 
-    def send(self, thread_id, text, images):
+    def send(self, thread_id, text, images, overrides=None):
+        """overrides：turn/start 的覆盖项（各端切的模型、思考强度、权限模式，见 CodexPlugin.tune）；插进正在进行的一轮时带不了"""
         self.ensure_subscribed(thread_id)
         content = [{"type": "text", "text": text}] if text else []
         content += [{"type": "localImage", "path": path} for path in images]
@@ -16679,7 +16740,7 @@ class CodexLink:
                 # 正在干活：插进这一轮（Codex 终端里在工作时打字也是这样）
                 self.call("turn/steer", {"threadId": thread_id, "expectedTurnId": turn_id, "input": content})
                 return "已加入正在进行的这一轮"
-        self.call("turn/start", {"threadId": thread_id, "input": content})
+        self.call("turn/start", dict(overrides or {}, threadId=thread_id, input=content))
         return "已发送"
 
     def key(self, thread_id, key):
@@ -17102,6 +17163,82 @@ def codex_ipc_socket():
     return fallback if os.path.lexists(fallback) else None
 
 
+def codex_history_bases(path):
+    """新版 fork 只存分叉点。逐层返回原记录、截止字节和相对副本的偏移。"""
+    seen = {os.path.realpath(path)}
+    shift = 0
+    for _ in range(32):
+        try:
+            with open(path, "rb") as handle:
+                meta = json.loads(handle.readline(4 << 20))
+            if not isinstance(meta, dict) or meta.get("type") != "session_meta":
+                return
+            p = meta.get("payload")
+            base = p.get("history_base") if isinstance(p, dict) else None
+            if not isinstance(base, dict) or p.get("history_mode") != "paginated":
+                return
+            sid, end = base.get("thread_id"), base.get("end_byte_offset")
+            if (not isinstance(sid, str) or not _UUID_RE.fullmatch(sid) or sid != p.get("forked_from_id")
+                    or type(end) is not int or end <= 0):
+                return
+            db_path = codex_state_db()
+            if not db_path:
+                return
+            db = sqlite_ro(db_path)
+            try:
+                row = db.execute("SELECT rollout_path FROM threads WHERE id=?", (sid,)).fetchone()
+            finally:
+                db.close()
+            if not row or not row[0]:
+                return
+            path = os.path.realpath(row[0])
+            if path in seen or not any(path.startswith(os.path.realpath(os.path.join(CODEX_HOME, folder)) + os.sep)
+                                       for folder in ("sessions", "archived_sessions")):
+                return
+            with open(path, "rb") as handle:
+                head = json.loads(handle.readline(4 << 20))
+                if (not isinstance(head, dict) or head.get("type") != "session_meta"
+                        or not isinstance(head.get("payload"), dict) or head["payload"].get("id") != sid
+                        or not handle.tell() <= end <= os.fstat(handle.fileno()).st_size):
+                    return
+                handle.seek(end - 1)
+                if handle.read(1) != b"\n":
+                    return
+        except (OSError, ValueError, TypeError, RecursionError, sqlite3.Error):
+            return
+        seen.add(path)
+        shift -= end
+        yield path, end, shift
+
+
+def codex_history(path, before, limit):
+    # 副本自己的文件偏移不动，保证增量订阅、发送回显不受影响。继承内容从零往前排。
+    items, more, end = read_history(path, before, limit, codex_dedup_normalizer(path))
+    if more:
+        return items, more, end
+    for parent, cutoff, shift in codex_history_bases(path):
+        stop = cutoff if before is None else min(cutoff, int(before) - shift)
+        if stop <= 0:
+            continue
+        if len(items) >= limit:
+            return items, True, end
+        try:
+            earlier, more, _ = read_history(parent, stop, limit - len(items), codex_dedup_normalizer(parent))
+        except OSError:
+            break
+        for item in earlier:
+            offset, _, index = item["id"].partition(".")
+            item["id"] = "%d.%s" % (shift + int(offset), index)
+            for image in item.get("images", []):
+                ref, _, block = image.get("ref", "").partition(".")
+                if ref.isdigit() and block.isdigit():
+                    image["ref"] = "%d.%s" % (shift + int(ref), block)
+        items = earlier + items
+        if more:
+            break
+    return items, more, end
+
+
 def codex_state_db():
     found = []
     for path in globlib.glob(os.path.join(CODEX_HOME, "state_*.sqlite")):
@@ -17170,18 +17307,9 @@ def _codex_processes():
 def codex_rollout_turn_state(path):
     """rollout 尾部最后一轮的状态：open 还没结束（不看多久没写）/ aborted 被中断了 / done 正常结束 / None 读不到"""
     try:
-        size = os.path.getsize(path)
-        with open(path, "rb") as handle:
-            handle.seek(max(0, size - 256 * 1024))
-            data = handle.read()
+        return _codex_scan_back(path, os.path.getsize(path))
     except OSError:
         return None
-    started = max(data.rfind(b'"type":"task_started"'), data.rfind(b'"type": "task_started"'))
-    done = max(data.rfind(b'"type":"task_complete"'), data.rfind(b'"type": "task_complete"'))
-    aborted = max(data.rfind(b'"type":"turn_aborted"'), data.rfind(b'"type": "turn_aborted"'))
-    if started > max(done, aborted):
-        return "open"
-    return "aborted" if aborted > done else "done"
 
 
 def codex_rollout_activity(path):
@@ -17193,10 +17321,85 @@ def codex_rollout_activity(path):
             data = handle.read()
     except OSError:
         return "idle"
+    started, ended = _codex_marks(data)
+    if started < 0 and ended < 0:
+        # 一轮做得很久（几小时、几十次工具调用），开始的记号早就不在尾部 256 KB 里了：往前找一次，记下结果
+        # （尾部里没有记号说明这段时间没换轮，记下的一直有效）。原来这样一律算空闲，停在确认框上也看不出（12-22）
+        cached = _CODEX_TURN_MARK.get(path)
+        if cached is None:
+            cached = _CODEX_TURN_MARK[path] = _codex_scan_back(path, size) == "open"
+        busy = cached
+    else:
+        _CODEX_TURN_MARK.pop(path, None)
+        busy = started > ended
+    return "busy" if busy and time.time() - mtime < 600 else "idle"
+
+
+_CODEX_TURN_MARK = {}
+_CODEX_USAGE = {}   # rollout → ((大小, 修改时间), 用量)
+
+
+def codex_rollout_usage(path):
+    """rollout 里最后一次 token_count → codex_usage 要的格式（同 app-server 的 thread/tokenUsage/updated）；没有 → None"""
+    try:
+        sig = (os.path.getsize(path), os.path.getmtime(path))
+    except OSError:
+        return None
+    hit = _CODEX_USAGE.get(path)
+    if hit and hit[0] == sig:
+        return hit[1]
+    usage = None
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(max(0, sig[0] - 512 * 1024))
+            data = handle.read()
+    except OSError:
+        data = b""
+    for raw in reversed(data.splitlines()):
+        if b'"token_count"' not in raw:
+            continue
+        try:
+            info = (json.loads(raw).get("payload") or {}).get("info")
+        except ValueError:
+            continue
+        if not isinstance(info, dict):
+            continue
+        def camel(part):
+            part = part if isinstance(part, dict) else {}
+            return {"inputTokens": part.get("input_tokens") or 0, "cachedInputTokens": part.get("cached_input_tokens") or 0,
+                    "cacheWriteInputTokens": part.get("cache_write_input_tokens") or 0, "outputTokens": part.get("output_tokens") or 0}
+        usage = {"last": camel(info.get("last_token_usage")), "total": camel(info.get("total_token_usage")),
+                 "modelContextWindow": info.get("model_context_window")}
+        break
+    _CODEX_USAGE[path] = (sig, usage)
+    return usage   # rollout → 尾部找不到记号时往前找到的「这一轮还没完」
+
+
+def _codex_marks(data):
     started = max(data.rfind(b'"type":"task_started"'), data.rfind(b'"type": "task_started"'))
     ended = max(data.rfind(b'"type":"task_complete"'), data.rfind(b'"type": "task_complete"'),
                 data.rfind(b'"type":"turn_aborted"'), data.rfind(b'"type": "turn_aborted"'))
-    return "busy" if started > ended and time.time() - mtime < 600 else "idle"
+    return started, ended
+
+
+def _codex_scan_back(path, size):
+    """从尾部往前一块块找最后一个开始 / 结束记号：跨块保留重叠，区分还没结束、被中断和正常结束"""
+    step, end = 4 * 1024 * 1024, size
+    try:
+        with open(path, "rb") as handle:
+            while end > 0:
+                begin = max(0, end - step)
+                handle.seek(begin)
+                data = handle.read(end - begin + 64)
+                started, ended = _codex_marks(data)
+                if started > ended:
+                    return "open"
+                if ended >= 0:
+                    return "aborted" if b"turn_aborted" in data[ended:ended + 24] else "done"
+                end = begin
+    except OSError:
+        return None
+    return "done"
 
 
 # 只读兜底的会话没有审批请求可看（请求只在 Codex 进程的内存里），但「在等你批准」很要紧：不标出来手机只显示「正在工作」、
@@ -17236,8 +17439,11 @@ def codex_rollout_pending_approval(path):
         return None
     start = max(data.rfind(b'"type":"task_started"'), data.rfind(b'"type": "task_started"'))
     if start < 0:
-        return None
-    start = data.rfind(b"\n", 0, start) + 1
+        if size <= 256 * 1024 or not _CODEX_TURN_MARK.get(path):
+            return None
+        start = data.find(b"\n") + 1   # 很长的一轮（见 codex_rollout_activity）：尾部整段都在这一轮里
+    else:
+        start = data.rfind(b"\n", 0, start) + 1
     calls, done, policy = {}, set(), None
     for raw in data[start:].splitlines():
         try:
@@ -17305,6 +17511,7 @@ CODEX_CONSOLE_OPTIONS = ({"key": "1", "label": "允许", "labelEn": "Allow", "st
                          {"key": "2", "label": "允许，这类命令不再询问", "labelEn": "Allow, don't ask again for this command", "style": "normal"},
                          {"key": "esc", "label": "拒绝", "labelEn": "Deny", "style": "destructive"})
 CODEX_CONSOLE_KEYS = {"1": "y", "2": "p", "3": "Escape", "esc": "Escape", "escape": "Escape", "enter": "Enter"}
+_CODEX_CONSOLES = {}  # (pid, 启动时间) → 会话号。新消息改变排序时不能把两个控制台调换。
 _CODEX_CWDS = {}   # pid → (启动时间, 工作目录)：进程活着时工作目录不变，别每轮读 PEB
 
 
@@ -17329,15 +17536,20 @@ def codex_console_approval(screen):
 
 
 def codex_console_pid(procs, row, taken):
-    """Windows：这个终端会话对应的 codex 进程（同一个工作目录、在会话最后一次更新之前启动、开在控制台里），后启动的优先；对不上回 None"""
+    """Windows 控制台先复用已确认的对应关系，再看工作目录和建立时间。恢复旧会话时改看最后更新时间。"""
+    sid = row.get("id")
+    for pid, start in procs:
+        if pid not in taken and sid and _CODEX_CONSOLES.get((pid, start)) == sid:
+            return pid
     want = os.path.normcase(os.path.normpath(strip_long_prefix(row.get("cwd")))) if row.get("cwd") else None
     if not want:
         return None
     # 恢复的会话（codex resume）进程在会话建立之后才起：只要求在最后一次更新之前启动
-    created = row.get("updated_at") or row.get("created_at") or 0
+    updated = row.get("updated_at") or row.get("created_at") or 0
+    created = row.get("created_at") or updated
     best = None
     for pid, start in procs:
-        if pid in taken or (start and created and start - 5 > created):
+        if pid in taken or (pid, start) in _CODEX_CONSOLES or (start and updated and start - 5 > updated):
             continue
         hit = _CODEX_CWDS.get(pid)
         if not hit or hit[0] != start:
@@ -17346,9 +17558,54 @@ def codex_console_pid(procs, row, taken):
             continue
         if not str(term_pane(pid) or "").startswith("console:"):
             continue
-        if best is None or (start or 0) > (best[1] or 0):
-            best = (pid, start)
-    return best[0] if best else None
+        score = (bool(start and created and start <= created + 1), start or 0)
+        if best is None or score > best[0]:
+            best = (score, pid, start)
+    if best and sid and best[2]:
+        _CODEX_CONSOLES[(best[1], best[2])] = sid
+    return best[1] if best else None
+
+
+_CODEX_OPEN_ROLLOUTS = {}
+
+
+def _codex_rollout_owners(cli):
+    """独立 Codex 终端持有的记录文件 → 进程。多个终端开在同一目录时不按消息时间猜。"""
+    if not cli or IS_WINDOWS:
+        return {}
+    owners = {}
+
+    def record(pid, path):
+        name = os.path.basename(path)
+        if name.startswith("rollout-") and name.endswith(".jsonl"):
+            owners.setdefault(name, set()).add(pid)
+
+    if os.path.isdir("/proc/self/fd"):
+        for pid, _ in cli:
+            for fd in globlib.glob("/proc/%d/fd/*" % pid):
+                try:
+                    record(pid, os.readlink(fd))
+                except OSError:
+                    pass
+    elif sys.platform == "darwin":
+        key = tuple(sorted(cli))
+        cache = _CODEX_OPEN_ROLLOUTS.get(key)
+        if cache and time.monotonic() - cache[0] < 2:
+            return cache[1]
+        try:
+            result = subprocess.run([LSOF, "-nP", "-a", "-p", ",".join(str(pid) for pid, _ in cli), "-Fpn"],
+                                    capture_output=True, timeout=2)
+        except (OSError, subprocess.TimeoutExpired):
+            return {}
+        pid = None
+        for line in os.fsdecode(result.stdout).splitlines():
+            if line.startswith("p") and line[1:].isdigit():
+                pid = int(line[1:])
+            elif pid and line.startswith("n"):
+                record(pid, line[1:])
+        _CODEX_OPEN_ROLLOUTS.clear()
+        _CODEX_OPEN_ROLLOUTS[key] = time.monotonic(), owners
+    return owners
 
 
 def codex_fallback_snapshots(listed):
@@ -17361,22 +17618,45 @@ def codex_fallback_snapshots(listed):
         return []
     since = int(time.time()) - CODEX_FALLBACK_HOURS * 3600
     queueable = bool(codex_queue_db())
+    owners = _codex_rollout_owners(procs["cli"])
     try:
         db = sqlite_ro(path)
         try:
             db.row_factory = sqlite3.Row
             columns = {row[1] for row in db.execute("pragma table_info(threads)")}
+            # 首次启动时状态库会先于会话表出现，等下一次快照再读。
+            if not {"id", "updated_at", "archived"} <= columns:
+                return []
             pick = [c for c in ("id", "rollout_path", "created_at", "updated_at", "source", "cwd", "title", "cli_version",
                                 "first_user_message", "originator", "model", "reasoning_effort", "agent_path",
                                 "attached_thread_parent_id", "thread_source") if c in columns]
             rows = db.execute("select %s from threads where archived = 0 and updated_at > ? order by updated_at desc limit 20"
                               % ", ".join(pick), (since,)).fetchall()
+            # 工作很久或同时开很多会话时，已确认仍打开的记录不受 6 小时、最近 20 条的限制。
+            known = {r["id"] for r in rows}
+            for name in owners:
+                tid = name[:-6][-36:]
+                if tid not in known and _UUID_RE.fullmatch(tid):
+                    rows.extend(db.execute("select %s from threads where archived = 0 and id = ?" % ", ".join(pick), (tid,)))
+                    known.add(tid)
         finally:
             db.close()
     except Exception as exc:
         log("Codex 只读兜底读状态库失败：%r" % exc)
         return []
+    if IS_WINDOWS:
+        for key in set(_CODEX_CONSOLES).difference(procs["cli"]):
+            _CODEX_CONSOLES.pop(key, None)
     out, taken = [], set()
+    children = {}
+    for row in rows:
+        # 子 agent（Codex 的 spawn_agent）：最近 10 分钟还在写的算在跑，按父会话数
+        parent = row["attached_thread_parent_id"] if "attached_thread_parent_id" in row.keys() else None
+        if not parent:
+            hit = re.search(r'"parent_thread_id"\s*:\s*"([^"]+)"', str(row["source"] if "source" in row.keys() else "") or "")
+            parent = hit.group(1) if hit else None
+        if parent and (row["updated_at"] or 0) > time.time() - 600:
+            children[parent] = children.get(parent, 0) + 1
     for row in rows:
         row = dict(row)
         tid = row.get("id")
@@ -17388,11 +17668,12 @@ def codex_fallback_snapshots(listed):
         rollout = row.get("rollout_path")
         if not kind or not rollout or not os.path.isfile(rollout):
             continue
-        if kind == "cli":
-            # 终端会话：要有一个在这之前启动的 codex 终端进程开着（Windows 拿不到工作目录，只看时间）
-            if not any(not start or start - 5 <= (row.get("updated_at") or 0) for _, start in procs["cli"]):
+        opened = owners.get(os.path.basename(rollout))
+        if kind == "cli" and not opened:
+            # 有独立终端的打开记录时，不能把所有近期的历史会话当成还在运行。读不到时兼容旧版。
+            if owners or not any(not start or start - 5 <= (row.get("updated_at") or 0) for _, start in procs["cli"]):
                 continue
-        elif not procs[kind]:
+        elif not opened and not procs[kind]:
             continue
         activity = codex_rollout_activity(rollout)
         pending = codex_rollout_pending_approval(rollout) if activity == "busy" else None
@@ -17410,9 +17691,16 @@ def codex_fallback_snapshots(listed):
             requests = [{"id": pending["callId"], "params": {"command": pending["command"], "reason": "请在电脑上的 %s 中批准：%s" % (where, ask)},
                          "method": "applyPatchApproval" if pending["kind"] == "patch" else "execCommandApproval"}]
             thread["status"] = {"type": "active", "activeFlags": ["waitingOnApproval"]}
-        snap = CodexLink._snapshot(thread, requests, None, None, 0)
+        # 上下文用量：记录里最后一次 token_count（原来传空，这类会话手机上看不到上下文，12-22 用户）
+        snap = CodexLink._snapshot(thread, requests, codex_rollout_usage(rollout), None, children.get(tid, 0))
         if not snap:
             continue
+        if row.get("model"):
+            snap["model"] = row["model"]  # 尚未有 token_count 时，usage 是空的
+        if opened and len(opened) == 1:
+            # 用终端恢复的会话，状态库仍可能保留原来的编辑器来源。
+            snap["pid"] = next(iter(opened))
+            kind = "cli"
         console = codex_console_pid(procs["cli"], row, taken) if kind == "cli" and IS_WINDOWS else None
         if console:
             # Windows 控制台窗口里的终端 Codex（Kiteline 新建的、用户自己在命令行窗口开的）：读屏、按键走控制台，确认、中断、关闭都能从手机做
@@ -17494,7 +17782,7 @@ def codex_queue_content(text, images):
 
 
 def codex_queue_send(thread_id, text, images, busy, rollout=None):
-    """往会话的排队消息里加一条，让持有它的 Codex 程序自己发出。→ 给用户看的一句话；没人接收就撤回并抛错"""
+    """往会话的排队消息里加一条，让持有它的 Codex 程序自己发出。→ 以是否已取走为准回 later，避免过期的会话状态让排队消息一直挂在对话末尾；没人接收就撤回并抛错"""
     path = codex_queue_db()
     if not path:
         raise RuntimeError("这一版 Codex 不支持从其他应用发送消息，请在 Codex 中回复")
@@ -17510,23 +17798,23 @@ def codex_queue_send(thread_id, text, images, busy, rollout=None):
                        "(?, ?, ?, coalesce((select max(queue_order) from queued_items where thread_id = ?), -1) + 1, ?, ?)",
                        (row_id, thread_id, payload, thread_id, now, now))
         if busy:
-            return "Codex 正在工作，已排队，这一轮结束后发送"
+            return {"message": "Codex 正在工作，已排队，这一轮结束后发送", "later": True, "codexRow": row_id, "codexDB": os.path.basename(path)}
         deadline = time.time() + CODEX_QUEUE_WAIT
         while time.time() < deadline:
             time.sleep(0.5)
             if not db.execute("select 1 from queued_items where id = ?", (row_id,)).fetchone():
-                return "已发送"
+                return {"message": "已发送", "later": False}
         state = codex_rollout_turn_state(rollout) if rollout else None
         if state == "open":
             # 这一轮还没结束（跑得久、10 分钟没写记录就被当成空闲了）：留在队里，这一轮完了它自己发
-            return "Codex 正在工作，已排队，这一轮结束后发送"
+            return {"message": "Codex 正在工作，已排队，这一轮结束后发送", "later": True, "codexRow": row_id, "codexDB": os.path.basename(path)}
         if state == "aborted":
             # 上一轮被中断后 Codex 暂停排队（界面上出「Resume」），要用户在 Codex 里继续或再发一句才接着发：留在队里如实说（11-23 Mac 实测）
-            return "Codex 上一轮被中断，排队已暂停：已加入排队，在 Codex 中点「继续」或发送消息后会接着发出"
+            return {"message": "Codex 上一轮被中断，排队已暂停：已加入排队，在 Codex 中点「继续」或发送消息后会接着发出", "later": True, "codexRow": row_id, "codexDB": os.path.basename(path)}
         with db:
             gone = db.execute("delete from queued_items where id = ?", (row_id,)).rowcount == 0
         if gone:
-            return "已发送"
+            return {"message": "已发送", "later": False}
     finally:
         db.close()
     raise RuntimeError("Codex 没有接收这条消息：请在 Codex 中打开这个会话一次，之后就能从手机发送")
@@ -17932,6 +18220,260 @@ class CodexIpcLink:
         return "已回答"
 
 
+
+
+# --- Codex 的模型、思考强度、权限模式（12-22 反馈：Codex 会话不能切换模型、思考强度、模式，新建时选和会话中切换都要） ---
+#
+# 新建：启动参数（-m、-c model_reasoning_effort、-s / -a / -c approvals_reviewer）。会话中切：
+# 在 Kiteline 终端里跑的（后台伪终端、Windows 控制台）替用户打 Codex 自己的命令 /model <模型> --reasoning=<强度>、/permissions <配置>，
+# 只作用于这个会话（0.179 实测：「Model changed to … for this session only」，config.toml 不变）；
+# 共享后台服务里、不在 Kiteline 终端里的，记下来，下一条从 Kiteline 发的消息经 turn/start 带上（对这一轮及以后各轮生效）。
+# 当前用的是什么：对话记录里最后一个 turn_context（每一轮都记着模型、强度、审批方式、沙箱）。
+# 模式四档同 Codex 的 /permissions 菜单：Read Only / Ask for approval / Approve for me / Full Access
+
+CODEX_MODES = ("read-only", "workspace", "auto-review", "full-access")
+# 启动参数（0.179 实测四种起来后 /permissions 菜单里都标着 current）
+CODEX_MODE_FLAGS = {
+    "read-only": ["-s", "read-only", "-a", "on-request"],
+    "workspace": ["-s", "workspace-write", "-a", "on-request", "-c", "approvals_reviewer=user"],
+    "auto-review": ["-s", "workspace-write", "-a", "on-request", "-c", "approvals_reviewer=auto_review"],
+    "full-access": ["-s", "danger-full-access", "-a", "never"],
+}
+# 终端里切：/permissions <内置配置名>；「Approve for me」没有配置名，打开 /permissions 菜单按它那一项前面的数字
+CODEX_MODE_PROFILES = {"read-only": ":read-only", "workspace": ":workspace", "full-access": ":danger-full-access"}
+CODEX_MODE_MENU = {"read-only": "Read Only", "workspace": "Ask for approval", "auto-review": "Approve for me", "full-access": "Full Access"}
+# 共享后台服务：turn/start 的覆盖项
+CODEX_MODE_TURN = {
+    "read-only": {"approvalPolicy": "on-request", "sandboxPolicy": {"type": "readOnly"}, "approvalsReviewer": "user"},
+    "workspace": {"approvalPolicy": "on-request", "sandboxPolicy": {"type": "workspaceWrite"}, "approvalsReviewer": "user"},
+    "auto-review": {"approvalPolicy": "on-request", "sandboxPolicy": {"type": "workspaceWrite"}, "approvalsReviewer": "auto_review"},
+    "full-access": {"approvalPolicy": "never", "sandboxPolicy": {"type": "dangerFullAccess"}},
+}
+_CODEX_ID = re.compile(r"^[A-Za-z0-9._\-]{1,80}$")
+_CODEX_MODELS = {"mtime": None, "list": []}
+_CODEX_TURNS = {}   # 路径 → (文件标识、修改时间、大小、末尾校验、设置)
+
+
+def codex_models():
+    """Codex 自己缓存的模型列表（~/.codex/models_cache.json，它启动时向服务端取了写下来）：
+    [{id, name, efforts: [强度…], effort: 默认强度}]，按它菜单里的顺序，只列菜单里列的。没有缓存（还没跑过）返回 []"""
+    path = os.path.join(CODEX_HOME, "models_cache.json")
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        return []
+    if _CODEX_MODELS["mtime"] == mtime:
+        return _CODEX_MODELS["list"]
+    out = []
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        models = data.get("models") if isinstance(data, dict) else data
+        rows = [m for m in models or [] if isinstance(m, dict) and isinstance(m.get("slug"), str) and _CODEX_ID.match(m["slug"])
+                and m.get("visibility", "list") == "list"]
+        rows.sort(key=lambda m: m.get("priority") if isinstance(m.get("priority"), (int, float)) else 999)
+        for m in rows[:24]:
+            efforts = [e["effort"] for e in m.get("supported_reasoning_levels") or []
+                       if isinstance(e, dict) and isinstance(e.get("effort"), str) and _CODEX_ID.match(e["effort"])]
+            row = {"id": m["slug"], "name": str(m.get("display_name") or m["slug"])[:60], "efforts": efforts}
+            if isinstance(m.get("default_reasoning_level"), str):
+                row["effort"] = m["default_reasoning_level"]
+            out.append(row)
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
+        out = []
+    _CODEX_MODELS.update(mtime=mtime, list=out)
+    return out
+
+
+def codex_mode_of(context):
+    """turn_context 里的权限设置 → CODEX_MODES 里的一档；认不出返回 None"""
+    profile = (context.get("active_permission_profile") or {}).get("id") if isinstance(context.get("active_permission_profile"), dict) else None
+    sandbox = (context.get("sandbox_policy") or {}).get("type") if isinstance(context.get("sandbox_policy"), dict) else None
+    if profile == ":read-only" or sandbox == "read-only":
+        return "read-only"
+    if profile == ":danger-full-access" or sandbox == "danger-full-access":
+        return "full-access"
+    if profile == ":workspace" or sandbox == "workspace-write":
+        return "auto-review" if context.get("approvals_reviewer") in ("auto_review", "guardian_subagent") else "workspace"
+    return None
+
+
+def _codex_last_context(handle, end, stop):
+    """从后往前按块找最近一条有效的 turn_context。跨块的记录接起来，跳过超长工具输出。"""
+    suffix = b""
+    while end > stop:
+        start = max(0, end - 256 * 1024)
+        handle.seek(start)
+        lines = (handle.read(end - start) + suffix).split(b"\n")
+        suffix = lines[0][:1 << 20] if start else b""
+        for raw in reversed(lines[1:] if start else lines):
+            if b'"turn_context"' not in raw and b'"thread_settings_applied"' not in raw:
+                continue
+            try:
+                entry = json.loads(raw)
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(entry, dict):
+                continue
+            context = entry.get("payload")
+            if entry.get("type") == "event_msg" and isinstance(context, dict) and context.get("type") == "thread_settings_applied":
+                # 刚创建的副本还没有 turn_context，但已经有生效的权限和模型。
+                context = context.get("thread_settings")
+                if not isinstance(context, dict) or not codex_mode_of(context):
+                    continue
+                mode = context.get("collaboration_mode")
+                details = mode.get("settings") if isinstance(mode, dict) else None
+                if isinstance(details, dict) and details.get("reasoning_effort"):
+                    context = dict(context, effort=details["reasoning_effort"])
+            elif entry.get("type") != "turn_context":
+                continue
+            if isinstance(context, dict):
+                settings = {k: v for k, v in (("model", context.get("model")), ("effort", context.get("effort")),
+                                               ("mode", codex_mode_of(context))) if isinstance(v, str) and v}
+                if settings:
+                    return settings
+        end = start
+    return None
+
+
+def codex_turn_settings(path):
+    """冷启动从文件末尾分块回查。追加时复用上次的设置，截断、替换或末尾被改写时重新查。"""
+    if not isinstance(path, str) or not path:
+        return {}
+    hit = _CODEX_TURNS.get(path)
+    try:
+        stat = os.stat(path)
+        identity = (stat.st_dev, stat.st_ino)
+        size = stat.st_size
+        if hit and hit[:3] == (identity, stat.st_mtime_ns, size):
+            return hit[4]
+        with open(path, "rb") as handle:
+            if hit and hit[0] == identity and size > hit[2]:
+                handle.seek(hit[2] - len(hit[3]))
+                if handle.read(len(hit[3])) != hit[3]:
+                    hit = None
+            else:
+                hit = None
+            handle.seek(max(0, size - 128))
+            tail = handle.read(min(size, 128))
+            stop = hit[2] if hit else 0
+            if hit and not hit[3].endswith(b"\n"):
+                stop = max(0, stop - (1 << 20))  # 上次末尾可能只写了半行
+            found = _codex_last_context(handle, size, stop)
+            if not found:
+                found = hit[4] if hit else {}
+    except OSError:
+        return {}
+    if len(_CODEX_TURNS) > 400:
+        _CODEX_TURNS.clear()
+    _CODEX_TURNS[path] = (identity, stat.st_mtime_ns, size, tail, found)
+    return found
+
+
+def codex_launch_flags(launch):
+    """新会话页选的模型、思考强度、权限模式 → codex 的启动参数（放在子命令 resume 前面，0.179 实测两种位置都认）"""
+    if not isinstance(launch, dict):
+        return []
+    args = []
+    model = launch.get("model")
+    if isinstance(model, str) and _CODEX_ID.match(model):
+        args += ["-m", model]
+    effort = launch.get("effort")
+    if isinstance(effort, str) and _CODEX_ID.match(effort) and effort != "auto":
+        args += ["-c", "model_reasoning_effort=%s" % effort]
+    mode = launch.get("mode")
+    if mode in CODEX_MODE_FLAGS:
+        args += CODEX_MODE_FLAGS[mode]
+    return args
+
+
+def codex_setting(text):
+    """客户端发来的设置命令（同 Claude 那边：/model <id>、/effort <强度>；模式是 /permissions <档>）→ (种类, 值)；不是返回 None"""
+    match = re.match(r"^/(model|effort|permissions)\s+(\S+)\s*$", (text or "").strip())
+    if not match:
+        return None
+    kind, value = match.group(1), match.group(2)
+    if kind == "permissions":
+        return ("mode", value) if value in CODEX_MODES else None
+    return (kind, value) if _CODEX_ID.match(value) else None
+
+
+def codex_effort_for(model, effort):
+    """换模型时带上的强度：现在的强度新模型也支持就照旧，不支持用新模型的默认（都不知道就不带）"""
+    info = next((m for m in codex_models() if m["id"] == model), None)
+    if info and effort and effort in info.get("efforts", []):
+        return effort
+    if info and info.get("effort"):
+        return info["effort"]
+    return effort if not info else None
+
+
+def codex_tui_setting(pane, kind, value, current):
+    """在 Kiteline 终端里的 Codex 上切（pane：hosted:<id> / console:<pid>）。current：{model, effort}。
+    打完看屏幕：Codex 报错（「■ …」）就把它的话原样报出来；切满权限时它会再问一句「Enable full access?」，替用户选「Yes」
+    （切换是用户在 Kiteline 里点的，同 Claude 的切换模型确认）"""
+    if kind == "mode":
+        profile = CODEX_MODE_PROFILES.get(value)
+        command = "/permissions %s" % profile if profile else "/permissions"
+    else:
+        model = value if kind == "model" else current.get("model")
+        if not model:
+            raise RuntimeError("Codex 还没有回复过，暂时不知道这个会话用的模型；请先发一条消息再切换思考强度")
+        effort = codex_effort_for(model, current.get("effort")) if kind == "model" else value
+        command = "/model %s" % model + (" --reasoning=%s" % effort if effort else "")
+    before = term_screen(pane, fresh=True)
+    if codex_console_approval(before):
+        # 确认框开着时打的字进不了输入框，回车还会被当成「允许」（12-22 用户切了模式、强度没生效）
+        raise RuntimeError("Codex 正在等待批准一条命令，请先允许或拒绝，再切换")
+    _codex_type(pane, command)
+    if kind == "mode" and not CODEX_MODE_PROFILES.get(value):
+        # 「Approve for me」：等菜单出来，按它那一项的数字
+        label = CODEX_MODE_MENU[value]
+        for _ in range(10):
+            time.sleep(0.3)
+            screen = term_screen(pane, fresh=True)
+            hit = re.search(r"(\d)\.\s+%s\b" % re.escape(label), screen)
+            if hit:
+                _codex_type(pane, hit.group(1), submit=False)
+                break
+        else:
+            term_keys(pane, "Escape")
+            raise RuntimeError("没有在 Codex 里找到「%s」这一项，请在 Codex 中用 /permissions 切换" % label)
+    for _ in range(8):
+        time.sleep(0.3)
+        screen = term_screen(pane, fresh=True)
+        if "Enable full access?" in screen and re.search(r"[›>]\s*1\.\s*Yes, continue anyway", screen):
+            term_keys(pane, "Enter")
+            continue
+        fresh = [line.strip() for line in screen.split("\n") if line.strip().startswith("\u25a0")]
+        old = {line.strip() for line in before.split("\n")}
+        errors = [line for line in fresh if line not in old]
+        if errors:
+            raise RuntimeError("Codex：" + errors[-1].lstrip("\u25a0 ").strip())
+    return "已切换"
+
+
+def _codex_type(pane, text, submit=True):
+    """往 Kiteline 终端里的 Codex 打一行（回车提交）"""
+    if pane.startswith("console:"):
+        console_send(int(pane.split(":", 1)[1]), text, [], submit)
+        return
+    entry = HOSTED.by_id(pane.split(":", 1)[1])
+    if not entry:
+        raise RuntimeError("这个后台会话已经结束")
+    if submit:
+        hosted_call(entry, {"op": "send", "text": text, "submit": True}, timeout=20)
+    else:
+        hosted_call(entry, {"op": "input", "data": base64.b64encode(text.encode("utf-8")).decode("ascii")}, timeout=10)
+
+
+def codex_turn_overrides(pending):
+    """记下的设置 → turn/start 的覆盖项（model、effort、approvalPolicy / sandboxPolicy / approvalsReviewer）"""
+    if not pending:
+        return None
+    out = {k: pending[k] for k in ("model", "effort") if pending.get(k)}
+    out.update(CODEX_MODE_TURN.get(pending.get("mode")) or {})
+    return out or None
 # @part remote/watch/340-opencode.py
 # --- OpenCode ---
 
@@ -20383,6 +20925,21 @@ def version_tuple(text):
 
 def agent_cli_version(path):
     """这个命令行 --version 报的版本号（字符串）；按文件和修改时间缓存一小时。跑不出、认不出回 None（不拦）"""
+    # Windows 上 npm 的 Copilot 启动器连 --version 都可能先下载并解压约 300 MB。
+    # 只查同目录的 npm 包，升级时直接读新版本，不按启动器的修改时间缓存。
+    if IS_WINDOWS and os.path.basename(path).lower() in ("copilot.cmd", "copilot.ps1", "copilot"):
+        manifest = os.path.join(os.path.dirname(path), "node_modules", "@github", "copilot", "package.json")
+        try:
+            with open(manifest, encoding="utf-8-sig") as f:
+                package = json.load(f)
+        except FileNotFoundError:
+            pass  # 独立安装的命令仍按原方式查询
+        except (OSError, ValueError):
+            return None
+        else:
+            if isinstance(package, dict) and package.get("name") == "@github/copilot":
+                value = package.get("version")
+                return value if isinstance(value, str) and re.fullmatch(r"\d+\.\d+\.\d+(?:[-+][\w.+-]+)?", value) else None
     try:
         key = (path, os.path.getmtime(path))
     except OSError:
@@ -20595,7 +21152,8 @@ def _setup_logged_in(entry, timeout=12):
                 return None   # 可能借了别处的登录：判断不了，不放「登录」按钮
             return False
     cmd = list(check.get("cmd") or [])
-    path = _find_cli(cmd[0]) if cmd else None
+    # 没单独装命令行时用桌面版 / 编辑器扩展自带的那份（bundled_cli）查，只装了 VS Code 里的 Codex 也能看出登没登录
+    path = (_find_cli(cmd[0]) or bundled_cli(cmd[0])) if cmd else None
     if not path:
         return None
     env = dict(os.environ, NO_COLOR="1", CI="1")
@@ -20832,6 +21390,20 @@ def agent_setup_list(plugins, auth=False):
     return dict(setup_mirror_info(), agents=out, os=_setup_os(), remote=bool(os.environ.get("SSH_CONNECTION")))
 
 
+def _setup_bundled_login(login):
+    """登录命令的程序没单独装、只有桌面版 / 编辑器扩展自带的那份（bundled_cli，如只装了 VS Code 里的 Codex）：换成那份的完整路径，
+    不然终端里报找不到命令。单独装了的（PATH、各家安装目录里有）照原样写，用终端里的那个"""
+    head, _, rest = login.partition(" ")
+    if _find_cli(head):
+        return login
+    found = bundled_cli(head)
+    if not found:
+        return login
+    if IS_WINDOWS:
+        return "& '%s' %s" % (found.replace("'", "''"), rest)
+    return "%s %s" % (shlex.quote(found), rest)
+
+
 def agent_setup_command(agent_id, phase):
     """在终端里跑的安装 / 登录命令 → (run, 标签名)。安装失败时停在终端里等回车，好让人看清报错；成功直接退出"""
     entry = next((e for e in _setup_entries(PLUGINS_REF[0] if PLUGINS_REF else None) if e["id"] == agent_id), None)
@@ -20842,6 +21414,7 @@ def agent_setup_command(agent_id, phase):
         login = _setup_login_line(entry)
         if not login:
             raise RuntimeError("%s 不需要登录" % name)
+        login = _setup_bundled_login(login)
         if IS_WINDOWS:
             return ("$env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + "
                     "[Environment]::GetEnvironmentVariable('Path','User'); Write-Host '==> 登录 %s'; %s" % (name, login)), "登录 " + name
@@ -20947,6 +21520,15 @@ APPROVAL_OPTIONS = ({"key": "esc", "label": "拒绝", "style": "destructive"},
 _HOST_UI = threading.local()
 
 
+def plugin_caps(value):
+    """给每条会话独立的能力列表。保留未知能力，跳过客户端无法解析的值。"""
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, (list, tuple)):
+        return []
+    return list(dict.fromkeys(cap for cap in value if isinstance(cap, str) and cap.strip()))
+
+
 class AgentPlugin:
     """插件接口。没实现的方法 = 没有这项能力（默认实现给出说明或交还中台）"""
 
@@ -21013,7 +21595,7 @@ class AgentPlugin:
                 snap["cwdShort"] = display_cwd(snap["cwd"])
         snap.setdefault("cwdShort", display_cwd(snap["cwd"]) if snap["cwd"] else "")
         snap.setdefault("activity", "idle")
-        caps = snap.setdefault("caps", list(self.caps))
+        caps = snap["caps"] = plugin_caps(snap.get("caps", self.caps))
         # 关闭会话：插件实现了 close()、这个会话也关得了就给（客户端菜单里出「关闭会话」）
         if not snap.get("readOnly") and "close" not in caps and self.closable(snap):
             caps.append("close")
@@ -21125,6 +21707,31 @@ class AgentPlugin:
         return type(self).close is not AgentPlugin.close
 
 
+CODEX_TUNE_FILE = os.path.join(DATA_DIR, "codex-tune.json")
+
+
+def _codex_overrides_load():
+    try:
+        with open(CODEX_TUNE_FILE, encoding="utf-8") as handle:
+            data = json.load(handle)
+        return {sid: value for sid, value in data.items() if isinstance(value, dict)} if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _codex_overrides_save(overrides):
+    # 一周没再切、记录里也一直没体现的（会话早结束了）丢掉，文件不越积越多
+    for sid in [sid for sid, value in overrides.items() if time.time() - (value.get("_at") or 0) > 7 * 86400]:
+        overrides.pop(sid, None)
+    try:
+        tmp = CODEX_TUNE_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump(overrides, handle, ensure_ascii=False)
+        os.replace(tmp, CODEX_TUNE_FILE)
+    except OSError as exc:
+        log("记不下 Codex 切过的设置：%r" % exc)
+
+
 class CodexPlugin(AgentPlugin):
     """终端会话在共享后台服务里（CodexLink），桌面版、VS Code 扩展的在 IPC 总线上（CodexIpcLink）"""
 
@@ -21160,16 +21767,50 @@ class CodexPlugin(AgentPlugin):
         self.ipc = CodexIpcLink()
         self.view_only = {}   # 只读兜底列出的会话 → 只读的原因（codex_fallback_snapshots）：别交给后台服务去附着
         self.queued = {}      # 兜底列出、能经排队消息发过去的会话（新版桌面版、--no-daemon 终端）→ 快照
+        self.forkable = {}    # 可在后台创建独立副本的空闲会话 → 原目录
+        self.held = {}        # 不在共享服务里的托管终端，按会话号核对后直接发送
+        self.tuning = {}      # 会话 → 最后一轮用的 {model, effort, mode}（codex_turn_settings），切换时拿来补全命令
+        # 切过、对话记录里还没体现的设置：{model, effort, mode, _base: 切的时候记录里的设置, _turn: 要等下一次 turn/start 带上}。
+        # 终端里切的也记着：再切强度时要按刚切过去的模型打 /model（不然又切回记录里的旧模型，12-22 实测）；快照按它显示。
+        # 记录里的设置变了（新一轮开始了）就不用再记
+        # 存在文件里：watcher 重启（Kiteline 重开、更新）后照样按切过的显示、带上（12-22 反馈：重开后变回原来的强度、模式）
+        self.overrides = _codex_overrides_load()
 
-    def launch(self, cwd, resume=None):
+    launch_options = True   # launch 收新会话页选的 launch（模型、思考强度、权限模式），见 Watcher 的 hosted_start
+
+    def launch(self, cwd, resume=None, launch=None):
         """Kiteline 在后台伪终端里起 Codex 命令行（手机上选 Codex 新建任务 / 对已结束的会话接着聊）。
         起的是默认的 `codex`（连共享后台服务，回复、审批走 CodexLink）；字样照 Codex 0.172（11-25）实测的画面写：
         输入框提示「Ask Codex to do anything」，第一次运行要登录（交给用户本人）。新版本提示（Update available）按它画面上写的 esc 跳过"""
         if resume and not (8 <= len(str(resume)) <= 64 and all(c.isalnum() or c in "-_" for c in str(resume))):
             return None
-        return {"argv": ["codex"] + (["resume", str(resume)] if resume else []),
+        argv = ["codex"]
+        found = agent_command("codex")
+        if found and ("openai.chatgpt-" in found or "openai.chatgpt-" in os.path.realpath(found)):
+            # 用户也会把扩展里的程序链接到 PATH 下；此时只有实际路径含扩展目录名。
+            # 只有 VS Code 系编辑器扩展自带的 codex（12-22）：它没带后台服务要的完整安装包，默认连后台服务会直接退出
+            # （「this CLI has no complete local package」），加 --no-daemon，在托管终端里直接发消息、确认和中断。
+            argv = [found, "--no-daemon"]
+        if isinstance(launch, dict) and "fork" in launch:
+            source = launch["fork"]
+            if (resume or not isinstance(source, str) or not _UUID_RE.fullmatch(source) or not cwd
+                    or self.forkable.get(source) != cwd or not found):
+                raise RuntimeError("此 Codex 会话暂时无法创建后台副本，请等当前任务结束后重试")
+            # 副本使用独立进程、只读权限。禁止把原会话的完全访问权限或持续模式带到副本。
+            previous = self.tuning.get(source, {})
+            settings = {"mode": "read-only", "model": previous.get("model")}
+            if previous.get("effort") != "persistent":
+                settings["effort"] = previous.get("effort")
+            argv = [found, "--no-daemon"] + codex_launch_flags(settings) + ["fork", source]
+        else:
+            argv += codex_launch_flags(launch)   # 新会话页选的模型、强度、模式（放在 resume 前面）
+        return {"argv": argv + (["resume", str(resume)] if resume else []),
                 "ready": ["Ask Codex to do anything", "Ask Codex"],
+                "inputMark": "\u203a",   # 输入框行首的「›」：发完看这一行，字还在就是回车被吞了，再按一次（HostedHolder._resubmit）
+                # 第一次在这个文件夹里跑问信不信任（0.179：「› 1. Trust and continue / 2. Back to Agent Command Center」，12-22 截图）：
+                # 项目是用户在 Kiteline 里选的，替他选默认的「Trust and continue」（同 Claude Code 的信任此文件夹）
                 "answers": [{"when": "Update available", "keys": ["Escape"]},
+                            {"when": "1. Trust and continue", "keys": ["Enter"]},   # 默认就停在第 1 项上，回车即可
                             {"when": "Unarchive and resume", "keys": ["Enter"]}],   # 接着聊已关闭（归档）的会话
                 "needsUser": ["Sign in with ChatGPT", "Press enter to continue"], "settle": 1.5}
 
@@ -21209,10 +21850,21 @@ class CodexPlugin(AgentPlugin):
             log("CodexIpcLink 快照出错：%r" % exc)
         try:
             fallback = codex_fallback_snapshots(daemon_ids | {snap.get("sessionId") for snap in out})
+            out.extend(fallback)
+            # 先认托管关系，再决定能做什么。没有 queue 数据库的独立终端也可以直接投递。
+            HOSTED.annotate(out)
+            self.consoles = {snap["sessionId"]: snap["tmuxPane"] for snap in fallback if snap.get("consoleCtl")}
+            held = {}
+            for snap in fallback:
+                sid = snap["sessionId"]
+                if snap.get("hosted") and self._terminal(sid):
+                    held[sid] = snap["hosted"]
+                if sid in held or snap.get("consoleCtl"):
+                    for field in ("readOnly", "readOnlyReason", "readOnlyReasonEn"):
+                        snap.pop(field, None)
+            self.held = held
             self.view_only = {snap["sessionId"]: snap["readOnlyReason"] for snap in fallback if snap.get("readOnly")}
             self.queued = {snap["sessionId"]: snap for snap in fallback if snap.get("queueSend")}
-            self.consoles = {snap["sessionId"]: snap["tmuxPane"] for snap in fallback if snap.get("consoleCtl")}
-            out.extend(fallback)
         except Exception as exc:
             log("Codex 只读兜底出错：%r" % exc)
         try:
@@ -21220,15 +21872,177 @@ class CodexPlugin(AgentPlugin):
         except Exception as exc:
             log("Codex 目标出错：%r" % exc)
             goals = None
+        models = codex_models()
+        tuning = {}
+        forkable = {}
+        have_cli = None
+        asks = {}
         for snap in out:
             sid = snap.get("sessionId")
+            if sid and not snap.get("consoleCtl"):
+                # Kiteline 后台终端里的 Codex（--no-daemon，扩展自带的那份）停在确认框上时，记录里没有待批准的记录、也不在共享后台服务里：
+                # 看屏幕认出来，手机上显示待确认、按钮能直接批准（12-22 反馈：发的「继续」一直没进对话，其实在等批准）
+                pane = self._terminal(sid)
+                if pane and pane.startswith("hosted:"):
+                    try:
+                        asking = codex_console_approval(term_screen(pane))
+                    except Exception as exc:  # noqa: BLE001
+                        log("Codex 读屏认确认框出错：%r" % exc)
+                        asking = None
+                    if asking:
+                        asks[sid] = pane
+                        text = "等待批准：%s" % asking[:80]
+                        snap.update({"activity": "waiting", "reason": text, "waitingFor": text, "activityText": None,
+                                     "pendingTool": "Bash", "pendingId": snap.get("pendingId") or "hosted",
+                                     "pendingOptions": list(CODEX_CONSOLE_OPTIONS)})
+            # 模型、思考强度、权限模式：现在用的（最后一轮的 turn_context）+ 能选的（各端「模型和思考强度」「模式」菜单按它列）
+            now = dict(codex_turn_settings(snap.get("transcriptPath")))
+            for field, value in (("model", (snap.get("usage") or {}).get("model") or snap.get("model")),
+                                 ("effort", (snap.get("effort") or {}).get("effort"))):
+                if isinstance(value, str) and value:
+                    now.setdefault(field, value)
+            if sid:
+                tuning[sid] = now
+            pending = self.overrides.get(sid)
+            if pending and not pending.get("_turn") and now and pending.get("_base") != now:
+                self.overrides.pop(sid, None)   # 新一轮开始了，记录里已是新设置
+                _codex_overrides_save(self.overrides)
+                pending = None
+            options = {"models": models, "modes": list(CODEX_MODES)}
+            options.update(now)
+            if pending:
+                options.update({k: v for k, v in pending.items() if not k.startswith("_")})
+                options["pending"] = True   # 切了还没用上（下一轮起）
+            snap["agentOptions"] = options
+            if sid:
+                # Kiteline 终端里的会话的目标（见 _tui_goal）：强度是「持续」就是在做目标；切到别的强度、也没暂停 → 目标结束了
+                mine = self.overrides.get("goal:" + sid)
+                if mine and (options.get("effort") == "persistent" or mine.get("paused")):
+                    snap["goal"] = {"text": (mine or {}).get("text") or "持续模式", "state": "paused" if mine and mine.get("paused") and options.get("effort") != "persistent" else "active",
+                                    "since": (mine or {}).get("since"), "at": (mine or {}).get("_at")}
+                elif mine and options.get("effort") and not options.get("pending"):
+                    self.overrides.pop("goal:" + sid, None)
+                    _codex_overrides_save(self.overrides)
+            if now.get("effort") and not (snap.get("effort") or {}).get("effort"):
+                snap["effort"] = {"effort": now["effort"]}
+            caps = snap["caps"] = plugin_caps(snap.get("caps", self.caps))
+            if sid and self._tunable(sid, daemon_ids) and not snap.get("readOnly"):
+                caps.extend(cap for cap in ("model", "mode") if cap not in caps)
             if goals and goals.get(sid):
                 snap["goal"] = dict(goals[sid])
-            if goals is not None and sid in daemon_ids:
+            if sid and not snap.get("readOnly") and (self._terminal(sid) or (goals is not None and sid in daemon_ids)):
                 # 终端里的会话在共享后台服务里，能替它设定 / 暂停目标；桌面版、VS Code 扩展的只能看（IPC 总线没有目标的请求）
-                caps = snap.setdefault("caps", list(self.caps))
                 caps.extend(cap for cap in ("goal", "goal-pause") if cap not in caps)
+            if (not IS_WINDOWS and sid and _UUID_RE.fullmatch(sid) and snap.get("cwd") and snap.get("activity") == "idle"
+                    and "model" not in caps and snap.get("entrypoint") in ("codex-vscode", "codex-desktop")):
+                if have_cli is None:
+                    have_cli = bool(agent_command("codex"))
+                if have_cli:
+                    forkable[sid] = snap["cwd"]
+                    if "codex-fork" not in caps:
+                        caps.append("codex-fork")
+        self.forkable = forkable
+        self.tuning = tuning
+        self.asks = asks
         return out
+
+    def _tui_goal(self, sid, action, objective):
+        """Kiteline 终端里的 Codex 的目标。Codex 0.179 的终端里 /goal 不带文字：打 /goal 开「持续」模式（强度 persistent），
+        再把任务发过去它就一直做；/goal 再打关不掉，要切回别的强度（12-22 实测扩展自带的 0.179；带文字的 /goal 会被当成普通消息发给模型）。
+        所以：设定 = 切到「持续」+ 把目标当消息发过去；暂停 / 清除 = 切回设定前的强度；继续 = 再切到「持续」"""
+        key = "goal:" + sid
+        mine = self.overrides.get(key)
+        current = dict(self.tuning.get(sid) or {})
+        current.update({k: v for k, v in (self.overrides.get(sid) or {}).items() if k in ("model", "effort", "mode")})
+        on = current.get("effort") == "persistent"
+        if action == "show":
+            if on:
+                return "当前目标：%s" % ((mine or {}).get("text") or "持续模式（Codex 会一直做到完成）")
+            return "目标已暂停：%s" % mine["text"] if mine and mine.get("paused") else "这个会话没有设定目标"
+        if action == "set":
+            if not on:
+                self.tune(sid, "effort", "persistent")
+            # 正文未送达时保留原目标。尝试还原刚切过的强度，不能用还原时报的错盖住投递失败。
+            try:
+                self._send_message(sid, objective, [])
+            except Exception:
+                if not on and current.get("effort"):
+                    try:
+                        self.tune(sid, "effort", current["effort"])
+                    except Exception as exc:
+                        log("Codex 目标未送达，恢复思考强度失败：%r" % exc)
+                raise
+            self.overrides[key] = {"text": objective, "since": int(time.time() * 1000), "_at": time.time(),
+                                   "prev": (mine or {}).get("prev") if on else current.get("effort")}
+            _codex_overrides_save(self.overrides)
+            return "已设定目标"
+        if action == "resume":
+            if not on:
+                self.tune(sid, "effort", "persistent")
+            if mine:
+                mine.update(paused=False, _at=time.time())
+                _codex_overrides_save(self.overrides)
+            return "已继续目标"
+        # 暂停、清除：切回设定前的强度（不知道就用这个模型默认的）
+        if on:
+            model = current.get("model")
+            prev = (mine or {}).get("prev")
+            if not prev or prev == "persistent":
+                prev = codex_effort_for(model, None) if model else None
+            self.tune(sid, "effort", prev if prev and prev != "persistent" else "medium")
+        if action == "pause" and mine:
+            mine.update(paused=True, _at=time.time())
+        else:
+            self.overrides.pop(key, None)
+        _codex_overrides_save(self.overrides)
+        return "已暂停目标" if action == "pause" else "已清除目标"
+
+    def launch_choices(self):
+        """新会话页能选的：模型（Codex 缓存的列表，各带支持的强度）、权限模式四档"""
+        return {"models": codex_models(), "modes": list(CODEX_MODES)}
+
+    def _tunable(self, sid, daemon_ids):
+        """能从 Kiteline 切模型、强度、模式：在 Kiteline 终端里（后台伪终端、Windows 控制台），或在共享后台服务里（下一条消息带上）。
+        桌面版、VS Code 扩展的会话不能（IPC 总线、排队消息都不带设置）"""
+        return bool(self._terminal(sid)) or (sid in daemon_ids and not self.ipc.owns(sid))
+
+    def _terminal(self, sid):
+        """这个会话开在 Kiteline 的哪个终端里：hosted:<编号>（后台伪终端，按 HostedSessions 认过的对应关系）/ console:<pid>（Windows 控制台）"""
+        pane = getattr(self, "consoles", {}).get(sid)
+        if pane:
+            return pane
+        for entry in HOSTED.entries():
+            if entry.get("agent") == "codex" and entry.get("ready") and entry.get("sock") and (
+                    (HOSTED.bound.get(entry.get("id")) or entry.get("sessionId")) == sid):
+                return "hosted:%s" % entry["id"]
+        return None
+
+    def tune(self, sid, kind, value):
+        """切模型（/model）、思考强度（/effort）、权限模式（/permissions）。Kiteline 终端里的替用户打 Codex 的命令；
+        共享后台服务里的记下来，下一条从 Kiteline 发的消息带上"""
+        current = dict(self.tuning.get(sid) or {})
+        current.update({k: v for k, v in (self.overrides.get(sid) or {}).items() if k in ("model", "effort", "mode")})
+        pane = self._terminal(sid)
+        with self.daemon.lock:
+            in_daemon = sid in self.daemon.threads
+        if not pane and (not in_daemon or self.ipc.owns(sid)):
+            raise RuntimeError("这个 Codex 会话不能从 Kiteline 切换模型、思考强度和模式，请在 Codex 中操作")
+        message = codex_tui_setting(pane, kind, value, current) if pane else "已记下，下一条消息起生效"
+        pending = self.overrides.get(sid)
+        if not pending or (pending.get("_base") != self.tuning.get(sid) and not pending.get("_turn")):
+            pending = self.overrides[sid] = {"_base": dict(self.tuning.get(sid) or {})}
+        pending["_at"] = time.time()
+        if not pane:
+            pending["_turn"] = True
+        if kind == "model":
+            pending["model"] = value
+            effort = codex_effort_for(value, current.get("effort"))
+            if effort:
+                pending["effort"] = effort
+        else:
+            pending[kind] = value
+        _codex_overrides_save(self.overrides)
+        return message
 
     def via_ipc(self, sid):
         with self.daemon.lock:
@@ -21240,23 +22054,58 @@ class CodexPlugin(AgentPlugin):
         reason = getattr(self, "view_only", {}).get(sid)
         if reason:
             raise RuntimeError(reason)
-        if action and sid in getattr(self, "queued", {}) and sid not in getattr(self, "consoles", {}):
+        # 在 Kiteline 终端里的（Windows 控制台、后台伪终端）能按键：确认、中断照样做（12-22 后台终端的 Codex 点「允许」被拦）
+        if action and sid in getattr(self, "queued", {}) and not self._terminal(sid):
             raise RuntimeError("这个 Codex 会话可以从手机发消息，确认、回答、中断请在 Codex 中操作")
 
     def send(self, sid, text, images):
         self._writable(sid)
+        setting = None if images else codex_setting(text)
+        if setting:
+            # 各端的模型、思考强度、模式菜单发来的设置命令（同 Claude 那边）：不当成话发给 Codex
+            return self.tune(sid, *setting)
+        command = None if images else goal_command(text)
+        if command and self._terminal(sid):
+            return self._tui_goal(sid, *command)
+        return self._send_message(sid, text, images, command)
+
+    def _send_message(self, sid, text, images, command=None):
+        # 目标正文直接作为消息发送，不再把其中的 /model、/goal 等解析为设置命令。
         pane = getattr(self, "consoles", {}).get(sid)
-        if pane and not images and not goal_command(text):
+        if (pane or sid in getattr(self, "asks", {})) and codex_console_approval(term_screen(pane or self.asks[sid], fresh=True)):
+            # 确认框开着：打的字进不了输入框，回车会被当成「允许」，批准了用户没看过的命令（12-22 用户发「继续」）
+            raise RuntimeError("Codex 正在等待批准一条命令，请先允许或拒绝，再发消息")
+        if pane and not images and not command:
             # Windows 控制台里的终端 Codex：直接打进它的输入框回车（忙时 Codex 自己排队），比排队消息可靠（12-08 Win11）
             console_send(int(pane.split(":", 1)[1]), text, [], True)
+            return "已发送"
+        expected = self.held.get(sid)
+        hosted = self._terminal(sid) if expected or sid in self.queued else None
+        if expected and hosted != "hosted:" + expected:
+            raise RuntimeError("这个后台会话已经结束")
+        if hosted and hosted.startswith("hosted:") and not command:
+            # Kiteline 后台终端里的 Codex（--no-daemon，扩展自带的那份）：同控制台，直接打进输入框回车（忙时 Codex 自己接着处理）。
+            # 排队消息要等 Codex 自己读，这种会话读不到，报「Codex 没有接收这条消息」（12-22）
+            entry = HOSTED.by_id(hosted.split(":", 1)[1])
+            if not entry:
+                raise RuntimeError("这个后台会话已经结束")
+            if codex_console_approval(term_screen(hosted, fresh=True)):
+                raise RuntimeError("Codex 正在等待批准一条命令，请先允许或拒绝，再发消息")
+            if images:
+                # 图片打不进终端：附上存好的文件路径（同 Claude 终端里的写法），Codex 用它的看图工具打开。
+                # 原来带图的走排队消息，这种会话不读，一直排着（12-22）
+                marks = " ".join("[附图] %s" % path for path in images)
+                text = ("%s %s" % (text.strip(), marks)) if (text or "").strip() else "请查看我发来的图片：%s" % marks
+            reply = hosted_call(entry, {"op": "send", "text": text, "keys": [], "submit": True}, timeout=30)
+            if isinstance(reply, dict) and reply.get("error"):
+                raise RuntimeError(reply["error"])
             return "已发送"
         queued = getattr(self, "queued", {}).get(sid)
         if queued:
             # 新版桌面版、--no-daemon 终端的会话：经 Codex 的排队消息发过去（codex_queue_send）。/goal 是命令不是话，排队消息里不认
-            if not images and goal_command(text):
+            if command:
                 raise RuntimeError("这个 Codex 会话请在 Codex 中设定目标")
             return codex_queue_send(sid, text, images, queued.get("activity") == "busy", queued.get("transcriptPath"))
-        command = None if images else goal_command(text)
         if command:
             # /goal 不是发给模型的话：交给后台服务设定目标（Codex 终端里的 /goal 也是这样，不进对话）
             if self.via_ipc(sid):
@@ -21264,13 +22113,20 @@ class CodexPlugin(AgentPlugin):
             return self.daemon.goal(sid, *command)
         if self.via_ipc(sid):
             return self.ipc.send_message(sid, text, images)
-        return self.daemon.send(sid, text, images)
+        extra = self.overrides.get(sid) if (self.overrides.get(sid) or {}).get("_turn") else None
+        reply = self.daemon.send(sid, text, images, codex_turn_overrides(extra))
+        if extra and reply == "已发送":   # 带上了；插进正在进行的一轮（turn/steer）带不了，留着等下一轮
+            extra.pop("_turn", None)    # 之后照终端里切的那样，等记录里出现新设置再丢掉
+            _codex_overrides_save(self.overrides)
+        return reply
 
     def key(self, sid, key):
         self._writable(sid, True)
-        pane = getattr(self, "consoles", {}).get(sid)
+        pane = getattr(self, "consoles", {}).get(sid) or getattr(self, "asks", {}).get(sid)
+        if not pane and (sid in self.queued or sid in self.held):
+            pane = self._terminal(sid)   # 后台终端里的、没在共享后台服务里的：中断（esc）也直接按
         if pane:
-            # Windows 控制台里的终端 Codex：确认框按它的快捷键（y / p / esc），中断按 esc
+            # Windows 控制台里的终端 Codex、停在确认框上的后台终端 Codex：确认框按它的快捷键（y / p / esc），中断按 esc
             name = CODEX_CONSOLE_KEYS.get(str(key).lower())
             if not name:
                 raise RuntimeError("不支持的按键：%s" % key)
@@ -21982,7 +22838,7 @@ class AgentPlugins:
                 detect = {"error": repr(exc)}
             row = {"id": plugin.id, "name": plugin.name, "version": plugin.version, "source": plugin.source,
                    "needs": list(plugin.needs), "abilities": plugin.abilities(), "support": plugin.support,
-                   "detect": detect, "status": "ok", "caps": list(plugin.caps)}
+                   "detect": detect, "status": "ok", "caps": plugin_caps(plugin.caps)}
             if plugin.mark:
                 row["mark"] = plugin.mark
             if plugin.speaker:
@@ -22089,6 +22945,14 @@ class AgentPlugins:
                 row["resume"] = False
             if plugin.mark:
                 row["mark"] = plugin.mark
+            if hasattr(plugin, "launch_choices"):
+                # 新会话页能选的模型、思考强度、权限模式（Codex：它缓存的模型列表 + 四档模式）；不给 = 这家只能用默认的
+                try:
+                    choices = plugin.launch_choices()
+                    if choices:
+                        row["options"] = choices
+                except Exception as exc:
+                    log("插件 %s 列启动选项出错：%r" % (plugin.id, exc))
             out.append(row)
         # 桌面应用：没有命令行可起，用它自己的深链接新建任务、电脑端按回车（插件的 new_task_targets / new_task，动作单见规范 3.3）
         for plugin in list(self.all):
@@ -27205,9 +28069,10 @@ HOSTED_PROMPT_WAIT = float(os.environ.get("CCPULSE_HOSTED_PROMPT_WAIT") or 25)
 HOSTED_VERIFY_WAIT = float(os.environ.get("CCPULSE_HOSTED_VERIFY_WAIT") or 15)
 # 还没发出去的第一句在排队列表里的编号（快照 queue 里多这一条，各端输入框上方看得到，能改、能删、能点立即发送；见 HostedSessions.annotate）
 HOSTED_FIRST_QID = "kl-first-prompt"
-# 后台会话换新版（HostedSessions.upgrade_stale）：多久看一次；界面、对话记录都安静了这么久才算闲着（0 = 不换）
+# 换版本要停掉原进程再 --resume，长会话会因此弹出恢复方式选择框。默认保留现有进程，
+# 新开或手动恢复时自然使用新版。只有明确设置正数的空闲秒数才轮询换版。
 HOSTED_UPGRADE_EVERY = float(os.environ.get("CCPULSE_HOSTED_UPGRADE_EVERY") or 60)
-HOSTED_UPGRADE_QUIET = float(os.environ.get("CCPULSE_HOSTED_UPGRADE_QUIET") or 600)
+HOSTED_UPGRADE_QUIET = float(os.environ.get("CCPULSE_HOSTED_UPGRADE_QUIET") or 0)
 # 启动时停在这些画面上 = 要用户本人处理（登录、要不要用环境变量里的 API Key），不替用户答，一认出来就报卡住，
 # 不干等到超时（终端没走完首次设置的电脑上，后台起的 claude 会停在选登录方式；手机那边的消息等不起）
 HOSTED_NEEDS_USER = ("selectloginmethod", "claudeaccountwithsubscription", "detectedacustomapikey",
@@ -27310,7 +28175,7 @@ def _same_dir(a, b):
 
 
 def mount_roots():
-    """这台电脑上挂载别的电脑文件的地方：sshfs / NFS / SMB 这类网络盘的挂载点、gvfs 的 sftp / smb 目录、home 下一层"""
+    """找对方目录时拿来接路径后半截的地方：sshfs / NFS / SMB 这类网络盘的挂载点、gvfs 的 sftp / smb 目录、本机根目录"""
     roots = []
     try:
         with open("/proc/mounts", encoding="utf-8", errors="replace") as handle:
@@ -27326,18 +28191,31 @@ def mount_roots():
         roots.append(gvfs)
     if sys.platform == "darwin":
         roots += globlib.glob("/Volumes/*")
+    if not IS_WINDOWS:
+        roots.append("/")   # 项目就在这台的本地磁盘上、是对方挂载了这台：对方路径去掉挂载点那截，剩下的就是这台上的绝对路径
     return roots
 
 
-def locate_dir(path, fingerprint=None):
+def _is_same_project(candidate, fingerprint=None, pid=None):
+    """candidate 是不是那台电脑上的同一个项目。先认项目 id（.kiteline/project.json，各台电脑读到的是同一个文件，
+    不管挂载路径怎么不一样）；candidate 上没有 id（老组件、写不进去）才退回指纹"""
+    if pid:
+        cid = project_id(candidate, create=False)
+        if cid:
+            return cid == pid
+    return bool(fingerprint) and _same_dir(fingerprint, dir_fingerprint(candidate))
+
+
+def locate_dir(path, fingerprint=None, pid=None):
     """别的电脑上的目录 path 在这台上是哪个：先看同一路径，再拿路径的后半截（至少两段）接到各个挂载点后面找；
-    给了指纹的要指纹对得上（挂载的是同一份文件），没给的只认同一路径。返回 {path, how}；找不到 path 为 None"""
+    给了项目 id 的按 id 认（同一份文件夹里的 .kiteline/project.json），没有 id 的按指纹认（挂载的是同一份文件），
+    都没给的只认同一路径。返回 {path, how}；找不到 path 为 None"""
     path = str(path or "").replace("\\", "/").rstrip("/")
     if not path:
         return {"path": None, "how": "none"}
-    if folder_reachable(path) and (not fingerprint or _same_dir(fingerprint, dir_fingerprint(path))):
+    if folder_reachable(path) and (not (pid or fingerprint) or _is_same_project(path, fingerprint, pid)):
         return {"path": path, "how": "same"}
-    if not fingerprint:
+    if not (pid or fingerprint):
         return {"path": None, "how": "none"}
     parts = [p for p in path.split("/") if p]
     roots = mount_roots()
@@ -27349,7 +28227,7 @@ def locate_dir(path, fingerprint=None):
             candidate = os.path.join(root, *tail)
             if candidate.rstrip("/") == path or not folder_reachable(candidate, 1.5):
                 continue
-            if _same_dir(fingerprint, dir_fingerprint(candidate)):
+            if _is_same_project(candidate, fingerprint, pid):
                 return {"path": candidate, "how": "mount"}
     return {"path": None, "how": "none"}
 
@@ -28136,13 +29014,18 @@ BUNDLED_CLIS = {
                       "/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex",
                       "~/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
                       "~/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex"],
-              "windows": [r"%ProgramFiles%\WindowsApps\OpenAI.Codex_*\app\resources\codex.exe"]},
+              "windows": [r"%ProgramFiles%\WindowsApps\OpenAI.Codex_*\app\resources\codex.exe"],
+              # VS Code 系编辑器里的 Codex 扩展（openai.chatgpt）也自带完整命令行：bin/<平台>/codex，各系统都有
+              # （12-22 反馈：只在 VS Code 里装了 Codex 的电脑，照 Claude Code 扩展那样把里面的 codex 拿来当命令行用；实测 0.179 完整可用）
+              "any": [os.path.join(root, "openai.chatgpt-*", "bin", "*", "codex.exe" if IS_WINDOWS else "codex")
+                      for root in VSCODE_EXTENSION_ROOTS]},
 }
 
 
 def bundled_cli(command):
     """桌面版自带的命令行（见 BUNDLED_CLIS）；没有返回 None"""
-    paths = (BUNDLED_CLIS.get(command) or {}).get("windows" if IS_WINDOWS else "mac" if sys.platform == "darwin" else "linux") or []
+    table = BUNDLED_CLIS.get(command) or {}
+    paths = (table.get("windows" if IS_WINDOWS else "mac" if sys.platform == "darwin" else "linux") or []) + (table.get("any") or [])
     for pattern in paths:
         found = sorted(globlib.glob(os.path.expandvars(os.path.expanduser(pattern))), key=_version_key, reverse=True)
         for path in found:
@@ -28152,8 +29035,8 @@ def bundled_cli(command):
 
 
 def _version_key(path):
-    """路径里的版本号（OpenAI.Codex_26.1201.5006.0_x64）→ 可比较的元组；没有版本号的排最后"""
-    match = re.search(r"_(\d+(?:\.\d+)+)_", path)
+    """路径里的版本号（OpenAI.Codex_26.1201.5006.0_x64、扩展目录 openai.chatgpt-26.1215.61830-linux-x64）→ 可比较的元组；没有版本号的排最后"""
+    match = re.search(r"[_-](\d+(?:\.\d+)+)(?:[_-]|[\\/])", path)
     return tuple(int(x) for x in match.group(1).split(".")) if match else ()
 
 
@@ -28807,6 +29690,26 @@ class HostedHolder:
             self.write(b"\r")
             if text and not self.recipe and HOSTED_MODEL_CMD.match(text.strip()):
                 self._confirm_switch(mark)
+            if text and self.recipe and self.recipe.get("inputMark"):
+                self._resubmit(text, str(self.recipe["inputMark"]))
+
+    def _resubmit(self, text, mark):
+        """回车被吞了就再按一次（配方给了输入框的提示符 inputMark 才做）：Codex 0.179 刚就绪时，粘贴后 0.3 秒的回车偶尔没反应，
+        字留在输入框里、会话一直不开始（12-22 反馈：消息已发出但新会话没出现；手动补一次回车就发出去了）。
+        看输入框那一行：还是以这段话开头就是没发出去。最多补两次，每次隔 1 秒；发出去了输入框会清空，不会重复发"""
+        head = " ".join(text.split())[:24]
+        if not head:
+            return
+        for _ in range(2):
+            time.sleep(1.0)
+            if not self.proc or self.proc.poll() is not None:
+                return
+            # 只看最下面那个提示符行（输入框在最下面；上面对话里用户的话也可能带着同样的符号）
+            boxes = [line.strip() for line in self.screen_now().split("\n") if line.strip().startswith(mark)]
+            if not boxes or not " ".join(boxes[-1][len(mark):].split()).startswith(head):
+                return
+            self.write(b"\r")
+            log("托管会话 %s：第一下回车没把话发出去，又按了一次" % self.id)
 
     def _confirm_switch(self, mark):
         """Kiteline 替用户键入的 /model（手机上切模型、会话群里改成员的模型，mod 没接上时走终端）：新版 Claude Code
@@ -29433,6 +30336,8 @@ class HostedSessions:
                 hit = self.agent_owner(snap["pid"], [e for e in others if e["agent"] == snap["agent"]])
                 if hit:
                     snap["hosted"] = hit["id"]
+                    if snap["agent"] == "codex":
+                        self.bound[hit["id"]] = snap["sessionId"]
                     caps = snap.setdefault("caps", [])
                     if "close" not in caps:
                         caps.append("close")
@@ -29457,10 +30362,14 @@ class HostedSessions:
         """没有进程号的别家会话是哪个托管会话起的：认过的、恢复时登记了会话编号的直接对上；新开的按工作目录相同、
         会话是在它启动之后才建的（取启动得最晚的那个，一个托管会话只认一个会话）"""
         sid = snap.get("sessionId")
-        hit = next((e for e in entries if self.bound.get(e["id"]) == sid or (e.get("sessionId") and e.get("sessionId") == sid)), None)
+        hit = next((e for e in entries if (self.bound.get(e["id"]) or e.get("sessionId")) == sid), None)
         if hit:
             self.bound[hit["id"]] = sid
             return hit
+        # 同一目录里打开的编辑器或桌面版不能认作后台终端，否则手机操作可能送到另一条会话。
+        if snap.get("agent") == "codex" and (snap.get("entrypoint") in ("codex-vscode", "codex-desktop")
+                                             or _codex_kind(None, snap.get("sessionKind")) in ("vscode", "desktop")):
+            return None
         started, cwd = snap.get("startedAt"), snap.get("cwd")
         if not isinstance(started, (int, float)) or not cwd:
             return None
@@ -29480,9 +30389,10 @@ class HostedSessions:
     def attach_terms(self, session_id):
         """列终端前把这个会话的「claude」终端接上（watcher 重启过、关掉过的也重新接）"""
         for entry in self.entries():
-            if not entry.get("ready") or entry.get("sessionId") != session_id or ("h-" + entry["id"]) in TERMS.terms:
+            sid = self.bound.get(entry["id"]) or entry.get("sessionId")
+            if not entry.get("ready") or sid != session_id or ("h-" + entry["id"]) in TERMS.terms:
                 continue
-            term = HostedTerm(entry)
+            term = HostedTerm(dict(entry, sessionId=sid))
             try:
                 term.start()
             except OSError as exc:
@@ -33516,8 +34426,344 @@ HANDOFF_MARK = "接手一项做到一半的工作"   # 接力时发给接手会�
 HANDOFF_IDS = re.compile(r"\b(?:msg|req|toolu|srvtoolu)_[A-Za-z0-9]{12,}\b|\bsk-ant-[A-Za-z0-9_-]{12,}")
 
 
+class AgentQueue:
+    """Kiteline 自管的待发队列。插件只在真正发出时调用。多台电脑连接同一个 watcher 目录时，用事务认领同一条。"""
+
+    def __init__(self):
+        self.path = os.path.join(DATA_DIR, "agent-queue.sqlite")
+        self.notified = {}
+        self.last_receipt = 0
+
+    @staticmethod
+    def scope(snap):
+        return json.dumps([snap.get("agent"), snap["sessionId"], snap.get("cwd")], ensure_ascii=False)
+
+    def change(self, snap, operation):
+        os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
+        if not os.path.exists(self.path):
+            os.close(os.open(self.path, os.O_CREAT | os.O_WRONLY, 0o600))
+        db = sqlite3.connect(self.path, timeout=2)
+        try:
+            with db:
+                db.execute("CREATE TABLE IF NOT EXISTS queues (scope TEXT PRIMARY KEY, items TEXT NOT NULL)")
+                db.execute("BEGIN IMMEDIATE")
+                key = self.scope(snap)
+                row = db.execute("SELECT items FROM queues WHERE scope=?", (key,)).fetchone()
+                items = json.loads(row[0]) if row else []
+                result = operation(items, db)
+                if items:
+                    db.execute("INSERT OR REPLACE INTO queues VALUES (?,?)", (key, json.dumps(items, ensure_ascii=False)))
+                elif row:
+                    db.execute("DELETE FROM queues WHERE scope=?", (key,))
+                return result
+        finally:
+            db.close()
+
+    @staticmethod
+    def receipt(db, qid, state):
+        # 和出队同一事务，只记编号与结果。每个连接各自读，断线重连可以补收。
+        db.execute("CREATE TABLE IF NOT EXISTS receipts (seq INTEGER PRIMARY KEY AUTOINCREMENT,"
+                   "qid TEXT UNIQUE, state TEXT, at INTEGER)")
+        now = int(time.time())
+        db.execute("INSERT OR REPLACE INTO receipts(qid,state,at) VALUES (?,?,?)", (qid, state, now))
+        db.execute("DELETE FROM receipts WHERE at < ? OR seq <= (SELECT MAX(seq) FROM receipts) - 4096",
+                   (now - 14 * 86400,))
+
+    @staticmethod
+    def codex_state(q, sid, cancel=False):
+        """仅操作 Kiteline 刚写入的那一行。Codex 已取走和我们成功撤回要分开。"""
+        name = q["codexDB"]
+        if not re.fullmatch(r"queue_[0-9]+[.]sqlite", name):
+            return None
+        path = os.path.join(CODEX_HOME, name)
+        if not os.path.isfile(path):
+            return None
+        try:
+            native = (sqlite3.connect("file:%s?mode=rw" % pathname2url(path), uri=True, timeout=1)
+                      if cancel else sqlite_ro(path, timeout=0.1))
+            try:
+                args = (q["codexRow"], sid)
+                with native:
+                    if cancel:
+                        native.execute("BEGIN IMMEDIATE")
+                    row = native.execute("SELECT payload_json FROM queued_items WHERE id=? AND thread_id=?", args).fetchone()
+                    if not row:
+                        return "sent"
+                    if not cancel:
+                        return "pending"
+                    if json.loads(row[0]).get("UserInput", {}).get("client_id") != "kiteline-" + q["codexRow"]:
+                        return None
+                    native.execute("DELETE FROM queued_items WHERE id=? AND thread_id=?", args)
+                    return "cancelled"
+            finally:
+                native.close()
+        except (sqlite3.Error, ValueError, AttributeError, TypeError):
+            return None   # 锁定、迁移、格式变动都不能当作已取走
+
+    def sync(self, qids, cancel=False):
+        """群主机重连按编号补查；退群前撤销。会话即使已关闭，也能查到它的队列。"""
+        if not isinstance(qids, list):
+            raise RuntimeError("请求格式无效")
+        wanted = {q for q in qids if isinstance(q, str) and q.startswith("kq-")}
+        if not wanted or not os.path.isfile(self.path):
+            return {}
+        db = sqlite3.connect(self.path, timeout=2)
+        try:
+            with db:
+                db.execute("BEGIN IMMEDIATE" if cancel else "BEGIN")
+                states = {}
+                if db.execute("SELECT 1 FROM sqlite_master WHERE name='receipts'").fetchone():
+                    states = {k: v for k, v in db.execute("SELECT qid,state FROM receipts") if k in wanted}
+                for scope, raw in db.execute("SELECT scope,items FROM queues").fetchall():
+                    items = json.loads(raw)
+                    keep = []
+                    for q in items:
+                        qid = q["id"]
+                        if qid not in wanted or not cancel or q.get("claim"):
+                            keep.append(q)
+                            if qid in wanted:
+                                states[qid] = "retry" if q.get("paused") else "pending"
+                            continue
+                        state = self.codex_state(q, json.loads(scope)[1], True) if q.get("codexRow") else "cancelled"
+                        if not state:
+                            states[qid] = "pending"  # 原生队列暂时不可读，保留关联和成员
+                            keep.append(q)
+                            continue
+                        states[qid] = state
+                        self.receipt(db, qid, state)
+                    if len(items) != len(keep):
+                        if keep:
+                            db.execute("UPDATE queues SET items=? WHERE scope=?", (json.dumps(keep, ensure_ascii=False), scope))
+                        else:
+                            db.execute("DELETE FROM queues WHERE scope=?", (scope,))
+                # 队列和回执都不存在（如电脑离线超过回执保留期），不可重发或推断为送达。
+                return {qid: states.get(qid, "unknown") for qid in wanted}
+        finally:
+            db.close()
+
+    def reconcile_codex(self, db, rows):
+        """原应用接管后不再触发 flush。每轮只核对仍由 Codex 保管的编号。"""
+        for scope, raw in list(rows.items()):
+            if '"codexRow":' not in raw:
+                continue
+            sid = json.loads(scope)[1]
+            taken = {q["id"] for q in json.loads(raw) if q.get("codexRow") and self.codex_state(q, sid) == "sent"}
+            if not taken:
+                continue
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                # 别的电脑可能刚撤销了这条，以事务内重新读到的队列为准。
+                row = db.execute("SELECT items FROM queues WHERE scope=?", (scope,)).fetchone()
+                items = json.loads(row[0]) if row else []
+                for q in items:
+                    if q["id"] in taken:
+                        self.receipt(db, q["id"], "sent")
+                keep = [q for q in items if q["id"] not in taken]
+                if keep:
+                    if len(keep) < len(items):
+                        keep[0]["after"] = time.time() + 8
+                    rows[scope] = json.dumps(keep, ensure_ascii=False)
+                    db.execute("UPDATE queues SET items=? WHERE scope=?", (rows[scope], scope))
+                else:
+                    rows.pop(scope, None)
+                    db.execute("DELETE FROM queues WHERE scope=?", (scope,))
+
+    @staticmethod
+    def ready(snap, items, now):
+        return (snap.get("activity") == "idle" and not snap.get("readOnly") and items
+                and not items[0].get("paused") and not any(q.get("claim") or q.get("codexRow") for q in items)
+                and max(items[0].get("hold", 0), items[0].get("after", 0)) <= now)
+
+    def annotate(self, snapshots):
+        if not os.path.isfile(self.path):
+            return
+        db = sqlite3.connect(self.path, timeout=0.2)
+        try:
+            rows = dict(db.execute("SELECT scope,items FROM queues"))
+            self.reconcile_codex(db, rows)
+            receipts = []
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='receipts'").fetchone():
+                receipts = db.execute("SELECT seq,qid,state FROM receipts WHERE seq>? ORDER BY seq",
+                                      (self.last_receipt,)).fetchall()
+        finally:
+            db.close()
+        now = time.time()
+        if receipts:
+            emit({"event": "agent_queue_results", "results": {qid: state for _, qid, state in receipts}})
+            self.last_receipt = receipts[-1][0]
+        self.notified = {qid: t for qid, t in self.notified.items() if t > now - 5}
+        for snap in snapshots:
+            if not snap.get("agent") or snap["agent"] == "claude-code":
+                continue
+            # 插件可能复用快照。不要把上一次附上的排队行再拼一遍。
+            old = [q for q in snap.get("queue") or [] if not q["id"].startswith("kq-")]
+            raw = rows.get(self.scope(snap))
+            if not raw:
+                snap["queue"] = old
+                continue
+            items = json.loads(raw)
+            snap["queue"] = old + [{"id": q["id"], "text": q["text"] or "[图片]",
+                                    "paused": bool(q.get("paused") or (q.get("claim") and now - q["claimed"] >= 120))}
+                                   for q in items]
+            if self.ready(snap, items, now) and not old:
+                qid = items[0]["id"]
+                if qid not in self.notified:
+                    self.notified[qid] = now
+                    # 由电脑端取，插件返回的按键等动作单仍走原来的投递通道。
+                    emit({"event": "agent_queue_ready", "sessionId": snap["sessionId"], "qid": qid})
+
+    def enqueue(self, snap, request, native=None):
+        text = (request.get("text") or "").strip()
+        images = [p for p in request.get("images") or [] if isinstance(p, str)]
+        if not native and (not (text or images) or re.match(r"^/[\w:.-]+(?:\s|$)", text) or snap.get("readOnly")):
+            return None
+        busy = native is not None or snap.get("activity") in ("busy", "waiting")
+        if not busy and not os.path.isfile(self.path):
+            return None
+
+        def add(items, db):
+            if not busy and not items:
+                return None
+            qid = "kq-" + uuid.uuid4().hex
+            item = {"id": qid, "text": text, "images": images}
+            if native:
+                item.update(codexRow=native["codexRow"], codexDB=native["codexDB"])
+            items.append(item)
+            return {"message": "已排队", "later": True, "qid": qid}
+        return self.change(snap, add)
+
+    def finish(self, snap, qid, claim, success, deferred=None):
+        def done(items, db):
+            for i, q in enumerate(items):
+                if q["id"] == qid and claim and q.get("claim") == claim:
+                    if deferred and deferred.get("codexRow") and deferred.get("codexDB"):
+                        q.pop("claim")
+                        q.update(codexRow=deferred["codexRow"], codexDB=deferred["codexDB"], paused=False)
+                        self.receipt(db, qid, "pending")
+                        break
+                    self.receipt(db, qid, "unknown" if deferred else ("sent" if success else "retry"))
+                    if success:
+                        items.pop(i)
+                        if items:
+                            # 等刚发出的一条进入忙态，避免同一个空闲快照连续投递。
+                            items[0]["after"] = time.time() + 8
+                    else:
+                        q.pop("claim", None)
+                        q["paused"] = True   # 结果不明不自动重发，保留供手动处理
+                    break
+        self.change(snap, done)
+
+    def action(self, snap, req, plugins):
+        qid, op = req.get("qid"), req.get("action")
+        if op == "finish":
+            self.finish(snap, qid, req.get("claim"), req.get("success") is True)
+            return {}
+        claim = uuid.uuid4().hex
+        now = time.time()
+
+        def adjust(items, db):
+            pos = next((i for i, q in enumerate(items) if q["id"] == qid), None)
+            if pos is None:
+                return {"gone": True, "message": "这条消息已不在队列中"}
+            q = items[pos]
+            if op == "flush" and (pos != 0 or not self.ready(snap, items, now)):
+                return {}
+            if q.get("claim"):
+                if now - q["claimed"] < 120:
+                    raise RuntimeError("正在发送…")
+                # 上一台电脑在投递期间退出，超时后只允许用户手动处理。
+                q.pop("claim")
+                q["paused"] = True
+            # 原应用还没取走时，先撤回属于本条的原生行，再操作 Kiteline 队列。
+            # 若已经被取走，不能让编辑或移动把同一条再送一次。
+            if op == "edit" and not (req.get("text") or "").strip():
+                raise RuntimeError("内容为空")
+            if op == "move":
+                to = pos + (-1 if req.get("dir") == -1 else 1)
+                if not 0 <= to < len(items):
+                    return {"message": "已更新"}
+                affected = [q, items[to]]
+            elif op == "now" and not q.get("codexRow"):
+                if snap.get("readOnly") or q.get("hold", 0) > now or any(x.get("claim") for x in items):
+                    raise RuntimeError("请等编辑或发送完成后再试")
+                affected = items
+            elif op in ("delete", "edit") or (op == "hold" and req.get("on") is not False):
+                affected = [q]
+            else:
+                affected = []
+            native = [x for x in affected if x.get("codexRow")]
+            if len(native) > 1:
+                raise RuntimeError("消息仍在 Codex 中排队，可以取消，请勿重复发送")
+            for row in native:
+                state = self.codex_state(row, snap["sessionId"], True)
+                if not state:
+                    raise RuntimeError("Codex 队列暂时不可用，请稍后再试")
+                if state == "sent":
+                    items.remove(row)
+                    self.receipt(db, row["id"], state)
+                    if row is q:
+                        return {"gone": True, "message": "这条消息已不在队列中"}
+                    q["after"] = now + 8
+                    return {"later": True, "message": "已更新"}
+                row.pop("codexRow")
+                row.pop("codexDB")
+            if op == "delete":
+                items.pop(pos)
+                self.receipt(db, qid, "cancelled")
+            elif op == "move":
+                items[pos], items[to] = items[to], q
+            elif op == "hold":
+                q["hold"] = now + 600 if req.get("on") is not False else 0
+            elif op == "edit":
+                text = req["text"].strip()
+                if q.get("paused"):
+                    self.receipt(db, qid, "pending")
+                q.update(text=text, hold=0, paused=False)
+            elif op in ("now", "flush"):
+                if any(x.get("codexRow") for x in items):
+                    raise RuntimeError("消息仍在 Codex 中排队，可以取消，请勿重复发送")
+                if snap.get("readOnly"):
+                    raise RuntimeError("此会话为只读")
+                if q.get("hold", 0) > now or any(x.get("claim") for x in items):
+                    raise RuntimeError("请等编辑或发送完成后再试")
+                # 只能经原应用排队的 Codex 无法中断。等待审批时也不能往终端送回车。
+                if snap.get("activity") == "waiting" or (snap.get("activity") != "idle" and
+                        snap.get("queueSend") and not (snap.get("hosted") or snap.get("consoleCtl"))):
+                    items.insert(0, items.pop(pos))
+                    if q.get("paused"):
+                        self.receipt(db, qid, "pending")
+                    q["paused"] = False
+                    return {"later": True, "message": "已移到队首，会话空闲后发送"}
+                q.update(claim=claim, claimed=now)
+                return {"send": q}
+            else:
+                raise RuntimeError("请求格式无效")
+            return {"message": "已更新"}
+
+        result = self.change(snap, adjust)
+        if "send" not in result:
+            return result
+        q = result["send"]
+        try:
+            reply = plugins.handle(snap["agent"], {"cmd": "agent_send", "sessionId": snap["sessionId"],
+                                   "text": q["text"], "images": q["images"], "ui": req.get("ui", [])})
+            if reply.get("ok") is False:
+                raise RuntimeError(reply.get("error") or "发送失败")
+            if reply.get("ui"):
+                return dict(reply, claim=claim)
+        except Exception:
+            self.finish(snap, qid, claim, False)
+            raise
+        deferred = reply if reply.get("later") is True else None
+        self.finish(snap, qid, claim, True, deferred)
+        if deferred and reply.get("codexRow"):
+            reply = {"message": reply["message"], "later": True, "qid": qid}
+        return reply
+
+
 class Watcher:
     def __init__(self, plugins=None):
+        self.agent_queue = AgentQueue()
         self.sessions = {}     # sessionId -> 最近一次快照（含已退出的，便于历史请求）
         self.tailers = {}      # sessionId -> Tailer（transcript；Codex 是 rollout）
         self.outboxes = {}     # sessionId -> Tailer（outbox）
@@ -33554,6 +34800,10 @@ class Watcher:
             if sid not in self.outboxes:
                 self.outboxes[sid] = Tailer(outbox_path(sid))
         self.live = live
+        try:
+            self.agent_queue.annotate(snapshots)
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            log("排队列表暂时不可用：%r" % exc)
         for sid in list(self.tailers.keys()):
             if sid not in live:
                 del self.tailers[sid]
@@ -33653,7 +34903,10 @@ class Watcher:
         else:
             path = self.path_for(session_id)
             normalize = plugin.normalize if plugin is not None else None
-            items, more, _ = read_history(path, None, 1500, normalize)
+            if agent == "codex" and not after:
+                items, more, _ = codex_history(path, None, 1500)
+            else:
+                items, more, _ = read_history(path, None, 1500, normalize)
             if after:
                 items = [i for i in items if not str(i.get("id") or "").split(".")[0].isdigit() or int(str(i["id"]).split(".")[0]) >= after]
             elif more:   # 对话很长：任务本身在开头，单独读开头那一段
@@ -33816,10 +35069,11 @@ class Watcher:
             # 在后台伪终端里跑的别家 agent：关闭会话 = 结束后台这一份（各家自己的退出命令不一定有，进程收掉最干净）
             held = (self.sessions.get(request.get("sessionId")) or {}).get("hosted")
             if held and agent != "claude-code" and (HOSTED.by_id(held) or {}).get("agent"):
+                independent = agent == "codex" and request.get("sessionId") in getattr(self.plugins.get(agent), "held", {})
                 def stop_held():
                     if not HOSTED.stop({"hosted": held}).get("stopped"):
                         raise RuntimeError("后台运行的会话没有结束")
-                    if agent == "codex":
+                    if agent == "codex" and not independent:
                         # Codex 的会话在共享后台服务里，终端界面退了它还载入着、一直留在列表里：照它自己的关闭再归档（恢复时会先取消归档）
                         try:
                             self.plugins.handle(agent, request)
@@ -33827,7 +35081,32 @@ class Watcher:
                             log("后台运行的 Codex 会话归档没成：%r" % exc)
                     return {"message": "已结束后台运行的会话"}
                 return respond_later(request, stop_held)
-        if cmd in ("agent_send", "agent_key", "agent_answer", "agent_close", "agent_ui"):
+        if cmd == "agent_queue_sync":
+            return {"results": self.agent_queue.sync(request.get("qids"), request.get("cancel") is True)}
+        if cmd == "agent_queue":
+            sid = request.get("sessionId")
+            if sid not in self.live or agent == "claude-code":
+                raise RuntimeError("会话不存在或已结束")
+            return self.agent_queue.action(self.sessions[sid], request, self.plugins)
+        if cmd == "agent_send":
+            sid = request.get("sessionId")
+            if request.get("kitelineQueue") and agent != "claude-code" and sid in self.live:
+                queued = self.agent_queue.enqueue(self.sessions[sid], request)
+                if queued:
+                    return queued
+            # 发的时候会话正在工作：多半排到这一轮之后才读到。回 later，各端把它放进「排队中」列表、等它出现在对话里再收掉，
+            # 不挂在对话最下面像卡住了（12-22 反馈：Codex 在 VS Code 里跑一长轮时发的话一直停在最下面）。各家 agent 都这样；
+            # 插件自己说了（later: true / false）以它为准。斜杠命令（切模型、目标……）不是话，不算
+            busy = (self.sessions.get(request.get("sessionId")) or {}).get("activity") in ("busy", "waiting")
+            result = self.plugins.handle(agent, request)
+            if (agent == "codex" and request.get("kitelineQueue") and sid in self.live and isinstance(result, dict)
+                    and result.get("later") and result.get("codexRow") and result.get("codexDB")):
+                pending = self.agent_queue.enqueue(self.sessions[sid], request, native=result)
+                return dict(pending, message=result["message"])
+            if isinstance(result, dict) and "later" not in result and busy and not (request.get("text") or "").lstrip().startswith("/"):
+                result = dict(result, later=True)
+            return result
+        if cmd in ("agent_key", "agent_answer", "agent_close", "agent_ui"):
             return self.plugins.handle(agent, request)
         if cmd == "plugins":
             return {"plugins": self.plugins.describe(), "hostApi": HOST_API, "hostCaps": sorted(HOST_CAPS)}
@@ -33946,7 +35225,10 @@ class Watcher:
             limit = int(request.get("limit") or HISTORY_DEFAULT_LIMIT)
             limit = max(1, min(limit, 400))
             before = request.get("before")
-            items, has_more, end = read_history(path, before, limit, self.normalizer(session_id))
+            if agent == "codex":
+                items, has_more, end = codex_history(path, before, limit)
+            else:
+                items, has_more, end = read_history(path, before, limit, self.normalizer(session_id))
             # 智能体发的图按时间并进这一页
             # 区间是 [本页最早, 上一页最早)：客户端翻页时带上 beforeTs（它手里最早一条的时间）
             ts_values = [item["ts"] for item in items if item.get("ts")]
@@ -34122,13 +35404,13 @@ class Watcher:
             cwd = str(request.get("cwd") or (self.sessions.get(sid) or {}).get("cwd") or "")
             text = self.handoff_text(sid, str(request.get("agent") or "claude-code"), cwd, int(request.get("after") or 0),
                                      max(5000, min(int(request.get("limit") or 60000), 60000)), request.get("git") is not False)
-            return {"text": text, "cwd": cwd, "fingerprint": dir_fingerprint(cwd)}
+            return {"text": text, "cwd": cwd, "fingerprint": dir_fingerprint(cwd), "projectId": project_id(cwd)}
         if cmd == "handoff_save":
             # 交接回原会话：中间接手的那几段整理好的内容存到这台电脑上，电脑端把路径写进发给原会话的消息里
             return {"path": save_handoff(str(request.get("text") or ""))}
         if cmd == "locate_dir":
             # 跨电脑接力：别的电脑上的项目目录在这台上是哪个（挂载的是同一份文件，路径不一样）
-            return locate_dir(str(request.get("path") or ""), request.get("fingerprint"))
+            return locate_dir(str(request.get("path") or ""), request.get("fingerprint"), request.get("projectId"))
         if cmd == "hosted_start":
             wanted = request.get("agent")
             for inner in ("_recipe", "_claude", "_flags", "_network", "_lead"):   # 只给 watcher 自己用的（见 upgrade_stale），外面传来的不认
@@ -34183,7 +35465,11 @@ class Watcher:
                 plugin = self.plugins.get(wanted)
                 recipe = None
                 if plugin is not None and hasattr(plugin, "launch"):
-                    recipe = plugin.launch(request.get("cwd"), request.get("sessionId") or None)
+                    if getattr(plugin, "launch_options", False) and isinstance(request.get("launch"), dict):
+                        # 新会话页选的模型、思考强度、权限模式：认得的插件（Codex）当启动参数带上
+                        recipe = plugin.launch(request.get("cwd"), request.get("sessionId") or None, launch=request["launch"])
+                    else:
+                        recipe = plugin.launch(request.get("cwd"), request.get("sessionId") or None)
                 if not isinstance(recipe, dict) or not recipe.get("argv"):
                     label = getattr(plugin, "name", None) or wanted
                     fresh = None
@@ -34910,7 +36196,7 @@ def machine_info():
         pass
     try:
         forms = claude_forms()
-        if forms or os.path.isdir(os.path.join(HOME, ".claude")):
+        if forms or os.path.isdir(claude_config_dir()):
             info["claude"] = {"installed": True, "forms": forms}
     except Exception as exc:
         log("读 Claude Code 版本失败：%r" % exc)

@@ -47,7 +47,7 @@ FORK_PROMPT = ("「%s」这个会话的内容带到了这个新会话里：原�
 OWN_PATHS = {"/api/history", "/api/media", "/api/rewind", "/api/relay", "/api/viewed"}
 ADOPT_MS = 10 * 60 * 1000       # 后台启动没回会话编号时：十分钟内在同一项目里新出现的那家 agent 的会话就是它
 SETTLE_MS = 2 * 60 * 1000   # 刚接力的这段时间里，接手的会话还没出现在列表里不算它关了
-_ID = re.compile(r"^(\d+)\.(\d+)$")
+_ID = re.compile(r"^(-?\d+)\.(\d+)$")
 
 
 def agent_name(agent, cards=None):
@@ -68,6 +68,8 @@ def shift_id(value, k):
 def split_offset(value):
     """拼接后的行偏移 → (第几段, 段里的偏移)"""
     value = int(value)
+    if value < 0:   # 第一段是 Codex 副本时，继承的历史在副本自己的记录之前
+        return 0, value
     return value >> SHIFT, value & (SEG - 1)
 
 
@@ -111,6 +113,8 @@ class Relay:
         with self._lock:
             data = {"chains": self.chains}
         config.write_private(self._file, json.dumps(data, ensure_ascii=False))
+        # 接力认领编号或交接回时，在线会话列表可能没有变化。
+        self.app.groups.sessions_changed()
 
     # MARK: 链
 
@@ -223,6 +227,8 @@ class Relay:
             return 400, {"ok": False, "error": "会话已结束，无法接力"}
         if record.activity != "idle":
             return 400, {"ok": False, "error": "会话正在运行，请等它停下或先中断"}
+        if record.snap.get("queue"):
+            return 400, {"ok": False, "error": "会话中还有排队消息，请等它们送达或取消后再接力"}
         mine = record.snap.get("agent") or "claude-code"
         target_id = source_id or record.source_id
         cross = target_id != record.source_id
@@ -252,11 +258,13 @@ class Relay:
                     return 400, {"ok": False, "error": "两台电脑上的 Kiteline 组件要更新到最新版才能跨电脑接力"}
                 try:
                     text, exported = self._collect(head, 0)
-                    found = target.request({"cmd": "locate_dir", "path": exported.get("cwd") or cwd, "fingerprint": exported.get("fingerprint")},
+                    found = target.request({"cmd": "locate_dir", "path": exported.get("cwd") or cwd, "fingerprint": exported.get("fingerprint"),
+                                            "projectId": exported.get("projectId")},
                                            timeout=60) if cross else {"path": cwd}
                 except Exception as exc:  # noqa: BLE001
                     return 400, {"ok": False, "error": "整理交接内容失败：%s" % exc}
                 if not found.get("path"):
+                    log.write("接力没找到目录（%s）：原目录 %s，项目 id %s" % (getattr(target, "name", ""), exported.get("cwd") or cwd, exported.get("projectId") or "没读到"))
                     return 400, {"ok": False, "error": "在「%s」上找不到这个项目的目录：两台电脑要能看到同一份文件（例如都挂载了同一台电脑的文件夹）"
                                  % getattr(target, "name", "")}
                 target_cwd = found["path"]
@@ -363,7 +371,8 @@ class Relay:
             text, exported = self._collect(head, 0, info)
             cwd = exported.get("cwd") or ""
             if cwd and target.id != source.id:
-                cwd = target.request({"cmd": "locate_dir", "path": cwd, "fingerprint": exported.get("fingerprint")}, timeout=60).get("path")
+                cwd = target.request({"cmd": "locate_dir", "path": cwd, "fingerprint": exported.get("fingerprint"),
+                                      "projectId": exported.get("projectId")}, timeout=60).get("path")
         except Exception as exc:  # noqa: BLE001
             return 400, {"ok": False, "error": "整理交接内容失败：%s" % exc}
         if not cwd:
@@ -415,6 +424,8 @@ class Relay:
             return 400, {"ok": False, "error": "会话正在运行，请等它停下或先中断"}
         if mine and mine.activity != "idle":
             return 400, {"ok": False, "error": "要交接回的会话正在运行，请等它停下"}
+        if any(r and r.snap.get("queue") for r in (record, mine)):
+            return 400, {"ok": False, "error": "会话中还有排队消息，请等它们送达或取消后再接力"}
         source_id, sid = to.split("#", 1)
         target = self.app.store.source(source_id)
         if not target or not target.live:

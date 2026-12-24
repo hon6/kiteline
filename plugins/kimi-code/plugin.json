@@ -1,7 +1,7 @@
 {
  "id": "kimi-code",
  "name": "Kimi Code",
- "version": "1.1.6",
+ "version": "1.1.7",
  "summary": "月之暗面的编程 agent：查看会话、状态和完整对话；在 tmux 中运行、或由 Kiteline 在后台运行时可回复、确认、回答提问和中断；VS Code 扩展里可从手机发消息",
  "summaryEn": "Moonshot AI's coding agent: view sessions, status and full conversations; reply, confirm, answer questions and interrupt when it runs in tmux or in the background through Kiteline; send messages to its VS Code extension from your phone",
  "needs": [
@@ -113,8 +113,8 @@
  ],
  "speaker": "Kimi",
  "caps": [],
- "notes": "适配 Kimi Code 2.9：在新的项目文件夹里新建任务时，会自动通过它新版的「信任此项目」确认，不再停在确认框上直到超时。已在 Mac、Linux、Windows 上用 2.9.1 实测新建、回复、关闭和恢复。",
- "notesEn": "Works with Kimi Code 2.9: starting a task in a new project folder now gets past its new \"Trust this project?\" prompt instead of waiting there until it times out. Tested with 2.9.1 on Mac, Linux and Windows: starting, replying, closing and resuming.",
+ "notes": "修复 Windows 上发给 VS Code 中 Kimi Code 的消息可能无法送达的问题。确认和中断请在电脑上的 Kimi 面板中操作。",
+ "notesEn": "Fixed message delivery to Kimi Code in VS Code on Windows. Use the Kimi panel on your computer to approve requests or interrupt a task.",
  "gaps": [
   {
    "kind": "unsupported",

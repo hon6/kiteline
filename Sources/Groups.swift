@@ -43,6 +43,8 @@ final class Groups {
         var cwd: String?
         var agent: String?
         var joinedAt: Double
+        /// 上次接收群说明的会话可能已交接。群成员的 key、角色、任务归属仍沿用原值。
+        var activeKey: String?
         /// 群说明送到了没有：没送到的下一次投递时带上
         var briefed: Bool?
         /// 角色（「后端」「测试」，12 字以内）、一句话职责；用户定的或负责人指派的
@@ -136,6 +138,8 @@ final class Groups {
         /// 各收件成员的投递状态：pending 排队 / sent 已送达 / filled 已填入未提交 / ended 会话已关闭（恢复时补上）/ paused 转发暂停 / failed
         var states: [String: String]?
         var notes: [String: String]?
+        /// 已经由 Kiteline 队列接管的成员。重启只等回执，不重复投递。
+        var queueIDs: [String: String]?
         /// 消息出自那个会话对话里的哪一条（agent 发的：跳回原消息用）
         var itemId: String?
         /// 群提示是哪一种（created 建群 / joined 加入 / left 移出 / renamed 用户改名 / named agent 起名 / paused / resumed / autopaused）
@@ -246,7 +250,7 @@ final class Groups {
     func leadCap(_ id: String) -> [String: Any] {
         guard let group = group(id), let lead = group.members.first(where: { $0.key == group.lead }) else { return [:] }
         if lead.readOnly == true { return ["readOnly": true] }
-        let mode = AppState.shared.store.record(withKey: lead.key)?.snapshot.effort?.mode
+        let mode = Self.record(lead.key)?.snapshot.effort?.mode
         if mode == "plan" { return ["readOnly": true] }
         if mode == "bypassPermissions" { return [:] }
         return ["mode": ["default", "acceptEdits", "auto"].contains(mode ?? "") ? mode! : "default"]
@@ -278,9 +282,11 @@ final class Groups {
     /// 排队要投的：(群, 消息, 收件成员, 进队时间)。一次投一条（投递要占前台、按键），投完再下一条
     private var queue: [(group: String, message: String, key: String, since: Date)] = []
     private var delivering = false
+    private var sendingTo: (group: String, key: String)?
+    private var removing = Set<String>()
     /// 上次推给 watcher 的那份（没变不重推）、群成员里上次在跑的（变了要重推）
     private var pushedAgents: Data?
-    private var liveMembers: Set<String> = []
+    private var liveMembers: [String: String] = [:]   // 成员 key → 当前在线的会话 key
     /// 各群上次推送的时间
     private var lastPush: [String: Date] = [:]
     /// 席位会话 → 群 id（会话列表、完成提醒在别的线程上问，单独一把锁）
@@ -297,7 +303,7 @@ final class Groups {
         // 上次退出时没投完的：会话还在就接着投（启动时会话列表还没来，等第一次快照）
         for group in store.groups {
             for message in group.messages {
-                for (key, state) in message.states ?? [:] where state == "pending" {
+                for (key, state) in message.states ?? [:] where state == "pending" && message.queueIDs?[key] == nil {
                     queue.append((group.id, message.id, key, Date()))
                 }
             }
@@ -375,7 +381,7 @@ final class Groups {
             }
         case ("POST", "/api/groups/member"):
             guard group(id) != nil else { respond(.error("会话群不存在", status: 404)); return }
-            if let problem = setMember(id, body["key"] as? String ?? "", body) { respond(.error(problem, status: 400)); return }
+            if let problem = setMember(id, Self.rosterKey(body["key"] as? String ?? "", in: group(id)), body) { respond(.error(problem, status: 400)); return }
             respond(.json(["ok": true, "group": group(id).map(summary) ?? [:]]))
         case ("POST", "/api/groups/create"):
             let keys = Self.keys(body["keys"])
@@ -391,14 +397,17 @@ final class Groups {
             respond(.json(["ok": true, "group": summary(self.group(group.id) ?? group)]))
         case ("POST", "/api/groups/add"):
             guard group(id) != nil else { respond(.error("会话群不存在", status: 404)); return }
-            let keys = Self.keys(body["keys"])
+            let keys = Self.keys(body["keys"], in: group(id))
             guard !keys.isEmpty else { respond(.error("没有选会话", status: 400)); return }
             add(keys, to: id)
             respond(.json(["ok": true, "group": group(id).map(summary) ?? [:]]))
         case ("POST", "/api/groups/remove"):
             guard let key = body["key"] as? String, group(id) != nil else { respond(.error("会话群不存在", status: 404)); return }
-            remove(key, from: id)
-            respond(.json(["ok": true, "group": group(id).map(summary) as Any? ?? NSNull()]))
+            let member = Self.rosterKey(key, in: group(id))
+            cancelBeforeRemoval(id, member: member, respond: respond) {
+                self.remove(member, from: id)
+                respond(.json(["ok": true, "group": self.group(id).map(self.summary) as Any? ?? NSNull()]))
+            }
         case ("POST", "/api/groups/rename"):
             let name = (body["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !name.isEmpty else { respond(.error("群名不能为空", status: 400)); return }
@@ -420,10 +429,12 @@ final class Groups {
             replace(group, changed: nil)
             respond(.json(["ok": true, "group": summary(group)]))
         case ("POST", "/api/groups/delete"):
-            mutate { $0.groups.removeAll { $0.id == id } }
-            queue.removeAll { $0.group == id }
-            try? FileManager.default.removeItem(at: mediaDir(id))
-            respond(.json(summaryPayload()))
+            cancelBeforeRemoval(id, member: nil, respond: respond) {
+                self.mutate { $0.groups.removeAll { $0.id == id } }
+                self.queue.removeAll { $0.group == id }
+                try? FileManager.default.removeItem(at: self.mediaDir(id))
+                respond(.json(self.summaryPayload()))
+            }
         case ("POST", "/api/groups/send"):
             let text = (body["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard group(id) != nil else { respond(.error("会话群不存在", status: 404)); return }
@@ -435,8 +446,14 @@ final class Groups {
             if let big = attachments.first(where: { $0.data.count > Self.fileSizeLimit }) {
                 respond(.error("「\(big.name)」超过 25 MB，无法发送", status: 400)); return
             }
+            let to = Self.keys(body["to"], in: group(id))
+            if let raw = body["to"] {
+                guard let names = raw as? [String], names.allSatisfy({ $0.contains("#") }),
+                      let roster = group(id), to.allSatisfy({ key in roster.members.contains { $0.key == key } }) else {
+                    respond(.error("群里没有这个成员", status: 400)); return
+                }
+            }
             guard let saved = store(attachments, in: id) else { respond(.error("图片或文件保存失败", status: 500)); return }
-            let to = Self.keys(body["to"])
             let steer = body["steer"] as? Bool == true && !to.isEmpty && !text.isEmpty
             // 打断并纠偏：先按 Esc 停下它手上的事（等确认时等于拒绝），停稳了再把纠偏的话送进去
             interrupt(steer ? to : []) {
@@ -502,9 +519,24 @@ final class Groups {
         }
     }
 
-    private static func keys(_ raw: Any?) -> [String] {
+    /// 群内用接力链的原编号，保留老群已经存下的成员编号（任务、角色也引用它）。
+    private static func rosterKey(_ key: String, in group: Group? = nil) -> String {
+        let head = Relay.shared.head(of: key) ?? key
+        return group?.members.first { (Relay.shared.head(of: $0.key) ?? $0.key) == head }?.key ?? head
+    }
+
+    private static func keys(_ raw: Any?, in group: Group? = nil) -> [String] {
         var seen = Set<String>()
-        return (raw as? [String] ?? []).filter { $0.contains("#") && seen.insert($0).inserted }
+        return (raw as? [String] ?? []).compactMap { key in
+            guard key.contains("#") else { return nil }
+            let member = rosterKey(key, in: group)
+            return seen.insert(member).inserted ? member : nil
+        }
+    }
+
+    /// 与接力会话列表同名，方便群里按标题点名。电脑、项目和真实会话编号仍取接手者。
+    private static func memberTitle(_ current: String, fallback: String) -> String {
+        String((Relay.shared.originalTitle(current) ?? fallback).prefix(80))
     }
 
     // MARK: - 建群、加人、改名
@@ -544,14 +576,15 @@ final class Groups {
     /// 拉进来时已经关了的会话：Mac 这边没有它的标题、目录，去它那台电脑上查（历史会话里的那份）
     private func fillEnded(_ id: String) {
         guard let group = group(id) else { return }
-        for member in group.members where member.cwd == nil && AppState.shared.store.record(withKey: member.key) == nil {
-            let parts = member.key.split(separator: "#", maxSplits: 1).map(String.init)
+        for member in group.members where member.cwd == nil && Self.record(member.key) == nil {
+            let current = Self.liveKey(member.key)
+            let parts = current.split(separator: "#", maxSplits: 1).map(String.init)
             guard parts.count == 2, let connection = AppState.shared.source(withId: parts[0]), connection.state.isLive else { continue }
             connection.request(["cmd": "session_info", "sessionId": parts[1]], timeout: 20) { result in
                 guard case .success(let response) = result, let meta = response["session"] as? [String: Any] else { return }
                 DispatchQueue.main.async {
-                    guard var group = self.group(id), let index = group.members.firstIndex(where: { $0.key == member.key }) else { return }
-                    if let title = meta["title"] as? String, !title.isEmpty { group.members[index].title = String(title.prefix(80)) }
+                    guard Self.liveKey(member.key) == current, var group = self.group(id), let index = group.members.firstIndex(where: { $0.key == member.key }) else { return }
+                    if let title = meta["title"] as? String, !title.isEmpty { group.members[index].title = Self.memberTitle(current, fallback: title) }
                     if let cwd = meta["cwd"] as? String, !cwd.isEmpty {
                         group.members[index].cwd = cwd
                         group.members[index].project = (cwd as NSString).lastPathComponent
@@ -562,7 +595,53 @@ final class Groups {
         }
     }
 
+    /// 一次投递可能包含多条积压消息，按来源和编号去重。重连时只补查本群还在等的回执。
+    private func queueIDs(group id: String? = nil, member: String? = nil) -> [String: Set<String>] {
+        var ids: [String: Set<String>] = [:]
+        for group in store.groups where id == nil || id == group.id {
+            for message in group.messages {
+                for (key, qid) in message.queueIDs ?? [:] where member == nil || key == member {
+                    let source = String(Self.liveKey(key).prefix { $0 != "#" })
+                    ids[source, default: []].insert(qid)
+                }
+            }
+        }
+        return ids
+    }
+
+    /// 先确认 watcher 已撤销待发消息，再移出成员或解散群。正在发送的不能强行撤销。
+    private func cancelBeforeRemoval(_ id: String, member: String?, respond: @escaping (HTTPResponse) -> Void,
+                                     done: @escaping () -> Void) {
+        let fail = { respond(.error("群消息仍在发送或无法确认撤销，请检查电脑连接后重试", status: 409)) }
+        guard !removing.contains(id) else { fail(); return }
+        if let active = sendingTo, active.group == id, member == nil || member == active.key { fail(); return }
+        let pending = queueIDs(group: id, member: member)
+        guard !pending.isEmpty else { done(); return }
+        let sources = pending.keys.compactMap { AppState.shared.source(withId: $0) }
+        guard sources.count == pending.count, sources.allSatisfy({ $0.state.isLive }) else { fail(); return }
+        removing.insert(id)
+        var outstanding = sources.count
+        for source in sources {
+            let ids = pending[source.config.id] ?? []
+            source.request(["cmd": "agent_queue_sync", "qids": Array(ids), "cancel": true], timeout: 15) { response in
+                DispatchQueue.main.async {
+                    if case .success(let body) = response, let results = body["results"] as? [String: String] {
+                        self.queueResults(results.filter { ids.contains($0.key) })
+                    }
+                    outstanding -= 1
+                    guard outstanding == 0 else { return }
+                    self.removing.remove(id)
+                    if self.queueIDs(group: id, member: member).isEmpty { done() } else { fail() }
+                    self.pump()
+                }
+            }
+        }
+    }
+
     private func remove(_ key: String, from id: String) {
+        // 已经在本机等待确认或恢复的，也不能在重新加入时补发。
+        let waiting = group(id)?.messages.filter { ["pending", "ended", "paused"].contains($0.states?[key] ?? "") } ?? []
+        for message in waiting { setState(id, message.id, key, "failed", note: "已取消") }
         guard var group = group(id), let member = group.members.first(where: { $0.key == key }) else { return }
         group.members.removeAll { $0.key == key }
         group.rosterRev = (group.rosterRev ?? 0) + 1
@@ -602,13 +681,14 @@ final class Groups {
 
     /// 会话 → 成员（标题、电脑、项目记一份：会话关了也认得出）
     private func member(_ key: String) -> Member {
-        let record = AppState.shared.store.record(withKey: key)
-        let sourceId = String(key.split(separator: "#").first ?? "")
+        let current = Self.liveKey(key)
+        let record = AppState.shared.store.record(withKey: current)
+        let sourceId = String(current.split(separator: "#").first ?? "")
         let machine = record?.sourceName ?? AppState.shared.config.sources.first { $0.id == sourceId }?.displayName
         let cwd = record?.snapshot.cwd
-        return Member(key: key, title: String((record?.snapshot.displayTitle ?? "会话").prefix(80)), machine: machine,
+        return Member(key: key, title: Self.memberTitle(current, fallback: record?.snapshot.displayTitle ?? "会话"), machine: machine,
                       project: cwd.map { ($0 as NSString).lastPathComponent }, cwd: cwd, agent: record?.snapshot.agentID,
-                      joinedAt: Self.now, briefed: false)
+                      joinedAt: Self.now, activeKey: current == key ? nil : current, briefed: false)
     }
 
     /// 临时群名：写了要协作的事就取它的第一句，否则拿成员标题凑（各取前几个字）
@@ -681,7 +761,7 @@ final class Groups {
             group.messages.append(event("\(Self.who(member)) 的设置有调整", "tuned", [Self.who(member)]))
         }
         replace(group)
-        if apply, AppState.shared.store.record(withKey: key) != nil {
+        if apply, Self.record(key) != nil {
             // 模型、思考强度改了：成员会话开着就切过去（排进投递队列：在等确认就等它过去）
             effortRetries[key] = nil
             tuneRetries[key] = nil
@@ -700,7 +780,7 @@ final class Groups {
         message.to = keys
         var states: [String: String] = [:]
         for key in keys where group.members.contains(where: { $0.key == key }) {
-            let live = AppState.shared.store.record(withKey: key) != nil
+            let live = Self.record(key) != nil
             states[key] = live ? "pending" : "ended"
             if live { queue.append((id, message.id, key, Date())) }
         }
@@ -726,7 +806,8 @@ final class Groups {
     /// agent 说的是哪个群：点了名（群 id 或群名）的那个，否则它所在的群里最近有动静的
     private func groupOf(_ key: String, wanted: String) -> Group? {
         let mine = store.groups.filter { $0.members.contains { $0.key == key } }
-        return mine.first { $0.id == wanted || (!wanted.isEmpty && $0.name == wanted) } ?? mine.max { $0.updatedAt < $1.updatedAt }
+        if !wanted.isEmpty { return mine.first { $0.id == wanted || $0.name == wanted } }
+        return mine.max { $0.updatedAt < $1.updatedAt }
     }
 
     /// 席位请求哪里不对（不对返回原因）
@@ -894,7 +975,7 @@ final class Groups {
 
     /// 席位的会话在列表里出现后，把没带上的模型、思考强度切过去
     private func tuneWhenLive(_ id: String, _ key: String, tries: Int) {
-        if AppState.shared.store.record(withKey: key) != nil {
+        if Self.record(key) != nil {
             queue.append((id, "", key, Date()))
             pump()
         } else if tries > 0 {
@@ -1039,7 +1120,7 @@ final class Groups {
     /// 用户在群里说话：发给全部成员（或指定的几个）；关了的成员先恢复
     /// 打断这几位成员（在忙或等确认的才按 Esc），按完等一下让它停稳再回调（主线程）
     private func interrupt(_ keys: [String], then: @escaping () -> Void) {
-        let records = keys.compactMap { AppState.shared.store.record(withKey: $0) }.filter { $0.snapshot.act == .busy || $0.snapshot.act == .waiting }
+        let records = keys.compactMap { Self.record($0) }.filter { $0.snapshot.act == .busy || $0.snapshot.act == .waiting }
         guard !records.isEmpty else { then(); return }
         let group = DispatchGroup()
         for record in records {
@@ -1074,7 +1155,7 @@ final class Groups {
         replace(group)
         var ended: [Member] = []
         for target in targets {
-            if AppState.shared.store.record(withKey: target.key) != nil {
+            if Self.record(target.key) != nil {
                 queue.append((group.id, message.id, target.key, Date()))
             } else {
                 ended.append(target)
@@ -1087,7 +1168,8 @@ final class Groups {
     }
 
     /// agent 经 group say 发来的（对话里 t=group_say 的那一条）
-    func agentSaid(key: String, item: [String: Any]) {
+    func agentSaid(key raw: String, item: [String: Any]) {
+        let key = Self.rosterKey(raw, in: group(item["group"] as? String ?? ""))
         if item["op"] as? String == "role" { agentRole(key: key, item: item); return }
         if ["task", "plan", "note", "invite"].contains(item["op"] as? String ?? "") { agentBoard(key: key, item: item); return }
         guard let text = (item["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return }
@@ -1098,8 +1180,20 @@ final class Groups {
         }
         // 同一条（重连后 watcher 又吐了一遍）不重复转
         if let itemId, group.messages.contains(where: { $0.from == key && $0.itemId == itemId }) { return }
+        let names = item["to"] as? [String] ?? []
+        let everyone = names.contains { ["all", "*", "全部", "全体", "所有人"].contains($0.trimmingCharacters(in: .whitespaces).lowercased()) }
+        // --to 用户：只给用户看（负责人向用户汇报），不转给任何成员
+        let onlyUser = !names.isEmpty && names.allSatisfy { ["用户", "user"].contains($0.trimmingCharacters(in: .whitespaces).lowercased()) }
+        var to = everyone || onlyUser ? [] : resolve(names, in: group, sender: key)
+        // watcher 点名后成员可能已经退群。整条拒收，不能把空的解析结果当成群发。
+        if item["to"] != nil && !onlyUser && !everyone && (names.isEmpty || to.count != names.count) {
+            Log.write("会话群：收件成员已失效，未转发定向消息")
+            return
+        }
+        // 有负责人的群：成员不指名的话只给负责人（省得每个成员都跟着跑一轮）
+        if names.isEmpty, let lead = group.lead, lead != key, group.members.contains(where: { $0.key == lead }) { to = [lead] }
         let sender = group.members.first { $0.key == key }
-        let title = AppState.shared.store.record(withKey: key)?.snapshot.displayTitle ?? sender?.title ?? "会话"
+        let title = Self.memberTitle(Self.liveKey(key), fallback: Self.record(key)?.snapshot.displayTitle ?? sender?.title ?? "会话")
         if let index = group.members.firstIndex(where: { $0.key == key }) {
             group.members[index].title = String(title.prefix(80))
             group.members[index].briefed = true   // 它会发群消息，说明已经看过了
@@ -1109,13 +1203,6 @@ final class Groups {
             group.autoName = false
             group.messages.append(event("\(title) 给群起名「\(group.name)」", "named", [title, group.name]))
         }
-        let names = item["to"] as? [String] ?? []
-        let everyone = names.contains { ["all", "*", "全部", "全体", "所有人"].contains($0.trimmingCharacters(in: .whitespaces).lowercased()) }
-        // --to 用户：只给用户看（负责人向用户汇报），不转给任何成员
-        let onlyUser = !names.isEmpty && names.allSatisfy { ["用户", "user"].contains($0.trimmingCharacters(in: .whitespaces).lowercased()) }
-        var to = everyone || onlyUser ? [] : resolve(names, in: group, sender: key)
-        // 有负责人的群：成员不指名的话只给负责人（省得每个成员都跟着跑一轮）
-        if names.isEmpty, let lead = group.lead, lead != key, group.members.contains(where: { $0.key == lead }) { to = [lead] }
         var message = Message(id: Self.newId("m-"), ts: Self.now, from: key, fromTitle: title, text: String(text.prefix(Self.textLimit)),
                               to: to.isEmpty && !onlyUser ? nil : to, itemId: itemId)
         let targets = onlyUser ? [] : group.members.filter { $0.key != key && (to.isEmpty || to.contains($0.key)) }
@@ -1134,7 +1221,7 @@ final class Groups {
         for target in targets {
             if group.paused == true {
                 states[target.key] = "paused"
-            } else if AppState.shared.store.record(withKey: target.key) != nil {
+            } else if Self.record(target.key) != nil {
                 states[target.key] = "pending"
                 queue.append((group.id, message.id, target.key, Date()))
             } else {
@@ -1153,7 +1240,10 @@ final class Groups {
     private func resolve(_ names: [String], in group: Group, sender: String?) -> [String] {
         let others = group.members.filter { $0.key != sender }
         return names.compactMap { name in
-            if others.contains(where: { $0.key == name }) { return name }
+            if name.contains("#") {
+                let member = Self.rosterKey(name, in: group)
+                return others.contains(where: { $0.key == member }) ? member : nil
+            }
             let low = name.trimmingCharacters(in: .whitespaces).lowercased()
             if ["负责人", "lead", "leader"].contains(low) { return others.first { $0.key == group.lead }?.key }
             guard !low.isEmpty else { return nil }
@@ -1172,7 +1262,8 @@ final class Groups {
         guard !delivering, !queue.isEmpty else { return }
         let now = Date()
         guard let index = queue.firstIndex(where: { job in
-            guard let record = AppState.shared.store.record(withKey: job.key) else { return true }
+            if removing.contains(job.group) { return false }
+            guard let record = Self.record(job.key) else { return true }
             return Delivery.waitingProblem(record) == nil || now.timeIntervalSince(job.since) > Self.waitLimit
         }) else {
             // 收件的会话都在等确认：过几秒再看
@@ -1184,7 +1275,7 @@ final class Groups {
         let tuneOnly = job.message.isEmpty
         guard let group = group(job.group), tuneOnly || group.messages.contains(where: { $0.id == job.message }),
               let member = group.members.first(where: { $0.key == job.key }) else { pump(); return }
-        guard let record = AppState.shared.store.record(withKey: job.key) else {
+        guard let record = Self.record(job.key) else {
             if !tuneOnly { setState(job.group, job.message, job.key, "ended") }
             pump(); return
         }
@@ -1263,7 +1354,7 @@ final class Groups {
         DispatchQueue.main.asyncAfter(deadline: .now() + after) {
             guard Date() < until, let member = self.group(id)?.members.first(where: { $0.key == key }),
                   (member.effort ?? "") == want, member.tuning?["effort"] == nil,
-                  let record = AppState.shared.store.record(withKey: key) else { return }
+                  let record = Self.record(key) else { return }
             if (record.snapshot.effort?.effort ?? "") == want { return }
             let activity = Activity(rawValue: record.snapshot.activity)
             guard activity != .busy, activity != .waiting, var group = self.group(id),
@@ -1282,9 +1373,10 @@ final class Groups {
     }
 
     private func deliver(_ job: (group: String, message: String, key: String, since: Date)) {
-        guard let group = group(job.group), group.messages.contains(where: { $0.id == job.message }),
+        if removing.contains(job.group) { queue.append(job); pump(); return }
+        guard let group = group(job.group), group.messages.contains(where: { $0.id == job.message && $0.states?[job.key] == "pending" }),
               let member = group.members.first(where: { $0.key == job.key }),
-              let record = AppState.shared.store.record(withKey: job.key) else { pump(); return }
+              let record = Self.record(job.key) else { pump(); return }
         // 这次要送的：没看过的群说明、会话关着时错过的群消息、这一条
         let backlog = group.messages.filter { $0.id != job.message && $0.states?[job.key] == "ended" }
         let batch = backlog + group.messages.filter { $0.id == job.message }
@@ -1293,12 +1385,24 @@ final class Groups {
         let media = attachments(batch, in: group.id)
         if Delivery.dryRun { Log.write("[dry-run] 群消息全文 → \(member.title)：\(text)\(media.isEmpty ? "" : "（附 \(media.count) 个图片或文件）")") }
         delivering = true
+        sendingTo = (job.group, job.key)
         Delivery.send(text: text, attachments: media, to: record, source: AppState.shared.source(withId: record.sourceId), submit: true) { outcome in
             DispatchQueue.main.async {
                 self.delivering = false
-                let state = outcome.ok ? (outcome.submitted ? "sent" : "filled") : "failed"
-                for message in batch { self.setState(job.group, message.id, job.key, state, note: outcome.ok ? nil : outcome.message) }
-                if outcome.ok { self.markBriefed(job.group, job.key, rev: rev) }
+                self.sendingTo = nil
+                let queued = outcome.ok && outcome.later && outcome.qid?.hasPrefix("kq-") == true
+                let unconfirmed = outcome.ok && outcome.later && !queued && Delivery.viaAgent(record)
+                let state = queued ? "pending" : (outcome.ok && !unconfirmed ? (outcome.submitted ? "sent" : "filled") : "failed")
+                let note = unconfirmed ? "原应用已接管，暂时无法确认送达" : (outcome.ok ? nil : outcome.message)
+                for message in batch {
+                    self.setState(job.group, message.id, job.key, state, note: note,
+                                  qid: queued ? outcome.qid : nil)
+                }
+                if queued, let qid = outcome.qid, let result = self.earlyResults[qid] {
+                    self.queueResults([qid: result])
+                }
+                self.earlyResults.removeAll()
+                if outcome.ok && !queued && !unconfirmed { self.markBriefed(job.group, job.key, rev: rev) }
                 if !outcome.ok { Log.write("会话群「\(group.name)」投递给 \(member.title) 失败：\(outcome.message)") }
                 self.pump()
             }
@@ -1311,7 +1415,7 @@ final class Groups {
         let rest = Array(members.dropFirst())
         let next = { DispatchQueue.main.async { self.resume(rest, group: id, upTo: messageId) } }
         guard let group = group(id), let member = group.members.first(where: { $0.key == first.key }) else { next(); return }
-        let parts = first.key.split(separator: "#", maxSplits: 1).map(String.init)
+        let parts = Self.liveKey(first.key).split(separator: "#", maxSplits: 1).map(String.init)
         guard parts.count == 2, let source = AppState.shared.config.sources.first(where: { $0.id == parts[0] }),
               let connection = AppState.shared.source(withId: parts[0]), connection.state.isLive else {
             setState(id, messageId, first.key, "ended", note: "会话所在的电脑未连接，暂时无法恢复")
@@ -1364,7 +1468,7 @@ final class Groups {
 
     /// 送进会话的文字：没看过群说明的先带上说明，再是群消息（几条的话按先后），最后一行怎么回
     private func compose(_ messages: [Message], for member: Member, in group: Group) -> String {
-        let command = commands[String(member.key.split(separator: "#").first ?? "")] ?? "python3 ~/.ccpulse/ccpulse-watch.py"
+        let command = commandFor(member.key)
         var lines: [String] = []
         if member.briefed != true {
             lines.append("【Kiteline 会话群「\(group.name)」】用户把这个会话和下面几个会话拉进了一个群，大家可能在不同电脑、不同项目里，经 Kiteline 互相发消息协作：")
@@ -1440,10 +1544,36 @@ final class Groups {
         return defang(text)
     }
 
-    private func setState(_ groupId: String, _ messageId: String, _ key: String, _ state: String, note: String? = nil) {
+    // 极短的队列可能在入队请求返回之前就已经有结果。
+    private var earlyResults: [String: String] = [:]
+
+    func queueResults(_ results: [String: String]) {
+        if delivering { earlyResults.merge(results) { _, new in new } }
+        for group in store.groups {
+            for message in group.messages {
+                for (key, qid) in message.queueIDs ?? [:] {
+                    switch results[qid] {
+                    case "sent":
+                        setState(group.id, message.id, key, "sent")
+                        markBriefed(group.id, key)
+                    case "unknown": setState(group.id, message.id, key, "failed", note: "暂时无法确认送达")
+                    case "cancelled": setState(group.id, message.id, key, "failed", note: "已取消")
+                    case "retry": setState(group.id, message.id, key, "failed", note: "待重试", qid: qid)
+                    case "pending": setState(group.id, message.id, key, "pending", qid: qid)
+                    default: break
+                    }
+                }
+            }
+        }
+    }
+
+    private func setState(_ groupId: String, _ messageId: String, _ key: String, _ state: String, note: String? = nil, qid: String? = nil) {
         guard var group = group(groupId), let index = group.messages.firstIndex(where: { $0.id == messageId }) else { return }
         var message = group.messages[index]
-        guard message.states?[key] != state || message.notes?[key] != note else { return }
+        guard message.states?[key] != state || message.notes?[key] != note || message.queueIDs?[key] != qid else { return }
+        var ids = message.queueIDs ?? [:]
+        ids[key] = qid
+        message.queueIDs = ids.isEmpty ? nil : ids
         message.states = (message.states ?? [:]).merging([key: state]) { $1 }
         var notes = message.notes ?? [:]
         notes[key] = note
@@ -1473,19 +1603,37 @@ final class Groups {
     /// 会话列表变了：群成员开了、关了要告诉 watcher（group info 里写着谁在跑）；排着的投递有了会话就接着投，
     /// 成员会话关了的改成「恢复时补上」；还在跑的成员更新标题
     func sessionsChanged() {
-        let live = Set(store.groups.flatMap(\.members).map(\.key).filter { AppState.shared.store.record(withKey: $0) != nil })
+        // 接力前后两段可以同时在线。成员数和原 key 都没变，也要把新编号推给 watcher。
+        var live: [String: String] = [:]
+        for key in Set(store.groups.flatMap(\.members).map(\.key)) {
+            let current = Self.liveKey(key)
+            if AppState.shared.store.record(withKey: current) != nil { live[key] = current }
+        }
         guard live != liveMembers else { return }
-        let ended = liveMembers.subtracting(live)
+        let ended = Set(liveMembers.keys).subtracting(live.keys)
         liveMembers = live
         for job in queue where ended.contains(job.key) { setState(job.group, job.message, job.key, "ended") }
         queue.removeAll { ended.contains($0.key) }
         for index in store.groups.indices {
+            var changed = false
             for m in store.groups[index].members.indices {
-                if let record = AppState.shared.store.record(withKey: store.groups[index].members[m].key) {
-                    store.groups[index].members[m].title = String(record.snapshot.displayTitle.prefix(80))
-                    if !record.snapshot.cwd.isEmpty { store.groups[index].members[m].cwd = record.snapshot.cwd }
+                var member = store.groups[index].members[m]
+                guard let current = live[member.key], let record = AppState.shared.store.record(withKey: current) else { continue }
+                if (member.activeKey ?? member.key) != current {
+                    member.briefed = false   // 下次投递时让接手者看到群说明，不另发消息
+                    member.activeKey = current
+                    changed = true
                 }
+                member.title = Self.memberTitle(current, fallback: record.snapshot.displayTitle)
+                member.machine = record.sourceName
+                member.agent = record.snapshot.agentID
+                if !record.snapshot.cwd.isEmpty {
+                    member.cwd = record.snapshot.cwd
+                    member.project = (record.snapshot.cwd as NSString).lastPathComponent
+                }
+                store.groups[index].members[m] = member
             }
+            if changed { store.groups[index].rosterRev = (store.groups[index].rosterRev ?? 0) + 1 }
         }
         save()
         publishSummary()
@@ -1505,10 +1653,16 @@ final class Groups {
                     return
                 }
                 let prefix = target.config.id + "#"
-                let mine = items.filter { ($0["members"] as? [[String: Any]] ?? []).contains { ($0["key"] as? String ?? "").hasPrefix(prefix) } }
+                let mine = items.filter { ($0["members"] as? [[String: Any]] ?? []).contains { Self.liveKey($0["key"] as? String ?? "").hasPrefix(prefix) } }
                 target.request(["cmd": "groups_peer", "items": mine, "owner": PeerComputers.selfId], timeout: 20) { _ in }
             }
             if let source {
+                if let ids = self.queueIDs()[source.config.id], !ids.isEmpty {
+                    source.request(["cmd": "agent_queue_sync", "qids": Array(ids)], timeout: 15) { response in
+                        guard case .success(let body) = response, let results = body["results"] as? [String: String] else { return }
+                        DispatchQueue.main.async { self.queueResults(results.filter { ids.contains($0.key) }) }
+                    }
+                }
                 send(source)
                 return
             }
@@ -1527,8 +1681,9 @@ final class Groups {
             var row: [String: Any] = ["id": group.id, "name": group.name, "autoName": group.autoName, "paused": group.paused ?? false]
             if let topic = group.topic { row["topic"] = String(topic.prefix(500)) }
             row["members"] = group.members.map { member -> [String: Any] in
-                var item: [String: Any] = ["key": member.key, "sessionId": String(member.key.split(separator: "#", maxSplits: 1).last ?? ""), "title": member.title,
-                                           "machine": member.machine ?? "", "project": member.project ?? "", "live": AppState.shared.store.record(withKey: member.key) != nil]
+                // 会话编号给现在干活的那段（接力过的成员，watcher 按它认「我在这个群里」）
+                var item: [String: Any] = ["key": member.key, "sessionId": String(Self.liveKey(member.key).split(separator: "#", maxSplits: 1).last ?? ""), "title": member.title,
+                                           "machine": member.machine ?? "", "project": member.project ?? "", "live": Self.record(member.key) != nil]
                 if let role = member.role { item["role"] = role }
                 if let duty = member.duty { item["duty"] = duty }
                 if member.lock == true { item["lock"] = true }
@@ -1548,6 +1703,22 @@ final class Groups {
     // MARK: - 给各端的
 
     private func group(_ id: String) -> Group? { store.groups.first { $0.id == id } }
+
+    // MARK: - 接力链
+    // 群成员记的是拉群时的会话。它后来换了个 agent 接力（Relay），干活的成了链上新的一段：投递、看在不在跑、
+    // 名单里给 watcher 的会话编号都按「链上现在接着干活的那段」算；新那段发言、问 group info 时认回群里的成员。
+    // 原来群消息一直发给交出去的那段，接手的会话说自己不在群里（12-22）
+
+    /// 成员 key → 现在该找的会话 key（不在接力链上的原样）
+    static func liveKey(_ key: String) -> String {
+        guard let head = Relay.shared.head(of: key) else { return key }
+        return Relay.shared.current(head)
+    }
+
+    /// 成员对应的会话记录（接力过的取现在干活的那段）
+    static func record(_ key: String) -> SessionRecord? {
+        AppState.shared.store.record(withKey: liveKey(key))
+    }
 
     /// agent 用 group info 看到的一条：带了图、文件的注上（只发图时正文是空的）
     private static func agentText(_ message: Message) -> String {
@@ -1622,9 +1793,12 @@ final class Groups {
     private func replace(_ group: Group, changed: Message? = nil, quiet: Bool = false) {
         var group = group
         if group.messages.count > Self.messageLimit {
+            // 有未结回执的记录仍用于撤销，不能随历史一起裁掉。
             let extra = group.messages.count - Self.messageLimit
-            dropMedia(Array(group.messages.prefix(extra)), in: group.id)
-            group.messages.removeFirst(extra)
+            let expired = group.messages.prefix(extra).filter { $0.queueIDs == nil && $0.states?.values.contains("pending") != true }
+            let ids = Set(expired.map(\.id))
+            dropMedia(expired, in: group.id)
+            group.messages.removeAll { ids.contains($0.id) }
         }
         guard let index = store.groups.firstIndex(where: { $0.id == group.id }) else { return }
         let before = store.groups[index]
@@ -1647,7 +1821,7 @@ final class Groups {
     private func saveTemplate(_ id: String, name raw: String) -> Result<Template, TemplateProblem> {
         guard let group = group(id) else { return .failure(TemplateProblem(message: "会话群不存在")) }
         let seats: [TemplateSeat] = group.members.compactMap { member in
-            guard let cwd = member.cwd, !cwd.isEmpty, let source = member.key.split(separator: "#").first.map(String.init) else { return nil }
+            guard let cwd = member.cwd, !cwd.isEmpty, let source = Self.liveKey(member.key).split(separator: "#").first.map(String.init) else { return nil }
             return TemplateSeat(agent: member.agent ?? "claude-code", sourceId: source, cwd: cwd, role: member.role, duty: member.duty, model: member.model,
                                 effort: member.effort, lock: member.lock, readOnly: member.readOnly, lead: group.lead == member.key ? true : nil)
         }
@@ -1781,7 +1955,7 @@ extension Groups {
     fileprivate static func ready(_ group: Group) -> Bool { group.confirmPlan == false || group.plan?.state == "approved" }
 
     fileprivate func commandFor(_ key: String) -> String {
-        commands[String(key.split(separator: "#").first ?? "")] ?? "python3 ~/.ccpulse/ccpulse-watch.py"
+        commands[String(Self.liveKey(key).split(separator: "#").first ?? "")] ?? "python3 ~/.ccpulse/ccpulse-watch.py"
     }
 
     fileprivate func ownerLabel(_ group: Group, _ key: String?) -> String {
@@ -1813,7 +1987,7 @@ extension Groups {
         for key in to {
             if group.paused == true {
                 states[key] = "paused"
-            } else if AppState.shared.store.record(withKey: key) != nil {
+            } else if Self.record(key) != nil {
                 states[key] = "pending"
                 queue.append((group.id, message.id, key, Date()))
             } else {
@@ -2105,7 +2279,7 @@ extension Groups {
         }
         let lead = group.members.first { $0.key == key }
         var cwd = Self.clip(item["cwd"], 1024)
-        if cwd.isEmpty { cwd = lead?.cwd ?? AppState.shared.store.record(withKey: key)?.snapshot.cwd ?? "" }
+        if cwd.isEmpty { cwd = lead?.cwd ?? Self.record(key)?.snapshot.cwd ?? "" }
         var invite = Invite(id: "i-\(Int(Self.now))", agent: agent.isEmpty ? "claude-code" : agent, sourceId: source?.id ?? "",
                             machine: source?.displayName ?? machine, cwd: cwd,
                             project: cwd.isEmpty ? "" : ((cwd.replacingOccurrences(of: "\\", with: "/") as NSString).lastPathComponent), at: Self.now)

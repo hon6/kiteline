@@ -42,8 +42,8 @@ struct SessionMenuSheet: KLView {
                         // 权限模式、模型、压缩：电脑端说这个 agent 有才给（caps；Claude Code 是按 ⇧Tab、发 /model、/compact 实现的）
                         if session.canReply {
                             if session.can("mode") {
-                                MenuRow(symbol: model.permissionMode(key)?.symbol ?? "hand.raised", title: L("权限模式"),
-                                        value: model.permissionMode(key)?.title ?? L("跳过所有确认"), chevron: true) { run(.mode) }
+                                MenuRow(symbol: model.modeBadge(key).symbol, title: L("权限模式"),
+                                        value: model.modeBadge(key).title, chevron: true) { run(.mode) }
                             }
                             if session.can("model") {
                                 MenuRow(symbol: "cpu", title: L("模型和思考等级"),
@@ -257,6 +257,14 @@ struct ModeSheet: KLView {
     @State private var busy = false
 
     var klBody: some View {
+        if model.session(key)?.agentOptions != nil {
+            AgentModeSheet(key: key)
+        } else {
+            claudeBody
+        }
+    }
+
+    @ViewBuilder private var claudeBody: some View {
         let session = model.session(key)
         let current = model.permissionMode(key)
         FitSheet(title: L("权限模式")) {
@@ -299,6 +307,11 @@ struct ModeSheet: KLView {
 @MainActor
 enum ModelLabel {
     static func parts(_ model: AppModel, _ key: String) -> (name: String, effort: String?) {
+        if let options = model.session(key)?.agentOptions {
+            // Codex：模型名用它模型列表里的写法（GPT-6.3-Astra），强度不知道就不写
+            let name = options.name(of: model.currentModel(key))
+            return (name.isEmpty ? L("模型") : name, model.currentEffort(key).map { EffortLevel.name($0) })
+        }
         let name = modelName(model.currentModel(key))
         let effort = EffortLevel.name(model.currentEffort(key)) + (model.currentUltracode(key) ? " · Ultracode" : "")
         return (name.isEmpty ? L("模型") : name, effort)
@@ -316,6 +329,14 @@ struct ModelSheet: KLView {
     let key: String
 
     var klBody: some View {
+        if model.session(key)?.agentOptions != nil {
+            AgentModelSheet(key: key)
+        } else {
+            claudeBody
+        }
+    }
+
+    @ViewBuilder private var claudeBody: some View {
         let session = model.session(key)
         let current = modelName(model.currentModel(key))
         let effort = model.currentEffort(key)
@@ -393,6 +414,145 @@ struct ModelSheet: KLView {
         if waiting, session?.isBusy == true { return L("已发送 /effort 命令，Claude 正在工作，将在本轮结束后生效。思考等级和 Ultracode 仅作用于此会话。") }
         if waiting { return L("已发送 /effort 命令，等待 Claude Code 生效。思考等级和 Ultracode 仅作用于此会话。") }
         return L("思考等级和 Ultracode 仅作用于此会话（发送 /effort 命令）。")
+    }
+}
+
+// MARK: Codex 的权限模式、模型和思考强度（watcher 的 agentOptions：现在用的 + 能选的）
+
+/// 权限模式四档（同 Codex 的 /permissions 菜单）：点了发 /permissions <档>，watcher 替你在 Codex 里切
+struct AgentModeSheet: KLView {
+    @EnvModel private var model
+    @PanelDismiss private var dismiss
+    let key: String
+
+    var klBody: some View {
+        let session = model.session(key)
+        let current = model.agentMode(key)
+        FitSheet(title: L("权限模式")) {
+            SheetSection(footer: L("只作用于此会话。Codex 正在工作时，从下一轮起生效。")) {
+                AgentModeList(modes: session?.agentOptions?.modes ?? CodexMode.all, current: current) { mode in
+                    model.setAgentMode(key, mode)
+                    dismiss()
+                }
+            }
+            .disabled(session?.canReply != true)
+        }
+    }
+}
+
+/// 模式列表（会话里切、新会话页选共用）
+struct AgentModeList: KLView {
+    let modes: [String]
+    let current: String?
+    let pick: (String) -> Void
+
+    var klBody: some View {
+        ForEach(Array(modes.enumerated()), id: \.element) { index, mode in
+            if index > 0 { SheetDivider(inset: 52) }
+            Button { pick(mode) } label: {
+                HStack(alignment: .top, spacing: 12) {
+                    TarsIcon(symbol: CodexMode.symbol(mode), size: 30)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(CodexMode.title(mode)).font(.ui(.body).weight(.medium))
+                        Text(CodexMode.detail(mode)).font(.ui(.caption)).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 4)
+                    if mode == current { Image(systemName: "checkmark").font(.ui(.body).weight(.semibold)).foregroundStyle(Theme.wechatGreen) }
+                }
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 14).padding(.vertical, 11)
+            }
+            .buttonStyle(RowButtonStyle())
+        }
+    }
+}
+
+/// 模型（Codex 缓存的模型列表）+ 这个模型支持的思考强度：点了发 /model、/effort，watcher 换成 Codex 的 /model <模型> --reasoning=<强度>
+struct AgentModelSheet: KLView {
+    @EnvModel private var model
+    @PanelDismiss private var dismiss
+    let key: String
+
+    var klBody: some View {
+        let session = model.session(key)
+        let options = session?.agentOptions ?? AgentOptions()
+        let current = model.currentModel(key)
+        let effort = model.currentEffort(key)
+        FitSheet(title: L("模型和思考强度")) {
+            Group {
+                SheetSection(title: L("模型"), footer: L("只作用于此会话，自下一条消息起生效。")) {
+                    AgentModelList(models: options.models ?? [], current: current) { picked in
+                        if picked.id != current { model.setModel(key, picked.id, picked.name) }
+                        dismiss()
+                    }
+                }
+                SheetSection(title: L("思考强度")) {
+                    AgentEffortRow(levels: options.efforts(of: current), current: effort) { level in
+                        withAnimation(.klSnappy(duration: 0.2)) { model.setEffort(key, level: level, EffortLevel.name(level)) }
+                    }
+                }
+            }
+            .disabled(session?.canReply != true)
+        }
+    }
+}
+
+struct AgentModelList: KLView {
+    let models: [AgentOptions.Model]
+    let current: String?
+    let pick: (AgentOptions.Model) -> Void
+
+    var klBody: some View {
+        if models.isEmpty {
+            Text("还没有读到 Codex 的模型列表：在这台电脑上运行一次 Codex 后即可选择。").font(.ui(.footnote)).foregroundStyle(.secondary)
+                .padding(.horizontal, 14).padding(.vertical, 12)
+        }
+        ForEach(Array(models.enumerated()), id: \.element.id) { index, item in
+            if index > 0 { SheetDivider() }
+            Button { pick(item) } label: {
+                HStack {
+                    Text(item.name).font(.ui(.body).weight(.medium))
+                    Spacer(minLength: 4)
+                    if item.id == current { Image(systemName: "checkmark").font(.ui(.body).weight(.semibold)).foregroundStyle(Theme.wechatGreen) }
+                }
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 14).padding(.vertical, 12)
+            }
+            .buttonStyle(RowButtonStyle())
+        }
+    }
+}
+
+/// 一排点（同 Claude 的思考等级滑块），档位按模型支持的列
+struct AgentEffortRow: KLView {
+    let levels: [String]
+    let current: String?
+    let pick: (String) -> Void
+
+    var klBody: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("思考强度", systemImage: "gauge.with.dots.needle.50percent")
+                Spacer()
+                Text(current.map { EffortLevel.name($0) } ?? L("默认")).foregroundStyle(.secondary)
+            }
+            HStack(spacing: 0) {
+                ForEach(levels, id: \.self) { level in
+                    let on = current == level
+                    Button { if !on { pick(level) } } label: {
+                        VStack(spacing: 5) {
+                            Circle().fill(on ? Theme.wechatGreen : Color.primary.opacity(0.15)).frame(width: on ? 16 : 9, height: on ? 16 : 9)
+                                .frame(height: 16)
+                            Text(EffortLevel.name(level)).font(.ui(.caption2)).foregroundStyle(on ? .primary : .secondary).lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.steady(.plain))
+                }
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 12)
     }
 }
 

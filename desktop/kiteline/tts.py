@@ -30,7 +30,7 @@ CACHE_DAYS = 7
 CACHE_FILES = 400
 
 _win_voices = None        # [名字]；None = 还没问过系统
-_win_checked = 0.0
+_win_refresh_at = 0.0
 _lock = threading.Lock()
 
 
@@ -54,23 +54,27 @@ def _ps_quote(text):
 
 def windows_voices():
     """Windows 上装了的中文语音（SAPI）。问一次要一秒左右，结果记 10 分钟"""
-    global _win_voices, _win_checked
+    global _win_voices, _win_refresh_at
     if not config.IS_WINDOWS:
         return []
     with _lock:
-        if _win_voices is not None and time.time() - _win_checked < 600:
+        if _win_voices is not None and time.monotonic() < _win_refresh_at:
             return list(_win_voices)
-    names = []
+        # 同时打开多个会话时只启动一次 PowerShell，其他请求先用缓存和微软语音。
+        cached = list(_win_voices or [])
+        _win_voices, _win_refresh_at = cached, time.monotonic() + 30
     try:
         out = _powershell("[Console]::OutputEncoding = [Text.Encoding]::UTF8; Add-Type -AssemblyName System.Speech; "
                           "(New-Object System.Speech.Synthesis.SpeechSynthesizer).GetInstalledVoices() | "
                           "Where-Object { $_.Enabled -and $_.VoiceInfo.Culture.Name -like 'zh-*' } | "
-                          "ForEach-Object { $_.VoiceInfo.Name }", 20)
+                          "ForEach-Object { $_.VoiceInfo.Name }", 5)
+        out.check_returncode()
         names = [line.strip() for line in out.stdout.decode("utf-8", "replace").splitlines() if line.strip()]
     except (OSError, subprocess.SubprocessError) as error:
         log.write("读取 Windows 语音失败：%s" % error)
+        return cached
     with _lock:
-        _win_voices, _win_checked = names, time.time()
+        _win_voices, _win_refresh_at = names, time.monotonic() + 600
     return list(names)
 
 

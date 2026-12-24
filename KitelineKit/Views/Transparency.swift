@@ -106,7 +106,7 @@ struct StepPreview: KLView {
 
     struct Line { let text: String; let color: Color }
 
-    /// 预览哪几行：Edit / MultiEdit / Write 取改动的前三行；命令出错取输出最后两行；别的不预览
+    /// 预览哪几行：Edit / MultiEdit / Write 取改动的前三行；别的不预览
     static func lines(_ step: Step) -> [Line]? {
         let item = step.item
         guard item.t == "tool" else { return nil }
@@ -131,9 +131,8 @@ struct StepPreview: KLView {
             let content = field(item.input, "content").components(separatedBy: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
             return content.prefix(2).map { Line(text: "+ " + $0.trimmingCharacters(in: .whitespaces), color: Theme.added) }
         default:
-            guard step.state == .failed || step.result?.isError == true, let text = step.result?.text else { return nil }
-            let lines = text.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-            return lines.suffix(2).map { Line(text: $0, color: Theme.removed) }
+            // 命令出错不再预览最后两行输出（多半是半截报错，没什么意义，12-22 用户）：行尾的红叉已经说明失败了，点开看全文
+            return nil
         }
     }
 }

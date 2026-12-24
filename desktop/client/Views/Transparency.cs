@@ -83,7 +83,7 @@ public static class RiskTag
     }
 }
 
-/// 步骤行下面的预览：改代码的前几行改动、命令出错时的最后两行输出
+/// 步骤行下面的预览：改代码的前几行改动
 public static class StepPreview
 {
     public static List<(string Text, string Color)> Lines(Step step)
@@ -113,8 +113,8 @@ public static class StepPreview
             case "Write":
                 return F(item.Input, "content").Split('\n').Where(l => !Blank(l)).Take(2).Select(l => ("+ " + l.Trim(), "Added")).ToList();
             default:
-                if ((step.State != StepState.Failed && step.Result?.IsError != true) || step.Result?.Text is not string text) return outLines;
-                return text.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).TakeLast(2).Select(l => (l, "Removed")).ToList();
+                // 命令出错不再预览最后两行输出（同 iPhone，12-22 用户）
+                return outLines;
         }
     }
 

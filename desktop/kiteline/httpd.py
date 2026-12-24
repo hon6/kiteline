@@ -154,6 +154,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self._timer.start()
         try:
             super().handle_one_request()
+        except ConnectionError:
+            # Windows 上读超时触发 shutdown 后，等待数据的线程可能收到 WinError 10058，而非 EOF。
+            self.close_connection = True
         finally:
             self._timer.cancel()
 

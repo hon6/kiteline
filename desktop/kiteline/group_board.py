@@ -63,7 +63,7 @@ class BoardMixin:
 
     def _command_for(self, key):
         from .groups import DEFAULT_COMMAND
-        return self.commands.get(key.split("#", 1)[0]) or DEFAULT_COMMAND
+        return self.commands.get(self._live_key(key).split("#", 1)[0]) or DEFAULT_COMMAND
 
     def _post(self, group, keys, text, code, args, brief=None, extra=None):
         """群里加一条提示（调用方持锁），只送给 keys 里的成员：brief = 送进会话的那段（没有就送 text）。

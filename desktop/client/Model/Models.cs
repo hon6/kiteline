@@ -12,13 +12,69 @@ public sealed record Usage(int? Context, int? Window, string? Model, int? Percen
     public static Usage? Parse(JsonNode? n) => n is JsonObject ? new Usage(n.Int("context"), n.Int("window"), n.Str("model"), n.Int("percent")) : null;
 }
 
+/// 别家 agent（Codex）的模型、思考强度、权限模式：现在用的 + 能选的（watcher 的 agentOptions / launchable 的 options；同 iOS 版 AgentOptions）。
+/// Pending = 切了还没用上（下一轮起）
+public sealed record AgentOptions(string? Model, string? Effort, string? Mode, bool Pending,
+    IReadOnlyList<(string Id, string Name, IReadOnlyList<string> Efforts)> Models, IReadOnlyList<string> Modes)
+{
+    public static AgentOptions? Parse(JsonNode? n)
+    {
+        if (n is not JsonObject) return null;
+        var models = (n.Arr("models") ?? []).Select(m => m.Str("id") is { Length: > 0 } id
+                ? (id, m.Str("name") ?? id, (IReadOnlyList<string>)m.Strings("efforts").ToList()) : ((string, string, IReadOnlyList<string>)?)null)
+            .OfType<(string, string, IReadOnlyList<string>)>().ToList();
+        var modes = n.Strings("modes").ToList();
+        return new AgentOptions(n.Str("model"), n.Str("effort"), n.Str("mode"), n.Bool("pending") == true, models,
+            modes.Count > 0 ? modes : CodexMode.All.ToList());
+    }
+
+    public string Name(string? id) => id is null ? "" : Models.FirstOrDefault(m => m.Id == id).Name ?? id;
+
+    /// 这个模型能选的强度（不知道就按常见的几档）
+    public IReadOnlyList<string> EffortsOf(string? id) =>
+        Models.FirstOrDefault(m => m.Id == id).Efforts is { Count: > 0 } found ? found : ["low", "medium", "high", "xhigh"];
+}
+
+/// Codex 的权限模式（同它的 /permissions 菜单；同 iOS 版 CodexMode）
+public static class CodexMode
+{
+    public static readonly string[] All = ["read-only", "workspace", "auto-review", "full-access"];
+
+    public static string Title(string? id) => id switch
+    {
+        "read-only" => L("只读"),
+        "workspace" => L("需要批准"),
+        "auto-review" => L("自动批准"),
+        "full-access" => L("完全访问"),
+        _ => L("默认模式"),
+    };
+
+    public static string Detail(string id) => id switch
+    {
+        "read-only" => L("只能读取项目文件，修改文件或访问网络前需要你批准"),
+        "workspace" => L("可读写项目文件、运行命令；访问网络或修改项目外的文件前需要你批准"),
+        "auto-review" => L("由 Codex 自动审查操作，只有可能有风险的才需要你批准"),
+        _ => L("可修改项目外的文件、访问网络，全程无需批准，请谨慎使用"),
+    };
+
+    public static string Symbol(string? id) => id switch
+    {
+        "read-only" => "eye",
+        "workspace" => "hand.raised",
+        "auto-review" => "checkmark.shield",
+        "full-access" => "exclamationmark.shield",
+        _ => "shield",
+    };
+}
+
 /// 排队等 Claude 读的一条消息（Id 是电脑上排队用的编号）
-public sealed record QueuedItem(string Id, string Text);
+public sealed record QueuedItem(string Id, string Text, bool Paused = false);
 
 public sealed record SessionInfo
 {
     public string Key { get; init; } = "";
     public string Title { get; init; } = "";
+    public string? EntryPoint { get; init; }
     public string SourceId { get; init; } = "";
     public string SourceName { get; init; } = "";
     public string? SourceKind { get; init; }
@@ -48,6 +104,8 @@ public sealed record SessionInfo
     public bool? Ultracode { get; init; }
     /// 权限模式：default / acceptEdits / plan / auto / bypassPermissions
     public string? PermissionMode { get; init; }
+    /// 别家 agent（Codex）的模型、思考强度、权限模式（Claude Code 的会话没有）
+    public AgentOptions? AgentOptions { get; init; }
     public string? CwdShort { get; init; }
     public int Subagents { get; init; }
     /// 会话里开着几个终端（终端按钮的角标）
@@ -98,7 +156,7 @@ public sealed record SessionInfo
     /// Claude 忙时发的、排队等它读的消息（原样存 JSON，记录相等比较才不会每次都算变了）；null = 电脑端或会话里的插件是老版本，只能强插、改不了
     public string? QueueJson { get; init; }
     public IReadOnlyList<QueuedItem>? Queue => QueueJson is null ? null
-        : (JsonNode.Parse(QueueJson) as JsonArray ?? []).Select(n => n.Str("id") is { } id && n.Str("text") is { } text ? new QueuedItem(id, text) : null)
+        : (JsonNode.Parse(QueueJson) as JsonArray ?? []).Select(n => n.Str("id") is { } id && n.Str("text") is { } text ? new QueuedItem(id, text, n.Bool("paused") == true) : null)
             .OfType<QueuedItem>().ToList();
     /// 不能回复时输入框里的说明：插件给的优先
     public string ReadOnlyNote => ReadOnlyReason ?? (IsClaude ? L("终端会话需在 tmux 中运行才能回复") : L("仅可查看，请在 %@ 中回复", Speaker));
@@ -123,6 +181,7 @@ public sealed record SessionInfo
             Key = key,
             Title = n.Str("title") ?? n.Str("name") ?? L("会话"),
             SourceId = n.Str("sourceId") ?? "",
+            EntryPoint = n.Str("entrypoint"),
             SourceName = Lang.Machine(n.Str("sourceName") ?? ""),
             SourceKind = n.Str("sourceKind"),
             Activity = n.Str("activity") ?? "unknown",
@@ -145,6 +204,7 @@ public sealed record SessionInfo
             Effort = n.Str("effort"),
             Ultracode = n.Bool("ultracode"),
             PermissionMode = n.Str("permissionMode"),
+            AgentOptions = AgentOptions.Parse(n.Get("agentOptions")),
             CwdShort = n.Str("cwdShort"),
             Subagents = n.Int("subagents") ?? 0,
             Terminals = n.Int("terminals") ?? 0,

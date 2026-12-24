@@ -533,6 +533,7 @@
 "Claude Code 正停在提示框上，提示框关闭后将自动发送这条消息" = "Claude Code is showing a notice. This message will be sent automatically once the notice closes.";
 "Claude Code 没有启动起来" = "Claude Code did not start";
 "Claude Code 没有启动起来，停在了需要操作的画面上，请在这台电脑的终端里运行一次 claude 处理后再试%@" = "Claude Code failed to start and is stuck on a screen that needs input. Run claude once in this computer’s terminal to handle it, then try again%@";
+"Claude Code 登录授权已撤销。请在电脑上查看账号状态。" = "Claude Code sign-in authorization has been revoked. Check your account status on the computer.";
 "Claude Code 记录" = "Claude Code Records";
 "Claude Code 运行环境" = "Claude Code runtime";
 "Claude Code、Codex 与 OpenCode 的会话统一呈现，含 VS Code、终端及远程主机" = "Sessions from Claude Code, Codex and OpenCode in one place, including VS Code, Terminal and remote hosts.";
@@ -544,7 +545,6 @@
 "Claude 发来的" = "From Claude";
 "Claude 在此会话中运行 pytest、jest、vitest、go test、cargo test、npm test 等命令后，结果会显示在这里。" = "After Claude runs commands such as pytest, jest, vitest, go test, cargo test or npm test in this session, the results appear here.";
 "Claude 完成任务时提醒" = "Remind When Claude Finishes a Task";
-"Claude 完成当前这一步后读到" = "Claude reads these after the current step";
 "Claude 尚未回复，暂无法确定当前使用的模型。" = "Claude has not replied yet, so the model in use cannot be determined.";
 "Claude 工作时插入" = "Inserted While Claude Works";
 "Claude 当前均处于空闲状态。" = "All Claude sessions are idle.";
@@ -572,12 +572,15 @@
 "Codex 上一轮被中断，排队已暂停：已加入排队，在 Codex 中点「继续」或发送消息后会接着发出" = "Codex's last turn was interrupted, so its queue is paused. Your message is queued and will be sent after you click Resume or send a message in Codex.";
 "Codex 会话不支持这个操作" = "This action is not supported for Codex sessions";
 "Codex 出错已停止：%@" = "Codex stopped with an error: %@";
+"Codex 桌面版" = "Codex Desktop";
 "Codex 桌面版、VS Code 扩展中的会话请在 Codex 中归档" = "Archive sessions from the Codex desktop app or VS Code extension in Codex.";
 "Codex 桌面版、VS Code 扩展中的会话请在 Codex 中设定目标" = "For Codex desktop app and VS Code extension sessions, set goals in Codex itself";
 "Codex 桌面版没有 Linux 版" = "The Codex desktop app isn't available for Linux";
 "Codex 正在工作，已排队，这一轮结束后发送" = "Codex is working. Queued; it will be sent when this turn ends";
 "Codex 没有响应（%@）" = "Codex is not responding (%@)";
 "Codex 没有接收这条消息：请在 Codex 中打开这个会话一次，之后就能从手机发送" = "Codex didn't pick up this message. Open this session in Codex once, then you can send from your phone.";
+"Codex 终端" = "Codex Terminal";
+"Codex 队列暂时不可用，请稍后再试" = "The Codex queue is unavailable. Try again later.";
 "Codex、OpenCode 等编程 agent 的接入、开关和兼容情况在「插件」页查看和管理。" = "Connections, switches and compatibility for coding agents such as Codex and OpenCode are managed on the Plugins page.";
 "CreatePipe 失败：%@" = "CreatePipe failed: %@";
 "Ctrl+V 粘贴截图 · Ctrl+Enter %@" = "Ctrl+V to paste a screenshot · Ctrl+Enter %@";
@@ -981,6 +984,7 @@
 "上一处改动" = "Previous Change";
 "上一张" = "Previous";
 "上一张（←）" = "Previous (←)";
+"上一次交接还在进行，请稍候" = "The previous handoff is still in progress. Please wait.";
 "上一步" = "Back";
 "上一级" = "Up One Level";
 "上一轮没能完成" = "the last turn could not finish";
@@ -1081,6 +1085,7 @@
 "不安装：没有自动生成的测试报告。" = "If not installed: no automatically generated test reports.";
 "不安装：看不到 Claude Code 的订阅额度。" = "Without it: Claude Code's plan limits are not shown.";
 "不安装：送达时会切到 VS Code 或终端粘贴并提交，短暂占用前台窗口。" = "Without it: Kiteline switches to VS Code or the terminal to paste and submit, briefly taking the foreground window.";
+"不思考" = "None";
 "不想每次都确认，可以在任务板里关掉「计划先给我确认」。" = "If you don't want to approve every plan, turn off Review Plans First on the task board.";
 "不执行命令" = "Cannot run commands";
 "不推送" = "Off";
@@ -1202,6 +1207,7 @@
 "乐器" = "Instruments";
 "九宫格" = "Nine-Grid";
 "也可从左侧列表拖入会话，拖至哪一侧即从该侧拆分。" = "You can also drag a session in from the list on the left. Drop it on a side to split there.";
+"也可以在 Kiteline 创建独立副本，保留对话记录，从只读权限开始。原会话不受影响。" = " You can also create a separate copy in Kiteline with the conversation history and read-only permissions. The original session stays unchanged.";
 "也可使用双指互点" = "You can also use Double Tap.";
 "书卷" = "Book";
 "了解 Kiteline" = "About Kiteline";
@@ -1386,6 +1392,8 @@
 "休息时间自动回复" = "Auto-reply during off-hours";
 "休息话术" = "Off-hours message";
 "优先使用 Google 翻译，不可用时改用 MyMemory" = "Uses Google Translate first, then MyMemory if unavailable";
+"优先发送" = "Send first";
+"优先发送，不可插入时移到队首" = "Send now if possible, or move to the front of the queue";
 "会在电脑上为新分支打开一个新的 VS Code 窗口" = "A new VS Code window will open on your computer for the new branch.";
 "会话" = "Sessions";
 "会话 " = "Sessions ";
@@ -1398,6 +1406,7 @@
 "会话不存在或已结束" = "Session doesn’t exist or has ended.";
 "会话不存在，或其所在机器离线" = "Session doesn’t exist, or its computer is offline.";
 "会话与分支" = "Sessions & Branches";
+"会话中还有排队消息，请等它们送达或取消后再接力" = "Wait for queued messages to be delivered or cancel them before handing off this session.";
 "会话之间用 SendMessage 互发消息时显示。会话开在分屏中时，纸鸢在标签之间飞。" = "Shown when sessions message each other with SendMessage. When the sessions are open in split panes, the kite flies between their tabs.";
 "会话之间用 SendMessage 互发消息时显示。会话开在分屏中时，纸鸢在标签之间飞；侧栏「会话」一行右侧的「协作」可查看今天的协作图。" = "Shown when sessions message each other with SendMessage. When the sessions are open in split panes, the kite flies between their tabs. Click Collaboration to the right of Sessions in the sidebar to see today's collaboration map.";
 "会话之间用 SendMessage 互发消息时显示。会话开在分屏中时，纸鸢在标签之间飞；信绳平时较淡，鼠标移到信件或绳子上时变得明显，按住绳子可以拖动。" = "Shown when sessions send each other messages with SendMessage. When sessions are open in split view, the paper kite flies between tabs. The message rope stays faint until you point at either letter or at the rope itself, and you can drag the rope.";
@@ -1441,6 +1450,7 @@
 "会话漂在空中" = "Sessions in the air";
 "会话的分组、排序与机器筛选" = "Session grouping, sorting and computer filter.";
 "会话的分组与排序" = "Session grouping and sorting";
+"会话空闲后发送" = "Sends when the session is idle";
 "会话编号无效" = "Invalid session number";
 "会话群" = "Group Chats";
 "会话群 · %lld 个成员" = "Group · %lld members";
@@ -1494,7 +1504,9 @@
 "使用名字首字" = "Use Initials";
 "使用当前分支的版本" = "Use Current Branch's Version";
 "使用手机上的 Kiteline 扫码" = "Scan with Kiteline on Your Phone";
+"使用扫码或语音输入时，系统可能会请求相应权限。" = "Your device may ask for permission when you scan a code or use voice input.";
 "使用推荐回复" = "Use Suggested Replies";
+"使用时授权" = "Allow when needed";
 "使用本机的固定签名身份，授权一次后更新时均会保留" = "Uses this computer's fixed signing identity, so permissions granted once are kept after updates.";
 "使用条款" = "Terms of Use";
 "使用说明" = "Guide";
@@ -1869,6 +1881,7 @@
 "创建人" = "Created by";
 "创建会话" = "Create Session";
 "创建副本" = "Duplicate";
+"创建后台副本" = "Create Background Copy";
 "创建多 Agent 协作群" = "Create Multi-Agent Group";
 "创建定时任务" = "Create Scheduled Task";
 "创建工单" = "Create ticket";
@@ -2041,6 +2054,7 @@
 "原因：" = "Reason: ";
 "原因：%@" = "Reason: %@";
 "原图 %@ · %lld%%" = "Original %@ · %lld%%";
+"原应用已接管，暂时无法确认送达" = "The original app has the message. Delivery is unconfirmed.";
 "原文" = "Original";
 "原文语言" = "Translate From";
 "原来的程序" = "the original app";
@@ -2116,6 +2130,7 @@
 "发送消息" = "Send Message";
 "发送消息即可在 VS Code 中继续对话" = "Send a message to continue the conversation in VS Code.";
 "发送消息即可继续" = "Send a message to continue";
+"发送消息恢复此会话时即使用所选模型和思考强度，仅作用于此会话。" = "The selected model and thinking effort are used when you resume this session by sending a message, and apply to this session only.";
 "发送消息恢复此会话时即使用所选模型和思考等级，仅作用于此会话。" = "The selected model and thinking level take effect when a message resumes this session, and apply to this session only.";
 "发送消息恢复此会话时即使用所选模式。" = "The selected mode takes effect when a message resumes this session.";
 "发送第一条消息即开始新的会话" = "Send the first message to start a new session";
@@ -2164,6 +2179,8 @@
 "另有 %lld 个进行中" = "%lld more in progress";
 "另有 %lld 个，向下滚动查看全部" = "%lld more. Scroll down to see all.";
 "另有 %lld 项" = "%lld more items";
+"只作用于此会话。Codex 正在工作时，从下一轮起生效。" = "Applies to this session only. If Codex is working, it takes effect from the next turn.";
+"只作用于此会话，自下一条消息起生效。" = "Applies to this session only, starting with the next message.";
 "只修改收藏中保存的这一份，原对话不受影响；图片保持不变。" = "Only the copy saved in Favorites is changed. The original conversation is not affected, and images stay as they are.";
 "只列出「%@」上装了的 Agent。" = "Only agents installed on \"%@\" are listed.";
 "只删除浏览器操作的录像，登录状态保留。正在录制的那一段不受影响。" = "Only browser recordings are deleted; sign-ins are kept. A recording in progress is not affected.";
@@ -2191,6 +2208,7 @@
 "只能关闭在 tmux 中或由 Kiteline 在后台运行的 Cursor 命令行会话" = "Only Cursor CLI sessions running in tmux or in the background through Kiteline can be closed";
 "只能查看项目目录里的文件" = "Only files in the project directory can be viewed";
 "只能移除附加的工作树" = "Only linked worktrees can be removed";
+"只能读取项目文件，修改文件或访问网络前需要你批准" = "Can only read project files. Asks for your approval before editing files or accessing the network.";
 "只读" = "Read-only";
 "只读代码、给结论，不改文件；评审、调研默认只读" = "Reads code and gives conclusions without changing files; review and research roles are read-only by default";
 "只读接口" = "Read-only API";
@@ -2205,6 +2223,7 @@
 "可以合并" = "Ready to merge";
 "可以把出错信息发给我们，帮助尽快修复。报告只包含插件和 agent 的版本、系统和出错位置，不含对话内容；会用你自己的邮件程序发送，发送前可以查看。" = "You can send us the error details to help us fix the problem sooner. The report includes only the plugin and agent versions, your system, and where the error occurred, with no conversation content. It is sent from your own email app, and you can review it before sending.";
 "可以把手机消息粘贴进 VS Code 里的会话并提交" = "You can paste the phone message into the session in VS Code and submit it.";
+"可修改项目外的文件、访问网络，全程无需批准，请谨慎使用" = "Can edit files outside the project and access the network without asking. Use with caution.";
 "可在 iPhone「设置 → Apple Watch」中修改，数秒内同步到手表。" = "You can change this on your iPhone under Settings → Apple Watch. Changes sync to your watch within seconds.";
 "可在手机上轻点「尝试重连」" = "You can tap Try Reconnecting on your phone";
 "可多选。工单会带上项目、按项目指派处理；服务多个项目时，客服会先问清是哪个项目再建单。" = "Select one or more. Tickets record the project and are assigned by project. When a bot serves several projects, Support first confirms which one before filing a ticket.";
@@ -2225,6 +2244,7 @@
 "可能停滞：%@ 分钟无进展 · %@" = "Possibly stalled: no progress for %@ minutes · %@";
 "可能停滞：%lld 个会话" = "Possibly stalled: %lld";
 "可能是电脑已重置证书，或该地址现属于其他设备。请在电脑上打开 Kiteline 的「手机访问」重新扫码" = "The computer may have reset its certificate, or this address may now belong to another device. On your computer, open Kiteline’s “Phone Access” and scan the code again.";
+"可读写项目文件、运行命令；访问网络或修改项目外的文件前需要你批准" = "Can read and edit project files and run commands. Asks for your approval before accessing the network or editing files outside the project.";
 "可远程" = "Remote Actions";
 "可远程连接的手机" = "Phones That Can Connect Remotely";
 "可选的说明" = "Optional note";
@@ -2447,6 +2467,7 @@
 "在 iPhone 上安装 Kiteline App 并与这台电脑配对后，即可在手机上查看会话、回复消息和处理确认请求。Apple Watch App 随 iPhone 自动安装。" = "Install the Kiteline app on your iPhone and pair it with this computer to view sessions, reply and handle approval requests from your phone. The Apple Watch app installs alongside automatically.";
 "在 iPhone 上打开 Kiteline，扫描二维码或输入配对码。10 分钟内有效，仅可使用一次。" = "Open Kiteline on your iPhone and scan the QR code or enter the pairing code. Valid for 10 minutes, single use only.";
 "在 iPhone 的「Watch」App 中完成配对后，即可在手表上安装 Kiteline。" = "After you pair in the “Watch” app on iPhone, you can install Kiteline on your watch.";
+"在%@中管理此会话" = "Manage this session in %@";
 "在「%@」上" = "On \"%@\"";
 "在「%@」上找不到这个项目的目录：两台电脑要能看到同一份文件（例如都挂载了同一台电脑的文件夹）" = "Couldn't find this project's folder on \"%@\". Both computers need access to the same files (for example, both mounting the same computer's folder).";
 "在「%@」上新建终端" = "New Terminal on “%@”";
@@ -2734,6 +2755,7 @@
 "安装额度记录插件（Claude Code）" = "Install the usage plugin (Claude Code)";
 "宋体" = "Songti";
 "宋体-简，适合长篇阅读" = "Songti, suited to long reading";
+"完全访问" = "Full Access";
 "完成" = "Done";
 "完成告知" = "Completion notice";
 "完整对话" = "Full Conversation";
@@ -3237,7 +3259,8 @@
 "已授权，由电脑本机离线转写" = "Authorized. Transcribed offline on this computer.";
 "已授权：手机可在局域网中直连电脑" = "Authorized. Your phone can connect directly to your computer on the local network.";
 "已授权：手机消息可送达会话并提交，可操作确认框" = "Authorized. Messages from your phone can be delivered to sessions and submitted, and approval prompts can be acted on.";
-"已排队，Claude 完成当前这一步后会读到" = "Queued. Claude will read this after the current step.";
+"已排队" = "Queued";
+"已排队，当前这一步完成后会读到" = "Queued. It will be read after the current step.";
 "已接上后台运行的 Claude Code%@。按 Ctrl+] 断开，Claude 继续在后台运行。" = "Attached to the Claude Code running in the background%@. Press Ctrl+] to detach; Claude keeps running in the background.";
 "已接入 · %lld" = "Connected · %lld";
 "已推送" = "Push Sent";
@@ -3300,6 +3323,7 @@
 "已登录，但远端未安装 python3，请先在这台主机上安装（如 sudo apt install python3）" = "Signed in, but python3 isn't installed on the server. Please install it first (e.g. sudo apt install python3)";
 "已确认" = "Confirmed";
 "已移到废纸篓" = "Moved to Trash";
+"已移到队首，会话空闲后发送" = "Moved to the front. This message will be sent when the session is idle.";
 "已移动" = "Moved";
 "已移除" = "Removed";
 "已移除工作树" = "Worktree removed";
@@ -3336,6 +3360,7 @@
 "已设目标" = "Goal Set";
 "已设置别名" = "Alias saved";
 "已设置（无需修改请留空）" = "Set (leave blank to keep unchanged)";
+"已请求创建后台副本，请在会话列表中查看" = "Background copy requested. Look for it in your session list.";
 "已贮藏更改" = "Changes stashed";
 "已超过每日提醒额度 %@" = "Daily alert threshold of %@ exceeded.";
 "已跳过" = "Skipped";
@@ -3523,6 +3548,7 @@
 "当前目标：%@" = "Current goal: %@";
 "当前网络中没有在线的电脑" = "No computer online on this network";
 "当前网络可能拦截了该连接（公司 Wi-Fi、部分 VPN 或热点）。请更换网络或关闭 VPN 后重试" = "The current network may be blocking this connection (a work Wi-Fi, some VPNs or a hotspot). Switch networks or turn off the VPN, then try again.";
+"当前这一步完成后读到" = "Read after the current step";
 "当前连接正常" = "Connection is working.";
 "当网页推送被专注模式屏蔽，或因未安装证书而无法接收时，可作为备用通道：安装免费的 Bark App，并将其提供的地址填入此处。需要确认的消息以「时效性」级别推送，专注模式下同样会提醒。推送内容会经过 Bark 服务器；如需保护隐私，请在 Bark App 中开启加密，并在此填入相同的密钥。" = "If web push is blocked by Focus or cannot be received because no certificate is installed, use Bark as a backup channel: install the free Bark app and enter its address here. Messages that need approval are sent at the Time Sensitive level and still alert in Focus. Notifications pass through the Bark server. To protect privacy, enable encryption in the Bark app and enter the same key here.";
 "录下浏览器操作，可以回放" = "Record browser actions for replay";
@@ -3558,6 +3584,7 @@
 "待确认：%@ 个会话，" = "Awaiting approval: %@ sessions, ";
 "待确认：%@ 个会话，%@" = "Awaiting approval: %@ sessions, %@";
 "待确认：%lld 个会话" = "Awaiting approval: %lld";
+"待重试" = "Retry needed";
 "待验收" = "In review";
 "微" = "W";
 "微信" = "WeChat";
@@ -3690,6 +3717,7 @@
 "手机无网络，无法检测" = "No network on this iPhone. Unable to check.";
 "手机未连接（端口 %@）" = "Phone not connected (port %@)";
 "手机正在查看" = "A phone is viewing";
+"手机端" = "Mobile";
 "手机端 Kiteline %@ 已发布" = "Kiteline %@ for iPhone Is Available";
 "手机端已是最新版本" = "Your Phone Is Up to Date";
 "手机端更新" = "Phone App Update";
@@ -3906,6 +3934,7 @@
 "拷贝链接" = "Copy Link";
 "拼出来的不是 Kiteline" = "The assembled app is not Kiteline";
 "拼出来的新版本签名校验失败" = "Signature check failed for the assembled update";
+"持续" = "Persistent";
 "指令" = "Prompts";
 "指挥官" = "Commander";
 "指派" = "Assigned";
@@ -3974,7 +4003,7 @@
 "排查结论 · 仅团队可见" = "Findings · Team only";
 "排队 %lld" = "Queued %lld";
 "排队中 %@ 条" = "%@ queued";
-"排队中，Claude 完成当前这一步后会读到" = "Queued — Claude will read this after the current step";
+"排队中，当前这一步完成后会读到" = "Queued — it will be read after the current step";
 "探索" = "Explore";
 "探索代码" = "Exploring code";
 "接上第几个（直接回车取消）：" = "Attach which one? (press Return to cancel):";
@@ -4074,7 +4103,9 @@
 "插件包里有不安全的路径" = "The plugin package contains unsafe paths";
 "插件包里有不安全的路径：%@" = "The plugin package contains an unsafe path: %@";
 "插件包里有链接文件" = "The plugin package contains links";
+"插件版本已停用" = "This plugin version has been disabled.";
 "插件由 Kiteline 官方提供并签名，只安装校验通过的版本。新版本出错时会自动退回上一个能用的版本，并询问是否发送出错报告。" = "Plugins are provided and signed by Kiteline, and only verified versions are installed. If a new version runs into problems, Kiteline rolls back to the last working version and asks whether to send an error report.";
+"插件目录正被占用" = "The plugin folder is in use.";
 "插件索引格式不对" = "The plugin index format is invalid";
 "插件索引的签名不对，已忽略" = "The plugin index signature is invalid and was ignored";
 "插件索引里没有 %@" = "%@ isn't in the plugin index";
@@ -4288,6 +4319,7 @@
 "新会话" = "New Session";
 "新会话将在所选电脑的项目目录中开始" = "The new session will start in the selected project folder on that computer";
 "新会话已开始" = "New session started.";
+"新会话开始时即使用所选模型和思考强度，仅作用于此会话。" = "The new session starts with the selected model and thinking effort, which apply to this session only.";
 "新会话开始时即使用所选模型和思考等级，仅作用于此会话。" = "The new session starts with the selected model and thinking level. This applies only to this session.";
 "新会话开始时即使用所选模式。" = "The new session starts in the selected mode.";
 "新会话：后台启动 %@失败（%@）" = "New session: failed to start %@ in the background (%@)";
@@ -4563,6 +4595,7 @@
 "暂无项目。点「打开项目」选择一个文件夹，用 Claude Code 或其他 Agent 打开。" = "No projects yet. Click \"Open Project\" to choose a folder and open it with Claude Code or another agent.";
 "暂无（在同一 Wi-Fi 下完成配对后显示）" = "None (shown after pairing on the same Wi-Fi network)";
 "暂时不能加入群" = "Cannot join a group yet";
+"暂时无法确认送达" = "Delivery is unconfirmed.";
 "暂时无法读取系统信息：%@" = "System information is temporarily unavailable: %@";
 "暂时没有电脑？体验演示模式" = "No computer at hand? Try Demo Mode";
 "暂时读不到当前设置，可稍后在「设置 → Agent 集成」中选择。" = "Couldn't read the current settings. You can choose later in Settings → Agent Integration.";
@@ -4859,7 +4892,9 @@
 "松开后转为文字，编辑后发送" = "Release to convert to text, then edit before sending.";
 "松开拉群" = "Drop to Group";
 "松绿" = "Pine Green";
+"极低" = "Minimal";
 "极光" = "Aurora";
+"极致" = "Ultra";
 "构建" = "Build";
 "架构" = "Architecture";
 "柏林" = "Berlin";
@@ -4965,6 +5000,8 @@
 "模型" = "Model";
 "模型 %@" = "Model %@";
 "模型不可用" = "model unavailable";
+"模型和思考强度" = "Model and Thinking Effort";
+"模型和思考强度：新会话开出来时用的" = "Model and thinking effort for the new session";
 "模型和思考等级" = "Model and Thinking Level";
 "模型和思考等级…" = "Model and Reasoning Effort…";
 "模型和思考等级（%@）…" = "Model and Reasoning Effort (%@)…";
@@ -4973,6 +5010,7 @@
 "模型核心" = "Model core";
 "模型调用" = "Model calls";
 "模式、模型、强度、目标都可设" = "Mode, model, effort and goal can all be set";
+"模式、模型、强度都可设" = "Mode, model and effort can be set";
 "模式：%@" = "Mode: %@";
 "模拟免费版（开发用）" = "Simulate Free Plan (Development)";
 "模拟器" = "Simulators";
@@ -5175,8 +5213,10 @@
 "正常" = "Normal";
 "正文" = "Body";
 "此 Apple 账户暂无有效的 Kiteline Pro 订阅" = "This Apple Account has no active Kiteline Pro subscription.";
+"此 Codex 会话暂时无法创建后台副本，请等当前任务结束后重试" = "A background copy of this Codex session is unavailable. Try again after the current task finishes.";
 "此仓库暂无运行中的会话" = "No running sessions in this repository";
 "此会话不支持远程操作" = "This session doesn’t support remote control.";
+"此会话为只读" = "This session is read-only.";
 "此会话仍在运行，可直接发送消息" = "This session is still running. You can send a message directly.";
 "此会话已在后台运行" = "This session is already running in the background";
 "此会话已结束" = "This session has ended.";
@@ -5448,8 +5488,10 @@
 "海面" = "Sea";
 "消息" = "Messages";
 "消息中的文件" = "Files in Message";
+"消息仍在 Codex 中排队，可以取消，请勿重复发送" = "The message is still queued in Codex. You can cancel it. Avoid sending it again.";
 "消息仍在送达途中，请稍后在对话中确认" = "The message is still being delivered. Check the conversation later.";
 "消息内容" = "Message";
+"消息已交给原应用，请在原应用中管理" = "This message was handed to the original app. Manage it there.";
 "消息已发出，但新会话还没有出现在列表中。可以在左侧会话列表中查看，或稍后再试。" = "The message was sent, but the new session hasn't appeared in the list yet. Check the session list on the left, or try again later.";
 "消息已在 VS Code 输入框中，但按回车后未能提交" = "The message is in the VS Code input box, but pressing Return didn’t submit it.";
 "消息已在 VS Code 输入框中，但按回车后未能提交。请在电脑上检查该会话的输入框" = "The message is in the VS Code input box, but pressing Return didn’t submit it. Check the session’s input box on your computer.";
@@ -5540,9 +5582,12 @@
 "点按" = "Tap";
 "点消息下的「翻译」即可把这条消息翻译为所选语言，再点「原文」还原。" = "Click Translate under a message to translate it into the selected language, and click Original to switch back. ";
 "照 Claude Code 的默认设置" = "Use Claude Code Default";
+"照 Codex 的默认设置" = "Use Codex’s Default";
 "照片" = "Photos";
 "照电脑上 Claude Code 的设置" = "Use Claude Code settings on the computer";
 "照电脑上 Claude Code 的默认设置" = "Use Claude Code's default setting on the computer";
+"照电脑上 Codex 的设置" = "Use the settings of Codex on the computer";
+"照电脑上 Codex 的默认设置" = "Use the default settings of Codex on the computer";
 "父提交" = "Parent";
 "父提交（合并）" = "Parents (Merge)";
 "版本" = "Version";
@@ -5626,6 +5671,7 @@
 "由 %@ 在每轮结束时自行判断是否达成" = "%@ decides at the end of each turn whether the goal is met";
 "由 %@ 打开" = "Opened by %@";
 "由 %@ 重命名" = "Renamed from %@";
+"由 Codex 自动审查操作，只有可能有风险的才需要你批准" = "Codex reviews actions automatically and asks for your approval only when an action may be risky.";
 "由「%@」派出" = "Started by “%@”";
 "由上级子 agent 第 %lld 轮派出" = "Started by parent subagent in turn %lld";
 "由主 agent 派出" = "Started by the main agent";
@@ -5789,6 +5835,7 @@
 "相册只允许访问部分照片，看不到新截图：请在设置中将 Kiteline 的照片权限改为完全访问" = "Kiteline can only access selected photos, so new screenshots aren't visible. Change its Photos access to Full Access in Settings.";
 "相当于鼠标单击：定位光标、插入" = "Works like a mouse click: place the cursor or insert text";
 "相机" = "Camera";
+"相机不可用，轻点改用配对码" = "Camera unavailable. Tap to use a pairing code.";
 "省 %@%%" = "Save %@%%";
 "省 41%" = "Save 41%";
 "省 42%" = "Save 42%";
@@ -6161,6 +6208,7 @@
 "群成员" = "Members";
 "群提示" = "Group Tip";
 "群是协作的地方：成员的往来、任务和进度都在群里。先用正在运行的会话建群，之后再按需要拉更多 Agent。" = "The group is where the team works: members' messages, tasks, and progress all live there. Start a group with sessions that are already running, then add more agents as needed.";
+"群消息仍在发送或无法确认撤销，请检查电脑连接后重试" = "Group messages are being sent or cancellation could not be confirmed. Check the computer connection and try again.";
 "群约定：" = "Group conventions:";
 "群聊" = "Group chat";
 "群设置" = "Group Settings";
@@ -6201,6 +6249,7 @@
 "自动切换到 VS Code" = "Switch to VS Code Automatically";
 "自动启动时只在后台运行（托盘图标），不打开主窗口。" = "When started automatically, Kiteline runs in the background (tray icon) without opening the main window.";
 "自动开会话处理 · 提问人看不到工单" = "Handled in a new session · The asker never sees it";
+"自动批准" = "Auto-Approve";
 "自动指派" = "Auto-assign";
 "自动指派没成：%@" = "Auto-assign failed: %@";
 "自动指派（建单后自动开会话处理）" = "Auto-assign (automatically open a session to handle after the ticket is created)";
@@ -6393,6 +6442,7 @@
 "该确认已在电脑上处理" = "This approval was already handled on your computer.";
 "该设备上的 Kiteline 组件版本较旧，更新后可查看系统信息（IP、处理器、内存等）。" = "The Kiteline component on this device is out of date. Update it to see system information such as IP address, processor and memory.";
 "该设备已登记" = "This device is already registered.";
+"该账号已暂停使用 Claude Code。请在 Claude 官方页面查看详情或申诉。" = "Claude Code access is on hold for this account. Visit Claude’s official website for details or to appeal.";
 "详情 %@ 条、任务 %@ 项" = "Details: %@ messages, %@ tasks";
 "语言" = "Language";
 "语言包已就绪（%@ → %@），可离线翻译" = "Language pack ready (%@ → %@); works offline";
@@ -6437,6 +6487,7 @@
 "请回到这台电脑，在系统弹出的提示中允许 Kiteline 访问该文件夹（或在系统设置 → 隐私与安全性 → 文件与文件夹中打开），再点「重试」。" = "On this computer, allow Kiteline to access the folder in the system prompt (or turn it on in System Settings → Privacy & Security → Files and Folders), then tap Retry.";
 "请在 VS Code 中打开一次 Claude Code 后再点「重试」，或在设置 → 来源中重新检测出口。" = "Open Claude Code in VS Code once, then tap Retry, or check the outbound IP again in Settings → Sources.";
 "请在 VS Code 的扩展中搜索「Remote - SSH」安装" = "Search for “Remote - SSH” in VS Code Extensions and install it.";
+"请在%@中更改权限、模型和思考强度或设置目标。" = "Change permissions, model, and reasoning effort or set a goal in %@.";
 "请在会话终端里或电脑上处理这个框后再发" = "Handle this prompt in the session terminal or on your computer before sending.";
 "请在手机上打开 App Store 更新 Kiteline，以使用电脑端的全部功能。" = "Open the App Store on your phone and update Kiteline to use all features of Kiteline on your computer.";
 "请在手机上的 Bark 中确认是否收到。" = "Check whether you received it in Bark on your phone.";
@@ -6462,6 +6513,7 @@
 "请填写你的名字" = "Please enter your name";
 "请填写提交信息" = "Enter a commit message";
 "请填写要说的话" = "Please enter your message";
+"请复制下面的链接，在电脑浏览器中打开，下载对应系统的安装包。" = "Copy the link below and open it in your computer’s browser to download the installer for your operating system.";
 "请定位原因并修复，修完在涉及的每一端实测。完成后必须交付（没有测试结果和测试报告不算完成）：\n" = "Find the cause and fix it, then test on every affected platform. When finished you must deliver (it isn’t done without test results and a test report):\n";
 "请尝试其他筛选条件。" = "Try a different filter.";
 "请开启 Wi-Fi 或蜂窝数据，并关闭飞行模式" = "Turn on Wi-Fi or cellular data, and turn off Airplane Mode.";
@@ -6499,6 +6551,7 @@
 "请确认电脑已开机且未睡眠、Kiteline 正在运行，且手机与电脑连接同一 Wi-Fi；" = "Make sure the computer is on and awake, Kiteline is running, and this iPhone and the computer are on the same Wi-Fi network;";
 "请确认项目文件夹存在、所在的磁盘或网络共享已挂载，再点「重试」。" = "Make sure the project folder exists and its disk or network share is mounted, then tap Retry.";
 "请稍候；如仍未恢复，请将 Kiteline 切换到后台后再返回" = "Please wait. If it still has not recovered, switch Kiteline to the background, then return to it.";
+"请等编辑或发送完成后再试" = "Wait for editing or sending to finish, then try again.";
 "请至少选择一项" = "Select at least one item.";
 "请输入对方电脑上显示的 6 位验证码" = "Enter the 6-digit code shown on the other computer";
 "请选择" = "Please choose";
@@ -6768,6 +6821,7 @@
 "还没有检测到 %@ 已登录。可以重新登录，也可以稍后再登录。" = "%@ doesn't appear to be signed in yet. You can sign in again now, or later.";
 "还没有聊天记录" = "No messages yet";
 "还没有规则" = "No rules yet";
+"还没有读到 Codex 的模型列表：在这台电脑上运行一次 Codex 后即可选择。" = "Codex’s model list is not available yet. Run Codex once on this computer, then choose a model here.";
 "还没有调度记录" = "No dispatch records yet";
 "还没有调用经过这里" = "No calls have passed through here yet";
 "还没有配置远端仓库" = "No remote repository is configured yet";
@@ -6917,8 +6971,9 @@
 "这条对话还没有可勾选的聊天记录" = "No messages to select in this conversation yet";
 "这条收藏已不存在" = "This favorite no longer exists";
 "这条消息不是一轮的开头（只能从你发的消息撤回）" = "This message doesn't start a turn (undo from one of your own messages)";
-"这条消息仍在排队，Claude 完成当前这一步后会读到" = "This message is still queued. Claude will read it after the current step.";
+"这条消息仍在排队，当前这一步完成后会读到" = "This message is still queued. It will be read after the current step.";
 "这条消息在保存前已发给 Claude，修改未发送" = "This message was sent to Claude before you saved. Your edit was not sent.";
+"这条消息已不在队列中" = "This message is no longer in the queue.";
 "这条消息已发给 Claude" = "This message has already been sent to Claude.";
 "这条消息已经送达，没有重复发送" = "This message had already been delivered; it was not sent again";
 "这条消息没有可收藏的内容" = "This message has nothing to save";
@@ -7053,6 +7108,7 @@
 "选择视频或图片…" = "Choose Video or Image…";
 "选择设备" = "Choose Device";
 "选择项目" = "Choose a Project";
+"选择项目并填写任务内容，可附截图。" = "Choose a project and describe the task. You can attach screenshots.";
 "选择项目并填写任务内容，可附截图。将在该项目的 VS Code 窗口中新建会话（窗口未打开时将先打开）。" = "Choose a project and describe the task. You can attach screenshots. A new session starts in that project’s VS Code window; if the window isn’t open, it opens first.";
 "选择项目所在的文件夹" = "Choose the project folder";
 "选择项目所在的文件夹和要使用的 Agent，Kiteline 会在其中打开一个会话；项目的文件、Git 和会话显示在左侧栏中。" = "Choose the project folder and the agent to use. Kiteline opens a session in it, and the project’s files, Git, and sessions appear in the left sidebar.";
@@ -7236,6 +7292,7 @@
 "需要安装 Kiteline 的 GNOME 扩展：发送时自动把 VS Code 切到前台、发完切回；没有它时需要先在电脑上切到 VS Code" = "Install the Kiteline GNOME extension to bring VS Code to the front automatically when sending and switch back afterward; without it, you need to switch to VS Code on your computer first";
 "需要密码：请填写这台主机的登录密码" = "Password required: enter this host's sign-in password";
 "需要对方知道或配合的事（进度、结果、请求、回答对方的问题）再发，不用客套回复；用户在群里说的话也用 group say 回复。" = "Post only when others need to know or cooperate (progress, results, requests, answers to questions). Skip polite replies. Reply to the user’s messages in the group with group say too.";
+"需要批准" = "Ask for Approval";
 "需要授予 Kiteline 键盘模拟权限（只用来在 VS Code 里按回车、选确认框选项；就绪检查里可以一键安装）" = "Grant Kiteline keyboard simulation permission. It is used only to press Return in VS Code and select options in confirmation dialogs. You can install it with one tap in the readiness check.";
 "需要授予 Kiteline 键盘模拟权限（就绪检查里可以一键安装）" = "Grant Kiteline keyboard simulation permission. You can install it with one tap in the readiness check.";
 "需要更新 Kiteline" = "Update Kiteline";
@@ -7319,6 +7376,7 @@
 "黄色" = "Yellow";
 "默认" = "Default";
 "默认大小" = "Default Size";
+"默认强度" = "Default Effort";
 "默认模型" = "Default Model";
 "默认模式" = "Default Mode";
 "默认：数据目录里的 kiteline-desk/kb" = "Default: kiteline-desk/kb in the data directory";

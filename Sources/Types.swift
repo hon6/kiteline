@@ -102,6 +102,8 @@ struct SessionSnapshot: Codable, Equatable {
     var caps: [String]?
     /// 待确认卡片上的按钮，插件给；没有就是手机按老样子画（拒绝 / 允许 / 本会话都允许）
     var pendingOptions: [PendingOption]?
+    /// 别家 agent 的模型、思考强度、权限模式（Codex：watcher 从对话记录和它的模型缓存读的）：现在用的 + 能选的；原样转给各端
+    var agentOptions: AgentOptionsInfo?
     /// 这一轮任务做到第几步（watcher 给；老 watcher 没有）
     var stage: StageSnapshot?
     /// 任务阶段技能关着时 watcher 只给「正在调哪个工具」（单独的字段：已发布的小程序拿到 stage 不看 total 就画；老 watcher 没有）
@@ -191,6 +193,7 @@ struct PendingOption: Codable, Equatable {
 struct QueuedMessage: Codable, Equatable {
     var id: String
     var text: String
+    var paused: Bool?
 }
 
 /// 会话浏览器（watcher 的 BrowserPool.annotate）：手机和主窗口据此在对话页浮出实时画面小窗。字段缺了、类型不对都不抛错
@@ -440,6 +443,37 @@ struct EffortInfo: Codable, Equatable {
     var ultracode: Bool?
     /// 权限模式：default / acceptEdits / plan / auto / bypassPermissions（你最近一句话发出时的模式）
     var mode: String?
+}
+
+/// 别家 agent 的模型、思考强度、权限模式（watcher 的 agentOptions，见 docs/features/agents-plugins.md「Codex 的模型、强度、模式」）
+struct AgentOptionsInfo: Codable, Equatable {
+    struct Model: Codable, Equatable {
+        var id: String
+        var name: String
+        var efforts: [String]?
+        var effort: String?
+    }
+    var model: String?
+    var effort: String?
+    var mode: String?
+    var pending: Bool?
+    var models: [Model]?
+    var modes: [String]?
+
+    var payload: [String: Any] {
+        var out: [String: Any] = [:]
+        if let model { out["model"] = model }
+        if let effort { out["effort"] = effort }
+        if let mode { out["mode"] = mode }
+        if pending == true { out["pending"] = true }
+        out["models"] = (models ?? []).map { item -> [String: Any] in
+            var row: [String: Any] = ["id": item.id, "name": item.name, "efforts": item.efforts ?? []]
+            if let effort = item.effort { row["effort"] = effort }
+            return row
+        }
+        out["modes"] = modes ?? []
+        return out
+    }
 }
 
 /// 接口错误（watcher 已经翻译成人话）：kind = limit / too_long / api / billing / auth

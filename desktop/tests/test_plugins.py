@@ -274,11 +274,19 @@ print("== 退回")
 store.index = dict(INDEX, plugins=INDEX["plugins"][:1] + [{"id": "codex", "name": "Codex", "versions": [package("codex", "1.0.3")]}] + INDEX["plugins"][2:])
 store.install("codex")
 check("装新版时旧版留一份", plugins.read_manifest(os.path.join(plugins.plugins_dir(), ".previous", "codex"))["version"] == "1.0.2")
+_current = os.path.join(plugins.plugins_dir(), "codex")
+if os.name == "nt":
+    # Windows 上别的进程还在读插件时，不能先删除清单再尝试恢复。
+    _reader = open(os.path.join(_current, "plugin.py"), "rb")
+    threading.Timer(0.5, _reader.close).start()
 store.on_event(FakeSource(), {"event": "plugin_retired", "id": "codex", "version": "1.0.3", "error": "协议变了"})
 deadline = time.time() + 5
-while time.time() < deadline and plugins.read_manifest(os.path.join(plugins.plugins_dir(), "codex"))["version"] != "1.0.2":
+while time.time() < deadline and (plugins.read_manifest(_current) or {}).get("version") != "1.0.2":
     time.sleep(0.1)
-check("watcher 停用了出错的外部插件 → 文件退回上一版本", plugins.read_manifest(os.path.join(plugins.plugins_dir(), "codex"))["version"] == "1.0.2")
+check("watcher 停用了出错的外部插件 → 文件退回上一版本", (plugins.read_manifest(_current) or {}).get("version") == "1.0.2")
+store.rollback("codex", "1.0.3", restart=False)
+check("重复停用通知保留已经恢复的版本", (plugins.read_manifest(_current) or {}).get("version") == "1.0.2"
+      and os.path.isfile(os.path.join(_current, "plugin.py")))
 store.local["hostCaps"] = ["fs.read"]
 check("出过错的版本以后不再自动装", "codex@1.0.3" in store.prefs["bad"] and next(r for r in store.rows() if r["id"] == "codex")["action"] is None)
 store.remove("codex")

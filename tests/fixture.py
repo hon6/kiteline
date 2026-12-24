@@ -46,17 +46,17 @@ def git(*args):
 
 
 git("init", "-q", "-b", "main")
-with open(os.path.join(REPO, "src", "styles", "home.css"), "w") as handle:
+with open(os.path.join(REPO, "src", "styles", "home.css"), "w", encoding="utf-8") as handle:
     handle.write(".home {\n  --card-gap: 4px;\n  --card-radius: 8px;\n}\n")
-with open(os.path.join(REPO, "README.md"), "w") as handle:
+with open(os.path.join(REPO, "README.md"), "w", encoding="utf-8") as handle:
     handle.write("# shop-app\n")
 git("add", "-A"); git("commit", "-q", "-m", T("首页初版"))
-with open(os.path.join(REPO, "src", "app.js"), "w") as handle:
+with open(os.path.join(REPO, "src", "app.js"), "w", encoding="utf-8") as handle:
     handle.write("export const version = 1;\n")
 git("add", "-A"); git("commit", "-q", "-m", T("加上版本号"))
-with open(os.path.join(REPO, "src", "styles", "home.css"), "w") as handle:
+with open(os.path.join(REPO, "src", "styles", "home.css"), "w", encoding="utf-8") as handle:
     handle.write(".home {\n  --card-gap: 16px;\n  --card-radius: 12px;\n  --card-shadow: 0 1px 3px rgba(0,0,0,.1);\n}\n")
-with open(os.path.join(REPO, "src", "card.js"), "w") as handle:
+with open(os.path.join(REPO, "src", "card.js"), "w", encoding="utf-8") as handle:
     handle.write("export function card(title) {\n  return `<div class=\"card\">${title}</div>`;\n}\n")
 
 
@@ -80,7 +80,7 @@ def session(name, title, cwd, status, rows, waiting_for=None):
         handle.write("%d\n" % proc.pid)
     folder = os.path.join(PROJ, escape(cwd))
     os.makedirs(folder, exist_ok=True)
-    with open(os.path.join(folder, sid + ".jsonl"), "w") as handle:
+    with open(os.path.join(folder, sid + ".jsonl"), "w", encoding="utf-8") as handle:
         handle.write(json.dumps({"type": "ai-title", "aiTitle": title, "sessionId": sid}, ensure_ascii=False) + "\n")
         for row in rows:
             handle.write(json.dumps(dict(row, cwd=cwd), ensure_ascii=False) + "\n")   # 真实对话记录每行都带 cwd
@@ -89,7 +89,7 @@ def session(name, title, cwd, status, rows, waiting_for=None):
               "updatedAt": int(now * 1000), "statusUpdatedAt": int(now * 1000)}
     if waiting_for:
         record["waitingFor"] = waiting_for
-    with open(os.path.join(SESS, "%d.json" % proc.pid), "w") as handle:
+    with open(os.path.join(SESS, "%d.json" % proc.pid), "w", encoding="utf-8") as handle:
         json.dump(record, handle, ensure_ascii=False)
     return sid
 
@@ -187,7 +187,7 @@ if FILES_DIR and os.path.isdir(FILES_DIR):
 shot = os.path.join(DATA, "outbox", "files", "demo-shot.png")
 with open(shot, "wb") as handle:
     handle.write(base64.b64decode(img))
-with open(os.path.join(DATA, "outbox", busy_sid + ".jsonl"), "w") as handle:
+with open(os.path.join(DATA, "outbox", busy_sid + ".jsonl"), "w", encoding="utf-8") as handle:
     handle.write(json.dumps({"ts": int((now - 545) * 1000), "caption": "改完后的首页效果（iPhone 15 尺寸）",
                              "files": [{"path": shot, "mime": "image/png", "name": "home.png"}]}, ensure_ascii=False) + "\n")
 
@@ -214,7 +214,7 @@ if not DEMO:
 ENDED_SID = "eeeeeeee-1111-2222-3333-444444444444"
 ended_path = os.path.join(PROJ, escape(REPO), ENDED_SID + ".jsonl")
 os.makedirs(os.path.dirname(ended_path), exist_ok=True)
-with open(ended_path, "w") as handle:
+with open(ended_path, "w", encoding="utf-8") as handle:
     reply = assistant([{"type": "text", "text": "登录页按钮已经改成 44px 高，点击区域也加大了。改动在 `src/pages/login.vue`。"}], 3 * 86400 - 60)
     u = reply["message"]["usage"]
     for row in [
@@ -244,7 +244,7 @@ def past(sid, title, cwd, days, prompt, answer, cost, output):
         {"type": "ai-title", "aiTitle": title, "sessionId": sid},
         {"type": "cost-state", "sessionId": sid, "totalCostUSD": cost, "modelUsage": {"claude-opus-5-5": dict(tokens, costUSD=cost)}},
     ]
-    with open(path, "w") as handle:
+    with open(path, "w", encoding="utf-8") as handle:
         for row in rows:
             handle.write(json.dumps(dict(row, cwd=cwd), ensure_ascii=False) + "\n")
     os.utime(path, (now - ago + 600, now - ago + 600))
@@ -268,7 +268,7 @@ if DEMO:
 
 # 订阅额度：Claude Code 的额度插件写下的读数（测试脚本把 CLAUDE_CONFIG_DIR 指到 <夹具>/claude，别读真实的 ~/.claude）
 os.makedirs(os.path.join(ROOT, "claude", "kiteline"), exist_ok=True)
-with open(os.path.join(ROOT, "claude", "kiteline", "limits.json"), "w") as handle:
+with open(os.path.join(ROOT, "claude", "kiteline", "limits.json"), "w", encoding="utf-8") as handle:
     json.dump({"at": int(now * 1000) - 60000, "sessionId": "fixture", "limits": [
         {"kind": "five_hour", "percentUsed": 42, "resetsAt": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(now + 7200))},
         {"kind": "seven_day", "percentUsed": 68, "resetsAt": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(now + 4 * 86400))}]}, handle)

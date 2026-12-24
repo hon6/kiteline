@@ -463,8 +463,8 @@ def create(kl):
                     "ready": ["\u276f", "voice input (alt+v"],
                     # 第一次在这个文件夹里跑会问信不信任它（默认选中「Trust and continue」）：用户在 Kiteline 里选了这个项目开任务，回车
                     "answers": [{"when": "do you trust this workspace?", "keys": ["Enter"]}],
-                    # 没登录时停在选登录方式上：要用户本人在终端里登录
-                    "needsUser": ["log in with browser", "set an api key"],
+                    # Windows 首次配置沙箱可能请求系统授权，和登录一样，留给用户本人处理。
+                    "needsUser": ["log in with browser", "set an api key", "yes, set up the sandbox"],
                     "settle": 1.0}
 
         def detect(self):

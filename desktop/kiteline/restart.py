@@ -21,7 +21,8 @@ class SessionRestart:
     def restart(self, keys):
         """→ {restarted, queued, failed}（restarted 是已经发起的；真正接上要几秒到十几秒）"""
         result = {"restarted": [], "queued": [], "failed": []}
-        for key in keys:
+        # 先解析接力，再按首次出现的顺序去重，避免原会话和接手会话一起选中时重启两次。
+        for key in dict.fromkeys(map(self.app.relay.target, keys)):
             record = self.app.store.record(key)
             if not record:
                 result["failed"].append({"key": key, "error": "会话不存在或已结束"})

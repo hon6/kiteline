@@ -299,7 +299,13 @@ static class SelfTest
                 // newtask:<会话标题> 用那个会话的项目；newtask:@<电脑 id>|<目录> 直接指定项目（没有会话的测试环境）
                 case "newtask": Views.NewTaskSheet.Open(arg.StartsWith('@') && arg.IndexOf('|') is var presetBar and > 1 ? (arg[1..presetBar], arg[(presetBar + 1)..])
                     : arg.Length > 0 && Model.AppModel.Shared.Sessions.FirstOrDefault(x => x.Title == arg) is { } picked ? (picked.SourceId, picked.Cwd ?? "") : null); break;
-                case "pickagent": Views.NewTaskSheet.PickAgentForTest(arg); break;   // 新任务面板里选这家 agent（看「无法新建」的说明）
+                case "pickagent":
+                    if (!Views.NewTaskSheet.PickAgentForTest(arg))
+                    {
+                        Console.Error.WriteLine($"[pickagent] 新任务窗口未能选中 {arg}");
+                        return 1;
+                    }
+                    break;
                 case "todoedit": Views.TodoEditor.Open(Views.TodoEditor.Target.New()); break;
                 // send:<文字>：往选中的会话发一句（同在输入框里回车），测发送状态（排队、未出现、重新发送）
                 case "send": if (main.Selection is string sendKey) model.Send(sendKey, arg, []); break;

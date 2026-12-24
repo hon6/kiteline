@@ -61,14 +61,14 @@ struct QueueStrip: KLView {
         }
     }
 
-    /// 标题行：⏱ 排队中 N 条 · Claude 完成当前这一步后读到 …… ⌄
+    /// 标题行：⏱ 排队中 N 条 · 当前这一步完成后读到 …… ⌄
     private func header(count: Int) -> some View {
         Button { chat.queueCollapsed.toggle() } label: {
             HStack(spacing: 6) {
                 Image(systemName: "clock").font(.app(size: 11, weight: .semibold))
                 Text(L("排队中 %@ 条", "\(count)")).fontWeight(.semibold)
                 if chatWidth == 0 || chatWidth >= 340 {
-                    Text(L("Claude 完成当前这一步后读到")).foregroundStyle(.secondary).lineLimit(1)
+                    Text(session?.isClaude == false ? L("会话空闲后发送") : L("当前这一步完成后读到")).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 4)
                 Image(systemName: "chevron.down")
@@ -97,7 +97,9 @@ struct QueueStrip: KLView {
                         .lineLimit(1)
                         .truncationMode(.tail)
                     // 斜杠命令（/effort、/model……）Claude Code 只在一轮做完后执行，插不进这一轮（11-13 反馈「是不是要等会话结束才生效」）
-                    if Self.isCommand(row.text) {
+                    if row.paused {
+                        Text(L("待重试")).font(.ui(.caption)).foregroundStyle(.orange).fixedSize()
+                    } else if Self.isCommand(row.text) {
                         Text(L("这一轮结束后执行"))
                             .font(.ui(.caption))
                             .foregroundStyle(.secondary)
@@ -131,9 +133,9 @@ struct QueueStrip: KLView {
                 .buttonStyle(.plain)
                 .padding(.leading, 2)
                 .disabled(busy != nil || row.sending)
-                .help(L("中断 Claude 当前这一步，排队的消息马上发送"))
-                .accessibilityLabel(L("强插"))
-                .accessibilityHint(L("中断 Claude 当前这一步，排队的消息马上发送"))
+                .help(session?.isClaude == false ? L("优先发送，不可插入时移到队首") : L("中断 Claude 当前这一步，排队的消息马上发送"))
+                .accessibilityLabel(session?.isClaude == false ? L("优先发送") : L("强插"))
+                .accessibilityHint(session?.isClaude == false ? L("优先发送，不可插入时移到队首") : L("中断 Claude 当前这一步，排队的消息马上发送"))
             }
             .padding(.leading, 12)
             .padding(.trailing, 8)

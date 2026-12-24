@@ -764,6 +764,31 @@ public sealed class SettingsWindow : Window
         return button;
     }
 
+    // 配对前手机还连不上，放行入口必须在电脑的二维码旁也能找到。
+    internal sealed class PhoneFirewall : ContentControl
+    {
+        string? lastDetail;
+        public bool NeedsRefresh { get; private set; }
+
+        public PhoneFirewall() => IsVisible = false;
+
+        public void UpdateFrom(JsonNode? status)
+        {
+            if (!OperatingSystem.IsWindows()) return;
+            var wall = status.Arr("readiness").Items().FirstOrDefault(i => i.Str("id") == "firewall");
+            NeedsRefresh = wall.Str("level") != "ok";
+            var detail = wall.Str("level") is "warn" or "bad" ? wall.Str("detail") : null;
+            if (lastDetail == detail) return;
+            lastDetail = detail;
+            IsVisible = !string.IsNullOrEmpty(detail);
+            Content = IsVisible ? Card.Make(Ui.VFill(6,
+                Ui.Text(detail ?? "", 12, color: "Orange", lines: 0).Wrap(),
+                Form.Button(L("一键放行"), () => SettingsWindow.Post("/api/readiness/fix",
+                    new JsonObject { ["action"] = "allow-firewall" },
+                    r => AppModel.Shared.Flash(r.Str("message") ?? ""))).HAlign(HorizontalAlignment.Left)), 12) : null;
+        }
+    }
+
     Control Phone() => Loading(async () =>
     {
         var pairing = await Api.Post("/api/desktop/pairing", new JsonObject { ["renew"] = false });
@@ -786,6 +811,18 @@ public sealed class SettingsWindow : Window
         var codeText = new TextBlock { Text = Spaced(code), FontFamily = Look.Mono, FontSize = Look.Pt(36), FontWeight = FontWeight.SemiBold, LetterSpacing = 3 };
         codeText.Res(TextBlock.ForegroundProperty, "Text");
         var expiryText = Ui.Text("", 11.5, color: "Text2");
+        var firewall = new PhoneFirewall();
+        firewall.UpdateFrom(status);
+        var checking = false;
+        var ticks = 0;
+        async void CheckFirewall()
+        {
+            if (checking || !firewall.NeedsRefresh) return;
+            checking = true;
+            try { firewall.UpdateFrom(await Api.Get("/api/desktop/status")); }
+            catch { } // 暂时失联保留上次提示
+            finally { checking = false; }
+        }
         async void Renew()
         {
             var fresh = await Api.Post("/api/desktop/pairing", new JsonObject { ["renew"] = true });
@@ -800,6 +837,7 @@ public sealed class SettingsWindow : Window
             var leftSeconds = Math.Max(0, (int)((expiry - Format.NowMs) / 1000));
             expiryText.Text = leftSeconds > 0 ? L("%@ 后失效 · 仅可使用一次", $"{leftSeconds / 60}:{leftSeconds % 60:00}") : L("正在生成新配对码…");
             if (leftSeconds == 0 && expiry > 0) { expiry = 0; Renew(); }
+            if (++ticks % 5 == 0) CheckFirewall();
         }
         Tick();
         ticker = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, (_, _) => Tick());
@@ -822,7 +860,7 @@ public sealed class SettingsWindow : Window
             Children =
             {
                 Ui.VFill(4, Ui.Text(L("使用手机上的 Kiteline 扫码"), 17, FontWeight.SemiBold), Ui.Text(L("从 App Store 安装 Kiteline，打开后扫描此二维码即可完成配对。"), 12, color: "Text2", lines: 0).Wrap()),
-                codeCard, statusCard,
+                firewall, codeCard, statusCard,
                 Ui.VFill(5, Tip("1", L("局域网：手机与电脑连接同一 Wi-Fi 时，选择「局域网」地址。")), Tip("2", L("外部网络：在设置中开启「远程访问」后，手机可通过 5G 或其他 Wi-Fi 连接（端到端加密）。"))),
                 ResetTokenButton().HAlign(HorizontalAlignment.Left),
             },

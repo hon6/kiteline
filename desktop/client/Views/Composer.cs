@@ -162,8 +162,8 @@ public sealed class Composer : StackPanel
         // 在跑的会话：这排用到的东西没变就不重画。会话状态每一两秒就来一次（更新时间、在做什么），以前每次都整排重建，
         // 6 列同时有输出时占界面线程一成（12-14 取样）；重建还会把横着滚过的这排滚回开头
         var signature = session is { CanReply: true } s0 && group is null && deskConv is null
-            ? string.Join("|", s0.Caps, s0.Agent, s0.Usage?.Model, s0.Usage?.Percent, s0.Goal?.Running, s0.Goal?.State, s0.Speaker, s0.Subagents,
-                PermissionMode.Current(key)?.Name, PermissionMode.Current(key)?.Symbol, ModelLabel.Parts(key),
+            ? string.Join("|", s0.Caps, s0.Agent, s0.EntryPoint, s0.Usage?.Model, s0.Usage?.Percent, s0.Goal?.Running, s0.Goal?.State, s0.Speaker, s0.Subagents,
+                PermissionMode.Badge(key), ModelLabel.Parts(key),
                 chat.Todos.Count, chat.Todos.Count(t => t.Str("status") == "completed"), QuickAvailable, chat.QuickRepliesShown, Lang.Current)
             : null;
         if (signature is not null && signature == chipsSignature && chipRow.Children.Count > 0) return;
@@ -461,8 +461,8 @@ public static class SessionChips
         // 权限模式、换模型、压缩、子 agent：后台说这个 agent 有才给（caps）
         if (s.Can("mode"))
         {
-            var mode = PermissionMode.Current(key);
-            yield return Chip(mode?.Symbol ?? "exclamationmark.shield", mode?.Name ?? L("跳过确认"), onMode);
+            var mode = PermissionMode.Badge(key);
+            yield return Chip(mode.Symbol, mode.Name, onMode);
         }
         if (s.Can("model"))
         {
@@ -472,7 +472,16 @@ public static class SessionChips
         }
         if (!s.Can("mode") && !s.Can("model"))
         {
-            yield return Pill(Ui.H(5, new AgentGlyph(s.Agent, 12, "Text"), Ui.Text(s.Usage?.Model ?? Agents.Info(s.Agent).Name, 11.5, color: "Text").Opacity(0.75)), null);
+            if (s.Agent == "codex" && s.AgentOptions is { } options)
+            {
+                var origin = s.EntryPoint switch { "codex-vscode" => "VS Code", "codex-desktop" => L("Codex 桌面版"), _ => L("Codex 终端") };
+                void Explain() => _ = CodexOptions(s, origin);
+                if (options.Mode is { } mode) yield return Chip(CodexMode.Symbol(mode), CodexMode.Title(mode), Explain);
+                var (name, effort) = ModelLabel.Parts(key);
+                yield return Chip("lock", origin + " · " + name + (effort is null ? "" : " · " + effort), Explain);
+            }
+            else
+                yield return Pill(Ui.H(5, new AgentGlyph(s.Agent, 12, "Text"), Ui.Text(s.Usage?.Model ?? Agents.Info(s.Agent).Name, 11.5, color: "Text").Opacity(0.75)), null);
         }
         if (s.Usage?.Percent is int percent)
             // 电脑端能给上下文构成的：点开看被什么占着（压缩按钮在里面）；老版本电脑端照旧直接问要不要压缩
@@ -496,6 +505,25 @@ public static class SessionChips
         if (s.Subagents > 0 && s.Can("subagents")) yield return Chip("point.3.connected.trianglepath.dotted", L("子 agent %@", s.Subagents), onAgents);
         // 会话里的终端（开在会话所在的电脑上）：点开从底下升起终端面板，角标是开着几个
         if (s.Can("term")) yield return new Terminal.TerminalChip(s, chat);
+    }
+
+    static async Task CodexOptions(SessionInfo session, string origin)
+    {
+        var model = AppModel.Shared;
+        var message = L("请在%@中更改权限、模型和思考强度或设置目标。", origin);
+        if (!session.Can("codex-fork") || session.Cwd is null) { model.Flash(message); return; }
+        if (!await Dialogs.Confirm(message + L("也可以在 Kiteline 创建独立副本，保留对话记录，从只读权限开始。原会话不受影响。"),
+            L("创建后台副本"), title: L("在%@中管理此会话", origin))) return;
+        try
+        {
+            await model.Api.Post("/api/new-session", new System.Text.Json.Nodes.JsonObject
+            {
+                ["sourceId"] = session.SourceId, ["cwd"] = session.Cwd, ["agent"] = "codex",
+                ["codexFork"] = session.Key, ["submit"] = false, ["cid"] = Guid.NewGuid().ToString()
+            });
+            model.Flash(L("已请求创建后台副本，请在会话列表中查看"));
+        }
+        catch (Exception ex) { model.Flash(ex.Message); }
     }
 
     static Control Chip(string symbol, string text, Action? action)
@@ -656,6 +684,26 @@ public sealed record PermissionMode(string Id, string Title, string Detail, stri
     public static PermissionMode? From(string? raw) => raw is null ? Manual : Cycle.FirstOrDefault(m => m.Id == raw);
 
     /// 会话现在是哪个模式：刚切过、Claude Code 还没在记录里写下新模式时，先按切过去的算
+    /// 菜单、输入框下面那颗按钮上的模式：Codex 显示它的四档，Claude Code 显示 ⇧Tab 那几档（null = 跳过所有确认）
+    public static (string Symbol, string Name) Badge(string key)
+    {
+        if (AppModel.Shared.Session(key)?.AgentOptions is not null)
+        {
+            var mode = AgentCurrent(key);
+            return (CodexMode.Symbol(mode), CodexMode.Title(mode));
+        }
+        var current = Current(key);
+        return (current?.Symbol ?? "exclamationmark.shield", current?.Name ?? L("跳过确认"));
+    }
+
+    /// Codex 现在的权限模式：刚切过、后台还没报出来时按切过去的算
+    public static string? AgentCurrent(string key)
+    {
+        var server = AppModel.Shared.Session(key)?.AgentOptions?.Mode;
+        var chat = AppModel.Shared.Chat(key);
+        return chat.AgentModeOverride is { } o && o.Baseline == server ? o.Mode : server;
+    }
+
     public static PermissionMode? Current(string key)
     {
         var server = AppModel.Shared.Session(key)?.PermissionMode;
@@ -673,12 +721,25 @@ public static class ModelLabel
         var model = AppModel.Shared;
         var session = model.Session(key);
         var chat = model.Chat(key);
-        var used = session?.Usage?.Model;
+        var used = Baseline(session);
         var current = chat.ModelOverride is { } m && m.Baseline == used ? m.Model : used;
-        var effortRaw = chat.EffortOverride is { } e && e.Baseline == session?.Effort ? e.Effort : session?.Effort;
+        var effortBase = EffortBaseline(session);
+        var effortRaw = chat.EffortOverride is { } e && e.Baseline == effortBase ? e.Effort : effortBase;
+        if (session?.AgentOptions is { } options)
+        {
+            // Codex：模型名用它模型列表里的写法，强度不知道就不写
+            var label = options.Name(current);
+            return (label.Length == 0 ? L("模型") : label, effortRaw is null ? null : Effort.Name(effortRaw));
+        }
         var ultra = chat.UltracodeOverride is { } u && u.Baseline == (session?.Ultracode ?? false) ? u.On : session?.Ultracode ?? false;
         var name = Tools.ModelName(current);
         var effort = Effort.Name(effortRaw ?? "auto") + (ultra ? " · Ultracode" : "");
         return (name.Length == 0 ? L("模型") : name, effort);
     }
+
+    /// 会话自己报的模型：Codex 这类看 agentOptions（后台从对话记录读的，切过的也算上），Claude Code 看用量里的
+    public static string? Baseline(SessionInfo? session) => session?.AgentOptions?.Model ?? session?.Usage?.Model;
+
+    /// 会话自己报的思考强度：同 Baseline
+    public static string? EffortBaseline(SessionInfo? session) => session?.AgentOptions?.Effort ?? session?.Effort;
 }

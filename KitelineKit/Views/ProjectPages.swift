@@ -1234,6 +1234,8 @@ struct ComposeTask: KLView {
         var viaUI = false
         /// 装了、却不能从 Kiteline 新建：原因（列表里注明「无法新建」，选中时说明、不能开始）
         var reason: String? = nil
+        /// 新建时能选的模型、思考强度、权限模式（Codex：watcher 的 launch_choices）；nil = 这家只能用默认的
+        var options: AgentOptions? = nil
 
         var label: String { reason == nil ? name : L("%@（无法新建）", name) }
 
@@ -1243,7 +1245,9 @@ struct ComposeTask: KLView {
             var out: [LaunchableAgent] = []
             for row in reply?["agents"] as? [[String: Any]] ?? [] {
                 guard let id = row["id"] as? String, !id.isEmpty, id != "claude-code" else { continue }
-                out.append(LaunchableAgent(id: id, name: row["name"] as? String ?? id, viaUI: row["via"] as? String == "ui"))
+                let options = (row["options"] as? [String: Any]).flatMap { try? JSONSerialization.data(withJSONObject: $0) }
+                    .flatMap { try? JSONDecoder().decode(AgentOptions.self, from: $0) }
+                out.append(LaunchableAgent(id: id, name: row["name"] as? String ?? id, viaUI: row["via"] as? String == "ui", options: options))
             }
             for row in reply?["unavailable"] as? [[String: Any]] ?? [] {
                 guard let id = row["id"] as? String, !id.isEmpty, !out.contains(where: { $0.id == id }) else { continue }

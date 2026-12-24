@@ -22,6 +22,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 import zipfile
 
 from . import config, log
@@ -173,6 +174,7 @@ class PluginStore:
     def __init__(self, app):
         self.app = app
         self.lock = threading.RLock()
+        self._files_lock = threading.Lock()
         self.prefs_path = config.path("plugins.json")
         self.index_path = config.path("plugins-index.json")
         prefs = config.read_json(self.prefs_path, {})
@@ -486,7 +488,10 @@ class PluginStore:
             data = fetch(url, timeout=60)
             if hashlib.sha256(data).hexdigest() != (usable.get("sha256") or "").lower():
                 raise RuntimeError("下载的插件包校验不通过")
-            self._unpack(plugin_id, usable.get("version"), data)
+            with self._files_lock:
+                if "%s@%s" % (plugin_id, usable.get("version")) in self.prefs["bad"]:
+                    raise RuntimeError("插件版本已停用")
+                self._unpack(plugin_id, usable.get("version"), data)
             with self.lock:
                 changed = False
                 for key in ("pending",) if quiet else ("pending", "held"):
@@ -529,10 +534,21 @@ class PluginStore:
             if os.path.isdir(current):
                 shutil.rmtree(previous, ignore_errors=True)
                 os.makedirs(os.path.dirname(previous), exist_ok=True)
-                os.replace(current, previous)
-            os.replace(staging, current)
+                self._move(current, previous)
+            try:
+                self._move(staging, current)
+            except OSError:
+                if os.path.isdir(previous):
+                    self._move(previous, current)
+                raise
         finally:
             shutil.rmtree(staging, ignore_errors=True)
+
+    @staticmethod
+    def _move(src, dst):
+        # Windows 索引服务等短时占用目录时，沿用配置文件的重试策略。
+        if not config.replace(src, dst):
+            raise PermissionError("插件目录正被占用")
 
     def rollback(self, plugin_id, bad_version=None, restart=True):
         """退回上一版本；没有上一版本就删掉（用内置的）。bad_version 记下来，以后不再自动装它"""
@@ -543,14 +559,28 @@ class PluginStore:
             if bad_version and "%s@%s" % (plugin_id, bad_version) not in self.prefs["bad"]:
                 self.prefs["bad"].append("%s@%s" % (plugin_id, bad_version))
                 self._save_prefs()
-        shutil.rmtree(current, ignore_errors=True)
-        kept = str((read_manifest(previous) or {}).get("version") or "")
-        if os.path.isdir(previous) and "%s@%s" % (plugin_id, kept) not in self.prefs["bad"]:
-            os.replace(previous, current)
-            log.write("插件 %s 已退回上一版本 %s" % (plugin_id, kept))
-        else:
-            shutil.rmtree(previous, ignore_errors=True)   # 上一版本也是坏的（或没有）：回到内置的
-            log.write("插件 %s 已删除，改用内置版本" % plugin_id)
+        with self._files_lock:
+            if bad_version and str((read_manifest(current) or {}).get("version")) != str(bad_version):
+                return {"ok": True, "unchanged": True}
+            kept = str((read_manifest(previous) or {}).get("version") or "")
+            # 先整体移走，避免占用中的文件让删除只完成一半，挡住旧版恢复。
+            try:
+                saved = os.path.join(root, ".retired-" + uuid.uuid4().hex)
+                self._move(current, saved)
+                if kept and "%s@%s" % (plugin_id, kept) not in self.prefs["bad"]:
+                    try:
+                        self._move(previous, current)
+                    except OSError:
+                        self._move(saved, current)
+                        raise
+                    log.write("插件 %s 已退回上一版本 %s" % (plugin_id, kept))
+                else:
+                    shutil.rmtree(previous, ignore_errors=True)
+                    log.write("插件 %s 已删除，改用内置版本" % plugin_id)
+                shutil.rmtree(saved, ignore_errors=True)
+            except OSError as exc:
+                log.write("插件 %s 退回失败：%s" % (plugin_id, exc))
+                return {"ok": False, "error": str(exc)}
         if restart:
             self._reconnect()
         return {"ok": True}
@@ -561,8 +591,9 @@ class PluginStore:
             if plugin_id not in self.prefs["held"]:
                 self.prefs["held"].append(plugin_id)
                 self._save_prefs()
-        shutil.rmtree(os.path.join(plugins_dir(), plugin_id), ignore_errors=True)
-        shutil.rmtree(os.path.join(plugins_dir(), ".previous", plugin_id), ignore_errors=True)
+        with self._files_lock:
+            shutil.rmtree(os.path.join(plugins_dir(), plugin_id), ignore_errors=True)
+            shutil.rmtree(os.path.join(plugins_dir(), ".previous", plugin_id), ignore_errors=True)
         self._reconnect()
         return {"ok": True}
 
@@ -621,7 +652,7 @@ class PluginStore:
         kind = event.get("event")
         if kind == "plugin_retired":
             # watcher 已经换回内置的；本机的文件退回上一版本，这个版本以后不再自动装
-            if source.id == "local" and os.path.isdir(os.path.join(plugins_dir(), event.get("id") or "")):
+            if source.id == "local" and event.get("id") and event.get("version") and os.path.isdir(os.path.join(plugins_dir(), event["id"])):
                 threading.Thread(target=self.rollback, args=(event.get("id"), event.get("version")), daemon=True).start()
             return
         if kind != "plugin_error":

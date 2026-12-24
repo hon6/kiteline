@@ -374,7 +374,7 @@ enum Projects {
                         if Digest.number(project["lastActive"]) > Digest.number(item["lastActive"]) { item["lastActive"] = project["lastActive"] }
                         item["exists"] = project["exists"] ?? true
                         if let title = project["title"] as? String { item["title"] = title }
-                        for field in ["sessionId", "sessions", "today", "git"] where project[field] != nil && !(project[field] is NSNull) {
+                        for field in ["sessionId", "sessions", "today", "git", "projectId"] where project[field] != nil && !(project[field] is NSNull) {
                             item[field] = project[field]
                         }
                     }

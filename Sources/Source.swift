@@ -284,6 +284,9 @@ final class WatcherRPC {
 /// 序号接不上（不该发生：标准输入输出是一条有序的管道）就丢掉这条、调 needFull 让 watcher 补一份整份
 final class WatcherLineReader {
     private var buffer = Data()
+    /// buffer 开头这么多字节已经找过、没有换行：下次只找新来的。原来每来一小块都从头找，
+    /// 一行十几 MB（agent 发来的网页带视频）要分几百块收，越找越慢，局域网里打开也要十几秒（12-22）
+    private var scanned = 0
     private let onEvent: (WatcherEvent) -> Void
     private let onGarbage: (String) -> Void
     /// 多大的一行算「特别大」要记日志：默认 4 MB，KL_BIGLINE_MB 改（测试用）
@@ -301,11 +304,27 @@ final class WatcherLineReader {
         self.onGarbage = onGarbage
     }
 
+    /// buffer 里从 from（相对开头）起第一个换行的下标；没有回 nil
+    private func newline(from: Int) -> Int? {
+        guard from < buffer.count else { return nil }
+        return buffer.withUnsafeBytes { raw -> Int? in
+            guard let base = raw.baseAddress else { return nil }
+            guard let hit = memchr(base + from, 0x0A, raw.count - from) else { return nil }
+            return base.distance(to: UnsafeRawPointer(hit))
+        }
+    }
+
     func feed(_ data: Data) {
         buffer.append(data)
-        while let newline = buffer.firstIndex(of: 0x0A) {
-            let line = buffer.subdata(in: buffer.startIndex..<newline)
-            buffer.removeSubrange(buffer.startIndex...newline)
+        while true {
+            guard let offset = newline(from: scanned) else {
+                scanned = buffer.count
+                return
+            }
+            let start = buffer.startIndex
+            let line = buffer.subdata(in: start..<(start + offset))
+            buffer.removeSubrange(start...(start + offset))
+            scanned = 0
             guard !line.isEmpty else { continue }
             // 特别大的一条（统计、搜索之类的结果）：记下大小和种类，内存冲高时对着日志好查是哪一条（见 MemoryWatch）
             if line.count >= Self.bigLine {
@@ -325,6 +344,7 @@ final class WatcherLineReader {
 
     func reset() {
         buffer.removeAll()
+        scanned = 0
         sessions = []
         seq = nil
     }

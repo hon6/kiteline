@@ -364,7 +364,8 @@ struct Composer: KLView {
         return VStack(alignment: .leading, spacing: 0) {
             if kind != .terminal {
                 HStack {
-                    Text(kind?.title ?? "").font(.ui(.subheadline).weight(.semibold))
+                    // Codex 这类叫「思考强度」（同它的面板 AgentModelSheet）
+                    Text(kind == .model && session?.agentOptions != nil ? L("模型和思考强度") : kind?.title ?? "").font(.ui(.subheadline).weight(.semibold))
                         .id(kind).transition(.opacity)
                     Spacer()
                     Button { closeChip() } label: {
@@ -925,6 +926,8 @@ struct SessionChips: KLView {
     #endif
     /// 上下文构成面板（点上下文百分比）
     @State private var showContext = false
+    @State private var showCodexOptions = false
+    @State private var forking = false
     /// 测试入口打开的撤回面板（见 TransparencyRequest）
     @State private var testRewind: RewindTarget?
 
@@ -943,6 +946,8 @@ struct SessionChips: KLView {
         AnyLayout(wrap ? AnyLayout(FlowLayout(spacing: Bar.spacing)) : AnyLayout(HStackLayout(spacing: Bar.spacing))) {
             if session.can("mode") || session.can("model") {
                 claudeTune
+            } else if session.agent == "codex", session.agentOptions != nil {
+                limitedCodex
             } else {
                 // 没有权限模式、换模型的 agent（Codex、OpenCode……）：只标出是谁、用的什么模型
                 HStack(spacing: 5) {
@@ -996,6 +1001,8 @@ struct SessionChips: KLView {
         FlowOrRow(wrap: wrap, spacing: Bar.spacing) {
             if session.can("mode") || session.can("model") {
                 claudeTune
+            } else if session.agent == "codex", session.agentOptions != nil {
+                limitedCodex
             } else {
                 // 没有权限模式、换模型的 agent（Codex、OpenCode……）：只标出是谁、用的什么模型
                 HStack(spacing: 5) {
@@ -1048,12 +1055,46 @@ struct SessionChips: KLView {
         #endif
     }
 
+    /// 编辑器和桌面版也按同样的格式显示已知设置。锁表示修改需要回到原来的应用。
+    @ViewBuilder private var limitedCodex: some View {
+        let origin = session.entrypoint == "codex-vscode" ? "VS Code" :
+            (session.entrypoint == "codex-desktop" ? L("Codex 桌面版") : L("Codex 终端"))
+        if let mode = session.agentOptions?.mode {
+            ToolChip(symbol: CodexMode.symbol(mode), text: CodexMode.title(mode)) { showCodexOptions = true }
+        }
+        ToolChip(symbol: "lock", text: origin + " · " + ModelLabel.text(model, key)) { showCodexOptions = true }
+            .alert(L("在%@中管理此会话", origin), isPresented: $showCodexOptions) {
+                if session.can("codex-fork"), !forking {
+                    Button(L("创建后台副本")) { Task { await forkCodex() } }
+                }
+                Button(L("知道了"), role: .cancel) {}
+            } message: {
+                Text(L("请在%@中更改权限、模型和思考强度或设置目标。", origin) +
+                     (session.can("codex-fork") ? L("也可以在 Kiteline 创建独立副本，保留对话记录，从只读权限开始。原会话不受影响。") : ""))
+            }
+    }
+
+    @MainActor private func forkCodex() async {
+        guard !forking, let cwd = session.cwd, session.can("codex-fork") else { return }
+        forking = true
+        defer { forking = false }
+        do {
+            let body: [String: Any] = ["sourceId": session.sourceId, "cwd": cwd, "agent": "codex",
+                                       "codexFork": session.key, "submit": false, "cid": UUID().uuidString]
+            _ = try await model.api.post("/api/new-session", body: body)
+            model.flash(L("已请求创建后台副本，请在会话列表中查看"))
+        } catch {
+            model.flash(error.localizedDescription)
+        }
+    }
+
     /// 权限模式 + 同 VS Code 的「Opus 5.5 Extra high」：点开换模型、调思考等级
     @ViewBuilder private var claudeTune: some View {
-        let mode = model.permissionMode(key)
         let tune = ModelLabel.parts(model, key)
         if session.can("mode") {
-            ToolChip(symbol: mode?.symbol ?? "exclamationmark.shield", text: mode?.title ?? L("跳过确认"), id: "mode", action: onMode)
+            let mode = model.modeBadge(key)
+            ToolChip(symbol: mode.symbol, text: session.agentOptions == nil && model.permissionMode(key) == nil ? L("跳过确认") : mode.title,
+                     id: "mode", action: onMode)
         }
         if session.can("model") {
             Button(action: onModel) {

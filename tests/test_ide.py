@@ -482,7 +482,9 @@ def test_git_enable():
     out = W.git_enable({"cwd": off, "on": True})
     check("再打开：建仓库并取消关掉", out.get("created") and not W.git_opted_out(off) and git(off, "rev-list", "--count", "HEAD") == "1")
     check("主目录拒绝", raises(lambda: W.repo_init_snapshot(os.path.realpath(os.path.expanduser("~"))), contains="主目录"))
-    check("临时目录不自动建", W._init_is_temp(TMP) and not W._init_is_temp(os.path.realpath(os.path.expanduser("~"))))
+    # 隔离测试的 HOME 本身也可能在 /tmp 下。对照路径只用于判断，不在该处创建文件。
+    project = os.path.abspath(os.path.join(os.sep, "projects", "example"))
+    check("临时目录不自动建", W._init_is_temp(TMP) and not W._init_is_temp(project))
     big = os.path.join(TMP, "big")
     for i in range(30):
         write(os.path.join(big, "f%d.txt" % i), "x\n")

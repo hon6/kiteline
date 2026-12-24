@@ -806,7 +806,7 @@ public sealed partial class AppModel : ObservableObject
         {
             chat.Update(id, p => p with { State = SendState.Later, Seen = true });
             TrackQueued(key, chat, id);
-            Flash(L("这条消息仍在排队，Claude 完成当前这一步后会读到"));
+            Flash(L("这条消息仍在排队，当前这一步完成后会读到"));
             return;
         }
         Chat(key).Update(id, p => p with { Attempt = p.Attempt + 1, Recheck = p.Recheck ?? (long)p.At, At = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() });
@@ -885,6 +885,17 @@ public sealed partial class AppModel : ObservableObject
         try
         {
             var reply = await Api.Post("/api/queue", body, new Dictionary<string, string> { ["key"] = key });
+            if (qid.StartsWith("kq-", StringComparison.Ordinal))
+            {
+                if (action == "now")
+                {
+                    chat.QueueDraft = null;
+                    chat.Touch();
+                    if (reply.Str("message") is string message) Flash(message);
+                }
+                if (action is "delete" or "edit") chat.RemovePending(p => p.Qid == qid);
+                return true;
+            }
             if (action == "now")
             {
                 chat.QueueDraft = null;   // 刚调过的临时队列作废，等电脑传回新队列
@@ -904,6 +915,7 @@ public sealed partial class AppModel : ObservableObject
             // 电脑那边这条已经不在队列里了（多半已交给 Claude）：撤掉这一行，本机记下的那条改成已发送（同 iOS，12-01 反馈删不掉也发不出）
             chat.QueueDraft = null;
             chat.MarkQueueGone(qid);
+            if (qid.StartsWith("kq-", StringComparison.Ordinal)) chat.RemovePending(p => p.Qid == qid);
             foreach (var p in chat.Pending.Where(p => p.State == SendState.Later && (p.Qid ?? p.Id) == qid).ToList())
             {
                 chat.Update(p.Id, x => x with { State = SendState.Sent });

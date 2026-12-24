@@ -85,6 +85,8 @@ final class AppModel: KLObservable {
     @Tracked var banner: NotifyEvent?
     /// 底部一闪而过的提示
     @Tracked var toast: String?
+    /// 正在接力 / 交接回 / 带着内容新开的会话 → 显示的「正在……」：电脑端要几秒到几十秒，会话页底部一直挂着，做完或出错才收起（见 RelayViews）
+    @Tracked var relayBusy: [String: String] = [:]
     /// 连着的电脑端能做的（见 StatePayload.features）
     @Tracked private(set) var hostFeatures: Set<String> = []
     /// 电脑上「远端项目在后台运行 Claude Code」的设置（见 HostedViews.swift）
@@ -1382,7 +1384,7 @@ final class AppModel: KLObservable {
            session(key)?.queue?.contains(where: { $0.id == qid }) == true {
             chat(key).update(id) { $0.state = .later; $0.seen = true }
             trackQueued(key, id)
-            flash(L("这条消息仍在排队，Claude 完成当前这一步后会读到"))
+            flash(L("这条消息仍在排队，当前这一步完成后会读到"))
             return
         }
         chat(key).update(id) {
@@ -1560,6 +1562,15 @@ final class AppModel: KLObservable {
         if let dir { body["dir"] = dir }
         do {
             let reply = try await api.post("/api/queue", ["key": key], body: body)
+            // Kiteline 队列以电脑上的行和真实回显为准。优先发送可能只是移到队首，不把本地占位画成已发送。
+            if qid.hasPrefix("kq-") {
+                if action == "now" {
+                    chat.queueDraft = nil
+                    if let message = reply["message"] as? String { flash(message) }
+                }
+                if action == "delete" || action == "edit" { chat.pending.removeAll { $0.qid == qid } }
+                return true
+            }
             if action == "now" {
                 chat.queueDraft = nil   // 刚调过的临时队列作废，等电脑传回新队列
                 // 强插：本机记下的这一条改成普通的「已发送」，等对话里回显（别的照旧排队；老版本插件会全部交出去，由 trackQueued 撤掉）
@@ -1577,6 +1588,7 @@ final class AppModel: KLObservable {
             let now = Date()
             chat.queueGone = chat.queueGone.filter { now.timeIntervalSince($0.value) < 120 }
             chat.queueGone[qid] = now
+            if qid.hasPrefix("kq-") { chat.pending.removeAll { $0.qid == qid } }
             for p in chat.pending where p.state == .later && (p.qid ?? p.id) == qid {
                 chat.update(p.id) { $0.state = .sent }
                 expirePending(key, p.id)

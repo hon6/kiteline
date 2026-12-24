@@ -19,6 +19,74 @@ def check(name, ok, detail=""):
         FAILED += 1
 
 
+print("== Windows 手机访问：防火墙规则必须覆盖当前网络和实际使用的 TCP 端口")
+from kiteline import firewall  # noqa: E402
+
+
+def _wall(*rules, ports=(8766, 8767, 8768, 8769)):
+    return firewall._windows_rules({"enabled": ["Public", "Private"], "active": ["Public"], "rules": rules}, ports)
+
+
+_tcp = dict(profile="Any", protocol="TCP", ports=["8760-8799"], action="Allow")
+_mdns = dict(_tcp, protocol="UDP", ports=["5353"])
+check("默认端口在放行范围内", _wall(_tcp, _mdns)["allow"] == 1)
+check("更改手机端口后不能沿用旧规则", not _wall(_tcp, _mdns, ports=(29452, 29453))["allow"])
+check("只放行设备发现或仅允许 UDP 不能连接手机", not _wall(_mdns, dict(_tcp, protocol="UDP"))["allow"])
+check("公用网络不使用专用网络的规则", not _wall(dict(_tcp, profile="Private"))["allow"])
+check("分开的端口规则可以共同覆盖全部入口", _wall(dict(_tcp, ports=["8766", "8767"]),
+      dict(_tcp, ports=["8768-8769"], profile="Private, Public"))["allow"] == 1)
+check("其他端口的拦截不影响手机连接", not _wall(_tcp, dict(_tcp, ports=["18966"], action="Block"))["block"])
+check("当前手机端口有阻止规则时不能报已放行", _wall(_tcp, dict(_tcp, ports=["8766"], action="Block"))["block"] == 1)
+
+
+def _check_firewall_cache():
+    from concurrent.futures import ThreadPoolExecutor
+    from unittest.mock import patch
+    import time
+
+    def blocked(_):
+        time.sleep(0.05)
+        return {"enabled": 1, "block": 1, "allow": 0}
+
+    with patch.object(firewall.config, "IS_WINDOWS", True), \
+            patch.object(firewall, "_cache", {"expires": 0, "value": None}), \
+            patch.object(firewall, "ports", return_value=[8766]) as ports, \
+            patch.object(firewall, "_windows_status", side_effect=blocked) as probe:
+        with ThreadPoolExecutor(4) as pool:
+            replies = list(pool.map(firewall.status, [None] * 4))
+        check("同时打开引导和配对页只检查一次防火墙", probe.call_count == 1 and all(r[0] == "bad" for r in replies))
+        probe.side_effect = TimeoutError()
+        check("偶发超时保留原端口的拦截提示", firewall.status(None, refresh=True)[0] == "bad")
+        ports.return_value = [18766]
+        check("换端口后不沿用旧的拦截提示", firewall.status(None) is None)
+        probe.side_effect = None
+        probe.return_value = {"enabled": 1, "block": 0, "allow": 1}
+        check("重新检查后可以恢复就绪", firewall.status(None, refresh=True)[0] == "ok")
+
+
+_check_firewall_cache()
+
+
+def _check_dropped_http():
+    from io import BytesIO
+    from unittest.mock import Mock
+    from kiteline.httpd import _Handler
+
+    for phase in ("请求行", "请求体"):
+        handler = _Handler.__new__(_Handler)
+        handler.client_address = ("127.0.0.1", 12345)
+        handler.server = Mock()
+        handler.close_connection = False
+        handler.rfile = Mock(wraps=BytesIO(b"POST /api/send HTTP/1.1\r\nContent-Length: 3\r\n\r\n"))
+        read = handler.rfile.readline if phase == "请求行" else handler.rfile.read
+        read.side_effect = BrokenPipeError(10058, "socket shut down")
+        handler.handle_one_request()
+        check("读取%s时连接关闭，不再复用或投递" % phase,
+              read.called and handler.close_connection and not handler.server.route.called)
+
+
+_check_dropped_http()
+
 print("== 网页版已下线：根路径只有说明页")
 check("说明页提示用 iPhone 上的 Kiteline App 连接、不带脚本", "Kiteline App" in server.NOTICE_PAGE and "<script" not in server.NOTICE_PAGE)
 check("说明页的内容安全策略禁止脚本和嵌入", "default-src 'none'" in server.NOTICE_CSP and "frame-ancestors 'none'" in server.NOTICE_CSP)
@@ -131,6 +199,15 @@ _ag_by = {a["agent"]: a for a in _ag_report.get("agents") or []}
 check("用量按 agent：两台合起来、旧版 watcher 算进 Claude Code", _ag_by.get("claude", {}).get("input") == 150
       and _ag_by.get("claude", {}).get("requests") == 3 and not _ag_by["claude"].get("unpriced"), str(_ag_report.get("agents")))
 check("用量按 agent：没记花费的 agent 带「仅 token」标记", _ag_by.get("deepseek-harness", {}).get("unpriced") is True, str(_ag_by))
+
+print("== Windows 语音清单超时")
+from unittest import mock as _tts_mock
+from kiteline import tts as _tts
+with _tts_mock.patch.object(_tts.config, "IS_WINDOWS", True), _tts_mock.patch.object(_tts, "_win_voices", ["旧语音"]), \
+        _tts_mock.patch.object(_tts, "_win_refresh_at", 0), _tts_mock.patch.object(_tts, "_powershell",
+            side_effect=_tts.subprocess.TimeoutExpired("powershell", 5)) as _ps:
+    check("系统查询超时保留已有语音，短期再查不重复启动", _tts.windows_voices() == ["旧语音"]
+          and _tts.windows_voices() == ["旧语音"] and _ps.call_count == 1 and _ps.call_args.args[1] <= 5)
 
 print("== 语音分段")
 import numpy as np  # noqa: E402
@@ -1631,6 +1708,27 @@ print("== 后台托管会话（本机、远端项目不开 VS Code）")
 from kiteline import app as _app  # noqa: E402
 from kiteline.store import Record as _Record  # noqa: E402
 
+# 收到空闲通知后、后台线程开始投递前，可能已经切换接手者。
+from unittest.mock import Mock as _QueueMock, patch as _queue_patch  # noqa: E402
+from kiteline.relay import Relay as _QueueRelay  # noqa: E402
+
+_qapp = object.__new__(_app.App)
+_qapp.store, _qapp.peers, _qapp.groups = _QueueMock(), _QueueMock(), _QueueMock()
+_qapp.relay = _QueueRelay(_qapp)
+_qapp.store.record.return_value = _QueueMock(key="local#before", snap={"agent": "codex"})
+_qsource = _QueueMock(kind="local", id="local")
+with _queue_patch.object(_app.threading, "Thread") as _qthread, _queue_patch.object(_delivery, "queue") as _qsend:
+    _qapp._source_event(_qsource, {"event": "agent_queue_ready", "sessionId": "before", "qid": "kq-1"})
+    _qflush = _qthread.call_args[1]["target"]
+    _qapp.relay.chains["local#before"] = {"segs": [{"key": "local#after"}]}
+    _qflush()
+    check("排队通知到达后接力，旧会话不再取消息", not _qsend.called)
+    _qapp.relay.chains.clear()
+    _qflush()
+    check("当前会话正常取消息", _qsend.call_count == 1 and _qsend.call_args[0][:2] == ("flush", "kq-1"))
+_qapp._source_event(_qsource, {"event": "agent_queue_results", "results": {"kq-1": "cancelled"}})
+check("排队消息取消回执交给群聊", _qapp.groups.queue_results.call_args[0] == ({"kq-1": "cancelled"},))
+
 # 恢复会话：手机等不到回应拿同一个消息编号重发，只恢复一次
 from kiteline.httpd import Response as _RsResponse  # noqa: E402
 
@@ -1845,40 +1943,46 @@ try:
     # 小程序入口的端口被别的程序占着：隔一阵再试，对方让出来就自己恢复
     import socket as _mp_socket
     from kiteline import mpgate as _mpgate_mod
-    _mp_busy = _mp_socket.socket()
-    _mp_busy.bind(("127.0.0.1", 0))
-    _mp_busy.listen(1)
-    _mp_port = _mp_busy.getsockname()[1]
-    _mp_app = object.__new__(_app.App)
-    _mp_app.MPGATE_RETRY = (0.3, 0.6)
-    _mp_gate = _mpgate_mod.Gate(lambda *a, **k: None, lambda: "测试电脑")
-    _mp_app.mpgate = _mp_gate
-    try:
-        _mp_gate.start("127.0.0.1", _mp_port)
-        _mp_failed = False
-    except OSError:
-        _mp_failed = True
-    _mp_thread = threading.Thread(target=_mp_app._retry_mpgate, args=(_mp_gate, "127.0.0.1", _mp_port), daemon=True)
-    _mp_thread.start()
-    time.sleep(0.8)
-    _mp_still = _mp_gate._listener is None
-    _mp_busy.close()
-    _mp_thread.join(3)
-    check("小程序入口：端口被占时启动报错、不占着套接字；占用的程序让出端口后自己恢复监听",
-          _mp_failed and _mp_still and _mp_gate._listener is not None and not _mp_thread.is_alive(), (_mp_failed, _mp_still, _mp_gate._listener))
-    _mp_gate.stop()
-    _mp_gate2 = _mpgate_mod.Gate(lambda *a, **k: None, lambda: "测试电脑")
-    _mp_app.mpgate = _mp_gate2
-    _mp_busy = _mp_socket.socket()
-    _mp_busy.bind(("127.0.0.1", 0))
-    _mp_busy.listen(1)
-    _mp_thread = threading.Thread(target=_mp_app._retry_mpgate, args=(_mp_gate2, "127.0.0.1", _mp_busy.getsockname()[1]), daemon=True)
-    _mp_thread.start()
-    time.sleep(0.2)
-    _mp_gate2.stop()
-    _mp_thread.join(3)
-    _mp_busy.close()
-    check("小程序入口：Kiteline 退出（入口已停）后不再重试", not _mp_thread.is_alive() and _mp_gate2._listener is None)
+    if not getattr(_mpgate_mod.Gate, "included", True):
+        _mp_gate = _mpgate_mod.Gate(lambda *a, **k: None, lambda: "测试电脑")
+        _mp_gate.start("127.0.0.1", 0)
+        check("公开版：入口未启用，不触发端口重试或提供远程连接",
+              _mp_gate.stopped and _mp_gate.keys is None and not _mpgate_mod.remote_allowed())
+    else:
+        _mp_busy = _mp_socket.socket()
+        _mp_busy.bind(("127.0.0.1", 0))
+        _mp_busy.listen(1)
+        _mp_port = _mp_busy.getsockname()[1]
+        _mp_app = object.__new__(_app.App)
+        _mp_app.MPGATE_RETRY = (0.3, 0.6)
+        _mp_gate = _mpgate_mod.Gate(lambda *a, **k: None, lambda: "测试电脑")
+        _mp_app.mpgate = _mp_gate
+        try:
+            _mp_gate.start("127.0.0.1", _mp_port)
+            _mp_failed = False
+        except OSError:
+            _mp_failed = True
+        _mp_thread = threading.Thread(target=_mp_app._retry_mpgate, args=(_mp_gate, "127.0.0.1", _mp_port), daemon=True)
+        _mp_thread.start()
+        time.sleep(0.8)
+        _mp_still = _mp_gate._listener is None
+        _mp_busy.close()
+        _mp_thread.join(3)
+        check("小程序入口：端口被占时启动报错、不占着套接字；占用的程序让出端口后自己恢复监听",
+              _mp_failed and _mp_still and _mp_gate._listener is not None and not _mp_thread.is_alive(), (_mp_failed, _mp_still, _mp_gate._listener))
+        _mp_gate.stop()
+        _mp_gate2 = _mpgate_mod.Gate(lambda *a, **k: None, lambda: "测试电脑")
+        _mp_app.mpgate = _mp_gate2
+        _mp_busy = _mp_socket.socket()
+        _mp_busy.bind(("127.0.0.1", 0))
+        _mp_busy.listen(1)
+        _mp_thread = threading.Thread(target=_mp_app._retry_mpgate, args=(_mp_gate2, "127.0.0.1", _mp_busy.getsockname()[1]), daemon=True)
+        _mp_thread.start()
+        time.sleep(0.2)
+        _mp_gate2.stop()
+        _mp_thread.join(3)
+        _mp_busy.close()
+        check("小程序入口：Kiteline 退出（入口已停）后不再重试", not _mp_thread.is_alive() and _mp_gate2._listener is None)
 
     _ho_app = object.__new__(_app.App)
     _ho_app.cfg = _HoCfg()
@@ -2105,6 +2209,22 @@ class _NlSource:
 
 
 try:
+    # 受限 Codex 会话创建副本：验证来源、目录和单条会话能力，副本不附带消息或原权限。
+    from types import SimpleNamespace as _ForkNS
+    _fork_s = _NlSource(("hosted_agents",))
+    _fork_s.live = True
+    _fork_send = _fork_s.request
+    _fork_s.request = lambda payload, timeout=0: {"isDir": True} if payload["cmd"] == "is_dir" else _fork_send(payload, timeout)
+    _fork_rec = _ForkNS(source_id="local", snap={"sessionId": "original", "caps": ["codex-fork"], "cwd": "/p"})
+    _fork_app = _ForkNS(store=_ForkNS(source=lambda sid: _fork_s, record=lambda key: _fork_rec),
+                        cfg=_ForkNS(mobile={"submitOnSend": True}), _launch_failed=None)
+    _fork_req = _ForkNS(json={"agent": "codex", "sourceId": "local", "codexFork": "local#original", "cwd": "/p",
+                              "submit": False, "launch": {"mode": "full-access"}})
+    _fork_result = _nl_app.App._new_session_once(_fork_app, _fork_req)
+    check("Codex 副本走后台新建，不恢复原会话、不代发消息", _fork_result.status == 200 and len(_fork_s.sent) == 1 and
+          _fork_s.sent[0]["launch"] == {"fork": "original"} and not _fork_s.sent[0]["submit"] and "sessionId" not in _fork_s.sent[0])
+    _fork_rec.snap["caps"] = []
+    check("Codex 不给副本入口时拒绝请求", _nl_app.App._new_session_once(_fork_app, _fork_req).status == 409 and len(_fork_s.sent) == 1)
     check("启动设置只留认得的", _nl_app.launch_options({"mode": "plan", "model": "claude-opus-5-5", "effort": "high", "x": 1})
           == {"mode": "plan", "model": "claude-opus-5-5", "effort": "high"})
     check("启动设置丢掉不认的值", _nl_app.launch_options({"mode": "bypassPermissions", "model": "a b;rm", "effort": "huge"}) == {}
@@ -2138,12 +2258,13 @@ from kiteline import aggregate as _pc_ag, config as _pc_config  # noqa: E402
 class _PcSource:
     live, kind = True, "ssh"
 
-    def __init__(self, source_id, reply=None, delay=0.0):
-        self.id, self.name, self.reply, self.delay, self.asked = source_id, source_id, reply, delay, 0
+    def __init__(self, source_id, reply=None, gate=None):
+        self.id, self.name, self.reply, self.gate, self.asked = source_id, source_id, reply, gate, 0
 
     def request(self, payload, timeout=30):
         self.asked += 1
-        _pc_time.sleep(self.delay)
+        if self.gate and not self.gate.wait(10):
+            raise RuntimeError("没有先返回缓存")
         if self.reply is None:
             raise RuntimeError("超时")
         return {"projects": self.reply}
@@ -2160,15 +2281,17 @@ class _PcStore:
 _pc_config.write_private(_pc_ag._projects_file(), _pc_json.dumps({"vm": [{"cwd": "/old", "lastActive": 1, "exists": True}]}))
 _pc_ag._PROJECTS_CACHE.clear()
 _pc_ag._PROJECTS_SEEDED[0] = False
-_pc_vm = _PcSource("vm", [{"cwd": "/new", "lastActive": 2, "exists": True}], delay=0.4)
+_pc_gate = _pc_threading.Event()
+_pc_vm = _PcSource("vm", [{"cwd": "/new", "lastActive": 2, "exists": True}], gate=_pc_gate)
 _pc_bad = _PcSource("bad", None)
 _pc_store = _PcStore(_pc_vm, _pc_bad)
-_pc_t = _pc_time.time()
 _pc_r = _pc_ag.projects(_pc_store, detail=True)
-check("重启后第一次不等那台电脑，直接给存盘的", _pc_time.time() - _pc_t < 0.3 and [p["cwd"] for p in _pc_r["projects"]] == ["/old"],
-      (_pc_time.time() - _pc_t, _pc_r))
+check("重启后第一次不等那台电脑，直接给存盘的", [p["cwd"] for p in _pc_r["projects"]] == ["/old"], _pc_r)
 check("用缓存的算答上来了、超时的不算，后台在问新的", _pc_r["answered"] == ["vm"] and _pc_r["refreshing"] is True and len(_pc_r["errors"]) == 1, _pc_r)
-_pc_time.sleep(0.8)
+_pc_gate.set()
+_pc_deadline = _pc_time.monotonic() + 10
+while _pc_ag.projects_refreshing(True) and _pc_time.monotonic() < _pc_deadline:
+    _pc_time.sleep(0.02)
 _pc_r = _pc_ag.projects(_pc_store, detail=True)
 check("后台问到了就换成新的，不再重复问", [p["cwd"] for p in _pc_r["projects"]] == ["/new"] and _pc_r["refreshing"] is False and _pc_vm.asked == 1,
       (_pc_r, _pc_vm.asked))

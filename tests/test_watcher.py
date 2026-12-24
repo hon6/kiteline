@@ -30,6 +30,16 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 WATCHER = os.path.join(HERE, "..", "watcher", "kiteline-watch.py")
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
 
+# 主进程也直接调用 watcher，先隔离家目录和配置，再加载会缓存路径的模块。
+# 独立于下方子进程的 root，后者在技能设置测试前已经清理。
+_test_home = tempfile.TemporaryDirectory(prefix="kiteline-watcher-home-")
+_home = _test_home.name
+os.environ.update(HOME=_home, USERPROFILE=_home, CLAUDE_CONFIG_DIR=os.path.join(_home, ".claude"),
+                  CCPULSE_DATA_DIR=os.path.join(_home, ".ccpulse"), CODEX_HOME=os.path.join(_home, ".codex"),
+                  DSH_HOME=os.path.join(_home, ".dsh"), XDG_CONFIG_HOME=os.path.join(_home, ".config"),
+                  XDG_DATA_HOME=os.path.join(_home, ".local", "share"))
+os.makedirs(os.environ["CLAUDE_CONFIG_DIR"])
+
 spec = importlib.util.spec_from_file_location("watcher", WATCHER)
 W = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(W)
@@ -292,6 +302,13 @@ try:
     check("时间戳在行尾的大行（带截图的消息）也计入今日动态", resp["ok"] and resp["sessions"] and resp["sessions"][0]["prompts"] == 1, str(resp)[:200])
 
     print("== 接口错误（Claude 停下了）")
+    hold = W.api_error_info("Your account is on hold and can't use Claude Code. View details or appeal: https://example.invalid/")
+    revoked = W.api_error_info("OAuth token revoked · Please run /login")
+    check("账号暂停时提示查看限制及申诉，不建议重试或重新登录", hold["kind"] == "auth"
+          and "暂停" in hold["text"] and "申诉" in hold["text"] and not hold["resetAt"]
+          and all(s not in hold["text"] for s in ("重试", "/login", "https://")))
+    check("授权撤销与账号暂停分别提示", revoked["kind"] == "auth" and "撤销" in revoked["text"]
+          and "暂停" not in revoked["text"] and not revoked["resetAt"])
     ref = W.parse_ts("2026-10-07T13:01:11.397Z")   # 纽约 09:01（夏令时）
     info = W.api_error_info("You've hit your session limit · resets 9:10am (America/New_York)", ref)
     check("用量上限：认出来，恢复时间换算成绝对时间（纽约 9:10 = UTC 13:10）", info["kind"] == "limit"
@@ -685,6 +702,20 @@ try:
           and (g.get("last") or {}).get("subject") == "init" and g.get("ahead") == 0, str(extra_repo)[:300])
     check("额外目录：不存在的标出来、不跑 git，相对路径忽略", listed.get(gone, {}).get("exists") is False
           and "git" not in listed.get(gone, {}) and "相对路径" not in listed, str(listed.get(gone)))
+    # 项目唯一 id：.kiteline/project.json，没有就生成；git 仓库里写进 .git/info/exclude，不算新文件；同一个文件夹换条路径读到同一个 id
+    pid = extra_repo.get("projectId") or ""
+    link = os.path.join(root, "另一条挂载路径")
+    os.symlink(repo, link)
+    with open(os.path.join(repo, ".git", "info", "exclude"), encoding="utf-8") as handle:
+        excluded = "/.kiteline/" in handle.read()
+    porcelain = subprocess.run(["git", "-C", repo, "status", "--porcelain"], capture_output=True, text=True).stdout
+    check("项目 id：生成后写在 .kiteline/project.json，再读还是它，换条路径读到同一个", len(pid) >= 8
+          and W.project_id(repo) == pid and W.project_id(link) == pid
+          and json.load(open(os.path.join(repo, ".kiteline", "project.json")))["id"] == pid, str(extra_repo)[:300])
+    check("项目 id：git 仓库里 .kiteline/ 进了 info/exclude，git status 里没有它；home、不存在的目录不写",
+          excluded and ".kiteline" not in porcelain and W.project_id(W.HOME) is None and W.project_id(gone) is None
+          and not os.path.exists(os.path.join(gone, ".kiteline")) and "projectId" not in listed.get(gone, {}), porcelain)
+    os.remove(link)
     # git 卡住（macOS 等授权 / 网络盘）：3 秒放弃，记为超时，10 分钟内不再等
     real_run_git = W.run_git
     def stuck(cwd, args, limit=400000, timeout=20):
@@ -1585,7 +1616,8 @@ try:
         os.makedirs(os.path.join(fake_home, name))
     with open(os.path.join(fake_home, ".claude/skills/user-own/SKILL.md"), "w") as handle:
         handle.write("用户自己的技能\n")
-    skill_env = dict(os.environ, HOME=fake_home, CODEX_HOME=os.path.join(fake_home, ".codex"), DSH_HOME=os.path.join(fake_home, ".dsh"),
+    skill_env = dict(os.environ, HOME=fake_home, USERPROFILE=fake_home, CLAUDE_CONFIG_DIR=os.path.join(fake_home, ".claude"),
+                     CODEX_HOME=os.path.join(fake_home, ".codex"), DSH_HOME=os.path.join(fake_home, ".dsh"),
                      CCPULSE_DATA_DIR=os.path.join(fake_home, ".ccpulse"), CCPULSE_PLUGINS_DIR=os.path.join(fake_home, "plugins"))
     probe = ("import importlib.util, json, sys\nspec = importlib.util.spec_from_file_location('w', sys.argv[1])\n"
              "W = importlib.util.module_from_spec(spec); spec.loader.exec_module(W)\n"
@@ -1948,7 +1980,8 @@ try:
               not quiet and len(got) == 1 and "新写的一句" in json.dumps(got[0], ensure_ascii=False) and PtPlugins.calls == 0, (quiet, got, PtPlugins.calls))
         pt.pump()
         check("pump 仍会跑插件推送（一秒一次那条）", PtPlugins.calls == 1, PtPlugins.calls)
-        main_src = open(os.path.join(os.path.dirname(HERE), "remote", "watch", "560-main.py"), encoding="utf-8").read()
+        with open(WATCHER, encoding="utf-8") as script:
+            main_src = script.read()
         check("主循环等待期间按 TAIL_TICK 调 pump_tails", "watcher.pump_tails()" in main_src and "next_tail = now + TAIL_TICK" in main_src
               and 0 < W.TAIL_TICK <= 0.25, W.TAIL_TICK)
     finally:
@@ -1963,6 +1996,9 @@ try:
     check("简版项目列表、项目总览不和统计排一队（不在 HEAVY_CMDS，仍在 SLOW_CMDS）",
           "projects" not in W.HEAVY_CMDS and "projects" in W.SLOW_CMDS
           and "project_overview" not in W.HEAVY_CMDS and "project_overview" in W.SLOW_CMDS)
+    # 当前进程也使用临时插件目录。不能依赖运行测试的用户恰好装着 mod。
+    _q_cfg = os.environ.get("CLAUDE_CONFIG_DIR")
+    os.environ["CLAUDE_CONFIG_DIR"] = br_root
     q_dir = W.bridge_dir()
     os.makedirs(q_dir, exist_ok=True)
     q_started = int(time.time() * 1000) - 5000
@@ -2029,6 +2065,10 @@ try:
     check("别的会话来信开始的一轮，中途插进你的话：这一轮算你的（答完照常推送）", W.scan_transcript(said_path).get("turnFrom") == "user",
           str(W.scan_transcript(said_path).get("turnFrom")))
 
+    if _q_cfg is None:
+        os.environ.pop("CLAUDE_CONFIG_DIR", None)
+    else:
+        os.environ["CLAUDE_CONFIG_DIR"] = _q_cfg
     saved_cfg = os.environ.get("CLAUDE_CONFIG_DIR")
     os.environ["CLAUDE_CONFIG_DIR"] = os.path.join(root, "claude")   # 本进程里的 bridge_* 也指到临时目录
     try:
@@ -2690,7 +2730,7 @@ check("读屏：推广框、输入框、框底提示早滚上去了都不算",
 # 12-12 反馈：几台电脑端连同一台电脑时技能开关以最后改的为准（老婆的 Mac 没开图片缩小，一连上虚拟机就把插件删掉，Mac Studio 隔几分钟又装回）
 _sk_saved = {k: os.environ.get(k) for k in ("CCPULSE_SKILLS", "CCPULSE_SKILLS_AT")}
 _sk_file = W.SKILL_SETTINGS_FILE
-W.SKILL_SETTINGS_FILE = os.path.join(root, "skill-settings.json")
+W.SKILL_SETTINGS_FILE = os.path.join(_home, "skill-settings.json")
 os.environ["CCPULSE_SKILLS"] = "screenshots,git"
 os.environ.pop("CCPULSE_SKILLS_AT", None)
 check("技能设置：老电脑端（不带修改时间）照带来的装、不碰存档", W.skills_enabled() == {"screenshots", "git"} and not os.path.exists(W.SKILL_SETTINGS_FILE))
@@ -2707,6 +2747,8 @@ os.environ.update(CCPULSE_SKILLS="screenshots,compact:300000,nobridge,foo", CCPU
 _sk = W.skills_enabled()
 check("技能设置：compact、nobridge、不认识的 id 原样带着", {"compact:300000", "nobridge", "foo", "screenshots"} <= _sk and "git" not in _sk, str(sorted(_sk)))
 W.sync_skills(data={"skills": [], "targets": []})
+with open(os.path.join(_home, ".claude", "settings.json"), encoding="utf-8") as _test_settings:
+    check("技能设置同步只写测试目录里的自动整理选项", json.load(_test_settings).get("autoCompactWindow") == 300000)
 time.sleep(0.02)
 _sk_doc = json.load(open(W.SKILL_SETTINGS_FILE))
 _sk_doc["items"]["git"] = {"value": True, "at": 9000}
@@ -2775,6 +2817,40 @@ finally:
     W.emit = _sd_emit
     W.SNAP_DELTA["on"] = False
 
+print("== 跨电脑接力找目录（locate_dir 按项目 id）")
+_ld_root = tempfile.mkdtemp(prefix="kl-locate-")
+_ld_mnt = os.path.join(_ld_root, "mounts", "mnt", "proj")
+os.makedirs(os.path.join(_ld_mnt, ".kiteline"))
+with open(os.path.join(_ld_mnt, ".kiteline", "project.json"), "w", encoding="utf-8") as _ld_f:
+    json.dump({"id": "abcd1234efgh5678"}, _ld_f)
+_ld_saved_roots = W.mount_roots
+W.mount_roots = lambda: [os.path.join(_ld_root, "mounts")]
+try:
+    _ld_path = "/elsewhere/mnt/proj"   # 对方电脑上的路径，这台上不存在
+    check("locate_dir：按项目 id 找到挂载的同一个目录", W.locate_dir(_ld_path, None, "abcd1234efgh5678").get("path") == _ld_mnt)
+    check("locate_dir：项目 id 对不上就不认", W.locate_dir(_ld_path, None, "zzzz1234efgh5678").get("path") is None)
+    check("locate_dir：没给 id、也没给指纹：不去挂载点里找", W.locate_dir(_ld_path).get("path") is None)
+    W.mount_roots = _ld_saved_roots
+    check("locate_dir：项目在本机磁盘、对方挂载了这台：去掉对方挂载点那截就找到",
+          (_local := W.locate_dir("/home/other/mnt-of-this" + _ld_mnt, None, "abcd1234efgh5678").get("path")) and os.path.samefile(_local, _ld_mnt))
+    _ld_tries, _ld_denied = [], [2]
+    def _ld_flaky(path, *a, **k):
+        if str(path).endswith("project.json"):
+            _ld_tries.append(path)
+            if len(_ld_tries) <= _ld_denied[0] and os.path.exists(path):
+                raise PermissionError(1, "Operation not permitted")
+        return open(path, *a, **k)
+    W.open = _ld_flaky
+    try:
+        check("项目 id：网络挂载偶发读失败会重试", W.project_id(_ld_mnt, create=False) == "abcd1234efgh5678" and len(_ld_tries) == 3, _ld_tries)
+        _ld_tries.clear()
+        check("项目 id：文件不存在不重试", W.project_id(_ld_root, create=False) is None and len(_ld_tries) == 1, _ld_tries)
+    finally:
+        del W.open
+finally:
+    W.mount_roots = _ld_saved_roots
+shutil.rmtree(_ld_root, ignore_errors=True)
+
 print("== 接力的交接文件（write_handoff）")
 import tempfile
 _ho_dir = tempfile.mkdtemp(prefix="kl-handoff-")
@@ -2814,8 +2890,10 @@ finally:
 
 # watcher 拆成了 remote/watch/ 下的分文件（tools/watch_build.py）：测的单文件必须是分文件拼出来的那份
 _wb_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_wb = subprocess.run([sys.executable, os.path.join(_wb_root, "tools", "watch_build.py"), "check"], capture_output=True, text=True)
-check("watcher/kiteline-watch.py 和 remote/watch/ 分文件一致", _wb.returncode == 0, _wb.stdout.strip())
+_wb_path = os.path.join(_wb_root, "tools", "watch_build.py")
+if os.path.isfile(_wb_path) or os.path.isdir(os.path.join(_wb_root, "remote", "watch")):
+    _wb = subprocess.run([sys.executable, _wb_path, "check"], capture_output=True, text=True)
+    check("watcher/kiteline-watch.py 和 remote/watch/ 分文件一致", _wb.returncode == 0, _wb.stdout.strip())
 
 print("\nwatcher：%d 项通过，%d 项失败" % (PASS[0], len(FAIL)))
 sys.exit(1 if FAIL else 0)

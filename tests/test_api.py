@@ -414,6 +414,9 @@ status, body, _ = request("/api/new-session", "POST", {"sourceId": busy["sourceI
 check("相对路径被拒绝", status == 400)
 status, body, _ = request("/api/new-session", "POST", {"sourceId": busy["sourceId"], "cwd": busy["cwd"], "text": "  "})
 check("没写要求时拒绝", status == 400)
+status, body, _ = request("/api/new-session", "POST", {"sourceId": busy["sourceId"], "cwd": busy["cwd"],
+                                                     "agent": "codex", "codexFork": busy["key"], "submit": False})
+check("只能为明确支持创建副本的 Codex 会话分叉", status == 409 and "副本" in str(body), str(body)[:180])
 status, body, _ = request("/api/new-session", "POST", {"sourceId": "nope", "cwd": busy["cwd"], "text": "x"})
 check("来源不存在时 404", status == 404)
 
@@ -2179,12 +2182,18 @@ else:
     check("取消负责人", status == 200 and roster().get("lead") is None, str(body)[:200])
     pushed(lambda gs: any(g.get("id") == rid and not g.get("lead") for g in gs))
     code, out = agent_as(plan_sid, "group", "say", "没有负责人了，我说给大家", "--group", rid)
-    items = group_messages(rid, lambda xs: any(x.get("text") == "没有负责人了，我说给大家" for x in xs))
+    # 群消息先入记录再投递。投递途中移出成员会返回 409，这里测的是送达后移出负责人。
+    items = group_messages(rid, lambda xs: any(x.get("text") == "没有负责人了，我说给大家"
+                                               and x.get("states", {}).get(busy["key"]) == "sent" for x in xs))
     said = next((x for x in items if x.get("text") == "没有负责人了，我说给大家"), {})
     check("没有负责人的群和以前一样：发给全部成员", code == 0 and busy["key"] in said.get("states", {}) and ask["key"] in said.get("states", {}), out + str(said)[:300])
-    request("/api/groups/member", "POST", {"id": rid, "key": busy["key"], "lead": True})
-    request("/api/groups/remove", "POST", {"id": rid, "key": busy["key"]})
-    check("负责人被移出：群回到没有负责人", roster().get("lead") is None and busy["key"] not in [m["key"] for m in roster().get("members", [])], str(roster())[:300])
+    check("移出前发给该成员的消息已送达", said.get("states", {}).get(busy["key"]) == "sent", said.get("states"))
+    status, body, _ = request("/api/groups/member", "POST", {"id": rid, "key": busy["key"], "lead": True})
+    check("移出前已重新指定负责人", status == 200 and roster().get("lead") == busy["key"], str(body)[:200])
+    status, body, _ = request("/api/groups/remove", "POST", {"id": rid, "key": busy["key"]})
+    remaining = roster()
+    check("负责人被移出：群回到没有负责人", status == 200 and remaining.get("lead") is None
+          and busy["key"] not in [m["key"] for m in remaining.get("members", [])], (status, str(body)[:300]))
     request("/api/groups/delete", "POST", {"id": rid})
 
 print("== 群任务板（任务、依赖、约定、计划确认、验收、拉人许可；主机报 groupBoard 才测）")
@@ -2584,4 +2593,6 @@ if "relay" in FEATURES_NOW() and limit.get("key"):
     check("交回来以后发消息：发给原会话", status == 200 and not sent.startswith(" relay-demo") and "再看一眼格式" in sent, sent[:200])
 
 print("\n接口：%d 项通过，%d 项失败%s" % (PASS[0], len(FAIL), "，%d 项不适用（跳过）" % len(SKIP) if SKIP else ""))
+if not FAIL and PASS[0]:
+    print("KITELINE_API_OK %d %d" % (PASS[0], len(SKIP)))  # Windows 打包脚本核对完整输出，避免中途退出被当成零失败
 sys.exit(1 if FAIL else 0)

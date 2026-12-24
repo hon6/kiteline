@@ -201,8 +201,10 @@ ann = G("/pair/announce", {"key": hashlib.sha256(("kiteline-pair/%s" % code).enc
 # B 有点对点组件时自己已经报上去了（409 = 这个码已被它占着），没有时用这里模拟的
 found = G("/pair/find?key=" + hashlib.sha256(("kiteline-pair/%s" % code).encode()).hexdigest())
 check("B 显示验证码时报到服务器，带着通道公钥", (ann.get("ok") is True or ann.get("_code") == 409) and found.get("mk") == peer["mk"], (ann, found))
-bad = A("/api/desktop/sources/peer/add", {"address": "", "code": "000000"})
-check("错的验证码：查不到", "没找到" in str(bad.get("error")), bad)
+wrong_code = "000000" if str(code) != "000000" else "111111"
+bad = A("/api/desktop/sources/peer/add", {"address": "", "code": wrong_code})
+check("错的验证码：查不到", bad.get("ok") is False and any(
+    msg in str(bad.get("error")) for msg in ("没找到这个验证码", "No computer found for this code")), bad)
 added = A("/api/desktop/sources/peer/add", {"address": "", "code": code})
 check("不填地址、凭验证码经中继添加 B", added.get("ok") is True, added)
 check("经中继添加后 B 的会话出现在 A", bool(wait(kl_sessions, 60)), A("/api/state").get("sessions"))

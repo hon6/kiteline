@@ -61,6 +61,8 @@ final class Store: KLObservable {
     }
 
     @Tracked private var updates: Task<Void, Never>?
+    private var expiryCheck: Task<Void, Never>?
+    private var refreshID = 0
 
     func start() {
         publish()
@@ -93,12 +95,18 @@ final class Store: KLObservable {
 
     /// 重新看一遍现在有没有有效订阅（启动、买完、恢复购买、续费 / 退款通知来了）
     func refresh() async {
+        refreshID &+= 1
+        let current = refreshID
         var active = false
         var plan: String?
         var receipt: String?
+        var nextExpiry: Date?
         for await result in Transaction.currentEntitlements {
             if case .verified(let transaction) = result, Self.productIds.contains(transaction.productID), transaction.revocationDate == nil {
                 active = true
+                if let date = transaction.expirationDate {
+                    nextExpiry = min(nextExpiry ?? date, date)
+                }
                 // 同时有两个（升级过渡）时按年付算
                 if plan != "year" {
                     plan = transaction.productID.contains("year") ? "year" : "month"
@@ -106,12 +114,30 @@ final class Store: KLObservable {
                 }
             }
         }
+        guard current == refreshID else { return }
+        scheduleExpiryCheck(nextExpiry)
         entitled = active
         self.plan = plan
         self.receipt = receipt
         publish()
         ProGate.markChecked()
         if isPro { paywall = nil }
+    }
+
+    /// 关闭续订后自然到期不一定有新交易。到点重新查询权益，续订和宽限期仍以 StoreKit 为准。
+    private func scheduleExpiryCheck(_ date: Date?) {
+        expiryCheck?.cancel()
+        expiryCheck = nil
+        guard let date else { return }
+        let remaining = date.timeIntervalSinceNow
+        // StoreKit 暂时还保留过期交易（例如账单宽限期）时，避免立即反复查询。
+        let delay = remaining > 0 ? remaining + 0.5 : 60
+        expiryCheck = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
+            catch { return }
+            guard !Task.isCancelled else { return }
+            await self?.refresh()
+        }
     }
 
     func buy(_ product: Product) async {

@@ -1004,7 +1004,7 @@ def _relay_history(s, request, head):
     before = request.query.get("before") or ""
     before_ts = request.query.get("beforeTs") or ""
     try:
-        items, more = s.app.relay.history(head, int(before) if before.isdigit() else None, int(before_ts) if before_ts.isdigit() else None,
+        items, more = s.app.relay.history(head, int(before) if re.fullmatch(r"-?\d+", before) else None, int(before_ts) if before_ts.isdigit() else None,
                                           int(request.query.get("limit") or 60), fetch)
     except Exception as exc:  # noqa: BLE001
         return Response.error(str(exc), 502)

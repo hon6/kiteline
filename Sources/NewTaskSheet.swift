@@ -3,7 +3,7 @@ import SwiftUI
 import KitelineKit
 import UniformTypeIdentifiers
 
-/// Mac 上的「新任务」：选项目 + 写要求，在这个项目的 VS Code 窗口里新建一个 Claude Code 会话
+/// Mac 上的「新任务」：选项目 + 写要求，按选中的 Agent 新建会话
 struct NewTaskSheet: KLView {
     struct Project: Identifiable, Hashable {
         var sourceId: String
@@ -77,6 +77,8 @@ struct NewTaskSheet: KLView {
         var viaUI = false
         /// 装了、却不能从 Kiteline 新建：给用户看的原因（列表里灰着，选中时显示在下面、「开始」不可点）
         var reason: String? = nil
+        /// 新建时能选的模型、思考强度、权限模式（Codex：watcher 的 launch_choices，原样的 JSON，交给 KitelineKit 的新会话输入区解析）
+        var options: Data? = nil
 
         /// watcher 的 launchable 回复 → 新任务里的 Agent 列表：Claude Code（watcher 说这台没装就不列，12-08 反馈：没装过的别总列在第一个；
         /// 老版本 watcher 不说，当装了）、能新建的各家、新建不了的各家（带原因）。viaUI：要不要列「经界面新建」的那种（新会话草稿页不列）
@@ -89,7 +91,8 @@ struct NewTaskSheet: KLView {
                 guard let id = row["id"] as? String, !id.isEmpty, id != "claude-code" else { continue }
                 let ui = row["via"] as? String == "ui"
                 if ui, !allowUI { continue }
-                out.append(LaunchAgent(id: id, name: row["name"] as? String ?? id, viaUI: ui))
+                let options = (row["options"] as? [String: Any]).flatMap { try? JSONSerialization.data(withJSONObject: $0) }
+                out.append(LaunchAgent(id: id, name: row["name"] as? String ?? id, viaUI: ui, options: options))
             }
             for row in info["unavailable"] as? [[String: Any]] ?? [] {
                 guard let id = row["id"] as? String, !id.isEmpty, !out.contains(where: { $0.id == id }) else { continue }
@@ -108,6 +111,62 @@ struct NewTaskSheet: KLView {
     private var agentChoices: [LaunchAgent] { selected.flatMap { launchable[$0.sourceId] } ?? [] }
     /// 选了别家 agent（定时任务只做 Claude Code）
     private var otherAgent: LaunchAgent? { timing == "now" ? agentChoices.first { $0.id == agent && $0.id != "claude-code" } : nil }
+    @State private var launchMode: CodexDraftMode?
+    @State private var launchModel = ""
+    @State private var launchEffort = ""
+
+    private var codexOptions: AgentOptionsInfo? {
+        guard let choice = otherAgent, choice.id == "codex", choice.reason == nil, let data = choice.options else { return nil }
+        return try? JSONDecoder().decode(AgentOptionsInfo.self, from: data)
+    }
+
+    private func resetLaunch() {
+        launchMode = selected.flatMap { agent == "codex" && timing == "now" ? CodexDraftMode(sourceId: $0.sourceId, cwd: $0.cwd) : nil }
+        launchModel = ""
+        launchEffort = ""
+    }
+
+    private func efforts(_ options: AgentOptionsInfo) -> [String] {
+        let levels = options.models?.first { $0.id == launchModel }?.efforts ?? []
+        return levels.isEmpty ? ["low", "medium", "high", "xhigh"] : levels
+    }
+
+    private var selectedLaunch: [String: String]? {
+        guard let options = codexOptions else { return nil }
+        var values: [String: String] = [:]
+        if let project = selected, let choice = launchMode, choice.matches(project.sourceId, project.cwd) {
+            values["mode"] = choice.allowed(options.modes)
+        }
+        if options.models?.contains(where: { $0.id == launchModel }) == true { values["model"] = launchModel }
+        if efforts(options).contains(launchEffort) { values["effort"] = launchEffort }
+        return values.isEmpty ? nil : values
+    }
+
+    private func codexPickers(_ options: AgentOptionsInfo) -> some View {
+        let modes = ["read-only": L("只读"), "workspace": L("需要批准"), "auto-review": L("自动批准"), "full-access": L("完全访问")]
+        let labels = ["none": L("不思考"), "minimal": L("极低"), "low": L("低"), "medium": L("中"), "high": L("高"),
+                      "xhigh": L("超高"), "max": L("最高"), "ultra": L("极致"), "persistent": L("持续")]
+        return HStack(spacing: 8) {
+            Picker("权限模式", selection: Binding(get: { launchMode?.allowed(options.modes) ?? "" },
+                                               set: { launchMode?.value = $0 })) {
+                Text(verbatim: L("默认模式")).tag("")
+                ForEach(options.modes ?? [], id: \.self) { id in Text(verbatim: modes[id] ?? id).tag(id) }
+            }
+            if let models = options.models, !models.isEmpty {
+                Picker("模型", selection: $launchModel) {
+                    Text(verbatim: L("默认模型")).tag("")
+                    ForEach(models, id: \.id) { item in Text(verbatim: item.name).tag(item.id) }
+                }
+                .klOnChange(of: launchModel) { _, _ in launchEffort = "" }
+            }
+            Picker("思考强度", selection: $launchEffort) {
+                Text(verbatim: L("默认强度")).tag("")
+                ForEach(efforts(options), id: \.self) { id in Text(verbatim: labels[id] ?? id).tag(id) }
+            }
+        }
+        .labelsHidden().pickerStyle(.menu).disabled(sending)
+    }
+
     /// 选中的这家新建不了：原因
     private var blockedReason: String? { otherAgent?.reason }
     /// now / daily / weekdays / hourly / once
@@ -183,7 +242,7 @@ struct NewTaskSheet: KLView {
         VStack(alignment: .leading, spacing: 12) {
             // 标题「新任务」在面板的标题栏里（同别的弹窗）；这一行是说明和搜索
             HStack(alignment: .center, spacing: 12) {
-                Text("选择项目并填写任务内容，可附截图。将在该项目的 VS Code 窗口中新建会话（窗口未打开时将先打开）。")
+                Text(verbatim: L("选择项目并填写任务内容，可附截图。"))
                     .font(.app(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
                 TextField("搜索项目", text: $query).textFieldStyle(.roundedBorder).frame(width: 200)
@@ -246,6 +305,7 @@ struct NewTaskSheet: KLView {
                     .help("除 Claude Code 外，也可选择这台电脑上已安装的其他命令行 Agent，由 Kiteline 在后台运行")
                 }
             }
+            if let options = codexOptions { codexPickers(options) }
             // 定时任务的时间单独一行（和五段的时机选择挤在一行时 600 宽放不下）
             if timing != "now" {
                 HStack(spacing: 8) {
@@ -304,6 +364,9 @@ struct NewTaskSheet: KLView {
         .frame(minWidth: 520, idealWidth: 600, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .navigationTitle(L("新任务"))   // 放进面板的标题栏
         .onAppear(perform: load)
+        .klOnChange(of: agent) { _, _ in resetLaunch() }
+        .klOnChange(of: timing) { _, _ in resetLaunch() }
+        .klOnChange(of: selected?.id) { _, _ in resetLaunch() }
         .klOnChange(of: selected?.sourceId) { _, sourceId in
             // 换了电脑：先回到 Claude Code，问一次那台电脑上还能选哪几家（问过的记着）
             if let sourceId, !agentChoices.contains(where: { $0.id == agent }) { agent = agentChoices.first(where: { $0.reason == nil })?.id ?? "claude-code" }
@@ -312,6 +375,7 @@ struct NewTaskSheet: KLView {
                 let found = LaunchAgent.list(info)
                 DispatchQueue.main.async {
                     launchable[sourceId] = found
+                    guard selected?.sourceId == sourceId else { return }
                     // 这台没装 Claude Code：默认选第一个能新建的
                     if Self.initialAgent != "claude-code", found.contains(where: { $0.id == Self.initialAgent }) {
                         agent = Self.initialAgent   // 离屏自测预选的那家
@@ -576,10 +640,14 @@ struct NewTaskSheet: KLView {
                 return
             }
             // 别家 agent：在那台电脑的后台运行它，起不来就把原因留在面板上
+            let options = selectedLaunch
+            let choice = launchMode
             MobileServer.startAgent(source, cwd: cwd, prompt: prompt, submit: true, sessionId: nil, agent: otherAgent.id,
-                                    accepted: { _ in }) { outcome in
+                                    launch: options, accepted: { _ in }) { outcome in
                 DispatchQueue.main.async {
                     sending = false
+                    if outcome.ok, otherAgent.id == "codex", let choice, choice.matches(project.sourceId, project.cwd),
+                       choice.value == (options?["mode"] ?? "") { choice.remember() }
                     if outcome.ok { close() } else { message = outcome.message }
                 }
             }

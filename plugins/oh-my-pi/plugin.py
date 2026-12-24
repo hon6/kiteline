@@ -1,7 +1,7 @@
 """oh-my-pi（can1357/oh-my-pi，pi 的分支，npm 包 @oh-my-pi/pi-coding-agent，命令 omp，跑在 Bun 上）：单独下发的插件。
 GitHub issue #1 用户问「支持 oh my pi 的 agent 吗」。照 pi 插件改，区别都是 11-23 对 19.1.0 实测出来的（隔离 HOME + 假模型
 tools/agent-probe/fakellm.py，~/.omp/agent/models.json 配 openai-completions 自定义地址，不用账号）：
-  数据在 ~/.omp/agent（--profile 名字 → ~/.omp/profiles/<名字>/agent）；会话 sessions/--<工作目录的真实路径，/ 换成 ->--/<时间>_<id>.jsonl。
+  数据在 ~/.omp/agent（--profile 名字 → ~/.omp/profiles/<名字>/agent）；sessions 下按工作目录分组，支持绝对路径、家目录和临时目录相对命名。
   第一行是 {"type":"title", title, pad}（自动起的标题，原地改写、用空格补齐长度，行偏移不变），第二行才是 {"type":"session"}；
   之后的条目和 pi 一样（message：user / assistant / toolResult……），另有 custom（工具开始执行、提醒等内部记录）、model_usage 等。
   model_change 记的是 "model": "提供方/模型"。用户的话前面带 <system-reminder>（日期、目录），显示时去掉。
@@ -16,6 +16,7 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
 import time
 
 TOOLS = {"bash": "Bash", "read": "Read", "edit": "Edit", "write": "Write", "grep": "Grep", "find": "Glob", "ls": "LS",
@@ -95,13 +96,25 @@ def create(kl):
 
     def cwd_dirs(cwd):
         """按工作目录分的会话目录（omp 用真实路径，Mac 上 /tmp 记成 /private/tmp）"""
-        out = []
+        names = set()
+        canonical = os.path.realpath(cwd)
+        # omp 19.4.9 按临时目录或家目录的相对路径命名。Windows 临时目录可能在家目录内。
+        for root, prefix in ((tempfile.gettempdir(), "-tmp"), (kl.HOME, "-")):
+            try:
+                rel = os.path.relpath(canonical, os.path.realpath(root))
+            except ValueError:  # Windows 不同盘符
+                continue
+            if rel == os.curdir:
+                names.add(prefix)
+            elif not rel.startswith(".."):
+                name = rel.replace("/", "-").replace("\\", "-").replace(":", "-")
+                names.add(prefix.rstrip("-") + "-" + name)
         for real in dict.fromkeys((os.path.realpath(cwd), cwd)):
             safe = real.lstrip("/\\")
             for ch in "/\\:":
                 safe = safe.replace(ch, "-")
-            out.extend(os.path.join(base, "sessions", "--%s--" % safe) for base in agent_dirs())
-        return out
+            names.add("--%s--" % safe)
+        return [os.path.join(root, name) for root in session_roots() for name in names]
 
     def session_roots():
         return [os.path.join(base, "sessions") for base in agent_dirs()]
@@ -131,7 +144,7 @@ def create(kl):
     def title_of(path):
         return next((str(e.get("title") or "").strip() for e in head_lines(path, 1) if e.get("type") == "title"), "") or None
 
-    def candidates(cwd):
+    def candidates(cwd, start):
         """这个工作目录的会话文件 → [(修改时间, 路径)]"""
         out = []
         # 拿不到工作目录（Windows 没有 /proc、lsof）：所有目录都算，靠启动时间挑
@@ -139,12 +152,19 @@ def create(kl):
         extra = custom_dir(cwd)
         if extra:
             folders.append(extra)
+        target = os.path.normcase(os.path.realpath(cwd)) if cwd else None
         for folder in folders:
-            for path in glob.glob(os.path.join(folder, "*.jsonl")):
-                if folder == extra and cwd and header(path).get("cwd") not in (cwd, os.path.realpath(cwd)):
-                    continue
+            for path in glob.glob(os.path.join(glob.escape(folder), "*.jsonl")):
                 try:
-                    out.append((os.path.getmtime(path), path))
+                    modified = os.path.getmtime(path)
+                    if start and modified < start - 2:
+                        continue
+                    # a/b 和 a-b 会编码到同一个目录，必须核对记录里的原始路径。
+                    if target:
+                        recorded = header(path).get("cwd")
+                        if not isinstance(recorded, str) or not recorded or os.path.normcase(os.path.realpath(recorded)) != target:
+                            continue
+                    out.append((modified, path))
                 except OSError:
                     pass
         return out
@@ -422,7 +442,7 @@ def create(kl):
             out, taken = {}, set()
             procs = sorted(pi_processes().items(), key=lambda item: -(item[1][1] or 0))   # 后启动的先挑
             for pid, (cwd, start) in procs:
-                files = sorted((c for c in candidates(cwd) if c[1] not in taken and (not start or c[0] >= start - 2)), reverse=True)
+                files = sorted((c for c in candidates(cwd, start) if c[1] not in taken), reverse=True)
                 if files:
                     path = files[0][1]
                     taken.add(path)

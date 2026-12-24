@@ -14,6 +14,7 @@ struct Usage: Decodable, Hashable {
 struct QueuedItem: Decodable, Hashable, Identifiable {
     var id: String
     var text: String
+    var paused: Bool?
 }
 
 struct SessionInfo: Decodable, Identifiable, Hashable {
@@ -41,6 +42,8 @@ struct SessionInfo: Decodable, Identifiable, Hashable {
     var ultracode: Bool?
     /// 权限模式：default / acceptEdits / plan / auto / bypassPermissions（你最近一句话发出时的模式）
     var permissionMode: String?
+    /// 别家 agent（Codex）的模型、思考强度、权限模式：现在用的 + 能选的（watcher 给；Claude Code 的会话没有）
+    var agentOptions: AgentOptions?
     var cwdShort: String?
     /// 派过几个子 agent（做完的也算）
     var subagents: Int
@@ -105,7 +108,7 @@ struct SessionInfo: Decodable, Identifiable, Hashable {
 
     enum CodingKeys: String, CodingKey {
         case key, title, name, sourceId, sourceName, sourceKind, activity, activityText, blocking, reason, preview
-        case pendingTool, askHidden, canReply, cwd, updatedAt, startedAt, usage, error, effort, ultracode, permissionMode, cwdShort, subagents, terminals
+        case pendingTool, askHidden, canReply, cwd, updatedAt, startedAt, usage, error, effort, ultracode, permissionMode, agentOptions, cwdShort, subagents, terminals
         case agent, readOnly, readOnlyReason, caps, pendingOptions, sessionId, branch, worktree, stage, doing, goal, hostable, hostedIssue, viewedAt, fromPeer, queue
         case browser, entrypoint, seatOf, autoResume, relay
     }
@@ -134,6 +137,7 @@ struct SessionInfo: Decodable, Identifiable, Hashable {
         effort = try? c.decodeIfPresent(String.self, forKey: .effort)
         ultracode = try? c.decodeIfPresent(Bool.self, forKey: .ultracode)
         permissionMode = try? c.decodeIfPresent(String.self, forKey: .permissionMode)
+        agentOptions = try? c.decodeIfPresent(AgentOptions.self, forKey: .agentOptions)
         cwdShort = try? c.decodeIfPresent(String.self, forKey: .cwdShort)
         subagents = ((try? c.decodeIfPresent(Int.self, forKey: .subagents)) ?? nil) ?? 0
         terminals = ((try? c.decodeIfPresent(Int.self, forKey: .terminals)) ?? nil) ?? 0

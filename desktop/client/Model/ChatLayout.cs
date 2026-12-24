@@ -124,7 +124,7 @@ public static class ChatLayout
         items.Values.Where(i => i.T == "tool" && !results.ContainsKey(i.ToolId ?? "")).Aggregate((ChatItem?)null, (best, i) => best is null || ChatItem.Compare(i, best) > 0 ? i : best);
 
     public static List<ChatRow> Build(IReadOnlyDictionary<string, ChatItem> items, IReadOnlyDictionary<string, ChatItem> results, IReadOnlyList<PendingSend> pending,
-                                      string? activity, IReadOnlySet<string> expanded, double? newSince)
+                                      string? activity, IReadOnlySet<string> expanded, double? newSince, IReadOnlyDictionary<string, long>? baseOffset = null)
     {
         var toolIds = items.Values.Where(i => i.T == "tool" && i.ToolId is not null).Select(i => i.ToolId!).ToHashSet();
         var list = items.Values.Where(item =>
@@ -154,8 +154,21 @@ public static class ChatLayout
         }
 
         var firstId = list.Count > 0 ? list[0].Id : null;
+        // 回显晚于进度时按发送前最后一条记录定位，避免占位一直跟在所有新步骤后面。
+        var shown = pending.Where(p => !p.InQueueStrip).ToList();
+        var waiting = new Queue<PendingSend>(shown.Where(p => p.State is SendState.Sent or SendState.Sending));
+        var placed = new HashSet<string>();
         foreach (var item in list)
         {
+            while (waiting.TryPeek(out var p))
+            {
+                var at = baseOffset?.GetValueOrDefault(p.Id) ?? 0;
+                if (!(at > 0 && item.Offset > 0 ? item.Offset > at : item.Ts > p.At)) break;
+                FlushSteps(false);
+                rows.Add(new PendingRow(p, prevSide != "me"));
+                prevSide = "me";
+                placed.Add(waiting.Dequeue().Id);
+            }
             if (item.Ts is double ts && (prevTs is null || ts - prevTs.Value > 5 * 60 * 1000))
             {
                 FlushSteps(false);
@@ -204,10 +217,12 @@ public static class ChatLayout
         }
         // 最后一组步骤：Claude 还在忙就别折叠
         FlushSteps(activity is not null && activity != "idle");
-        // 排队的（Later）不在对话里画，在输入框上方的排队列表里（QueueStrip）
-        var shown = pending.Where(p => !p.InQueueStrip).ToList();
-        for (var i = 0; i < shown.Count; i++)
-            rows.Add(new PendingRow(shown[i], i == 0 && prevSide != "me"));
+        foreach (var p in shown)
+        {
+            if (placed.Contains(p.Id)) continue;
+            rows.Add(new PendingRow(p, prevSide != "me"));
+            prevSide = "me";
+        }
         return rows;
     }
 

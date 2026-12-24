@@ -9,7 +9,7 @@
     events.jsonl    turn_started / turn_ended、phase_changed（waiting_for_model / tool_execution / permission_prompt……）、
                     permission_requested / permission_resolved（allow / deny）
   进程一直开着自己会话的 events.jsonl：按进程打开的文件对上会话（Linux /proc，Mac lsof）。
-  确认框：1 以后全部自动允许 / 2 总是允许这条 / 3 允许 / 4 拒绝 / 5 永不允许，按数字就提交；提问框按选项数字（z 自己填），回车提交。
+  确认框按数字就提交，编号随菜单变化，按键前重新读屏匹配文字。提问框按选项数字（z 自己填），回车提交。
   忙时发的消息 Grok 自己排队；中断是 Ctrl+C（Esc 不中断），在「等模型」时中断不写 turn_ended、还把那句话放回输入框，
   所以在 tmux 里以界面为准（忙时状态行有 [stop]），中断后 Ctrl+U 清掉输入框。
 用量：turn_completed 的 usage 按模型（modelUsage），inputTokens 含读缓存（11-04 用 FAKE_CACHED_TOKENS 实测），换成不含缓存的口径。
@@ -34,7 +34,7 @@ READ_ONLY = (("连不上这个 Grok Build 会话所在的终端窗口，只能�
              if os.name == "nt" else
              ("Grok Build 不在 tmux 中运行，只能查看；在 tmux 中启动 grok，或在 Kiteline 新建任务时选择 Grok Build（由 Kiteline 在后台运行）后即可从手机回复和确认",
               "Grok Build isn't running in tmux, so this session is view-only. Start grok in tmux, or choose Grok Build when creating a task in Kiteline (it runs in the background), to reply and confirm from your phone."))
-# 确认框：数字就提交。3 允许 / 2 总是允许这条命令 / 4 拒绝
+# 按钮键名保持兼容，实际按键由当前菜单决定。
 # 2.0（unified 通道，Cursor 那套工具名）：Shell / Read / StrReplace / Write / Glob / Grep / Delete / TodoWrite / AskQuestion / Task
 TOOLS_V2 = {"Shell": "Bash", "StrReplace": "Edit", "AskQuestion": "AskUserQuestion", "Task": "Agent"}
 ASK_NAMES = ("ask_user_question", "AskQuestion")
@@ -46,6 +46,8 @@ OPTIONS_V2 = ({"key": "4", "label": "拒绝", "labelEn": "Deny", "style": "destr
               {"key": "1", "label": "允许", "labelEn": "Allow", "style": "primary"},
               {"key": "2", "label": "总是允许这条命令", "labelEn": "Always allow this command", "style": "normal"})
 V2_ACTIONS = {"1": "allow", "2": "always", "4": "reject"}
+# 旧版事件通道对外的「允许」键是 3，但实际菜单也会因确认类型变化。
+LEGACY_ACTIONS = {"3": "allow", "2": "always", "4": "reject"}
 APPROVAL_V2 = ("Yes, proceed", "No, reject")
 OPTIONS = ({"key": "4", "label": "拒绝", "labelEn": "Deny", "style": "destructive"},
            {"key": "3", "label": "允许", "labelEn": "Allow", "style": "primary"},
@@ -680,7 +682,7 @@ def create(kl):
         return None
 
     def approval_menu(text):
-        """2.0 确认框上带编号的选项 → {"allow": "2", "reject": "3", "always": "1" 或 None}。没编号的行（always-approve 模式）不算"""
+        """按当前确认框上的文字找编号。不要把全局放行模式当成只允许同一条命令。"""
         menu = {"allow": None, "reject": None, "always": None}
         for line in (text or "").splitlines():
             # 行首的边框各端画得不一样（Mac ┃、Windows 控制台没有），单选圈也是：前缀只要求不是字母数字
@@ -692,7 +694,7 @@ def create(kl):
                 menu["allow"] = number
             elif label.startswith("No, reject"):
                 menu["reject"] = number
-            elif label.startswith("Always allow"):
+            elif label.startswith("Always allow:"):
                 menu["always"] = number
         return menu
 
@@ -721,7 +723,7 @@ def create(kl):
             self.pending = {}   # 会话 id → 等回答的提问（tool_call）
             self.approving = {}   # 会话 id → 是否停在确认框上（发消息前查：这时打字回车会选中默认的允许）
             self.unified = set()   # 2.0 unified 通道的会话（确认框的编号不同）
-            self.menus = {}        # 2.0 会话 → 当前确认框上各选项的实际编号（approval_menu）
+            self.menus = {}        # 会话 → 当前确认框上各选项的实际编号（approval_menu）
 
         normalize = staticmethod(grok_normalize)
 
@@ -782,10 +784,10 @@ def create(kl):
                 if unified:
                     self.unified.add(sid)
                     approval = bool(text) and all(mark in text for mark in APPROVAL_V2)
-                    self.menus[sid] = approval_menu(text) if approval else None
                     if approval and (not pending or question):
                         pending = screen_call(text)   # 确认框出来时那次调用还没落盘：照界面上那条命令
                         question = None
+                self.menus[sid] = approval_menu(text) if approval else None
                 self.pending[sid] = question
                 self.approving[sid] = bool(approval and pending)
                 pending_tool = pending_id = waiting = None
@@ -823,11 +825,10 @@ def create(kl):
             if snap.get("readOnly") or snap.get("pendingTool") in ("AskUserQuestion", "ExitPlanMode"):
                 return None
             sid = snap.get("sessionId")
-            if sid not in self.unified:
-                return OPTIONS
+            options, actions = (OPTIONS_V2, V2_ACTIONS) if sid in self.unified else (OPTIONS, LEGACY_ACTIONS)
             menu = self.menus.get(sid) or {}
             # 这次的框没有带编号的「总是允许」（auto-review 拦下来的那种）就不给这个按钮
-            return tuple(o for o in OPTIONS_V2 if V2_ACTIONS[o["key"]] != "always" or menu.get("always"))
+            return tuple(o for o in options if actions[o["key"]] != "always" or menu.get("always"))
 
         def _pid(self, sid):
             pid = self.pids.get(sid)
@@ -859,23 +860,18 @@ def create(kl):
                 # 「等模型」时中断，Grok 把那句话放回输入框：清掉，免得下一条接在后面
                 term_keys(pane, "C-u")
                 return "已中断"
-            if sid in self.unified:
-                action = V2_ACTIONS.get(key)
-                if not action:
-                    raise RuntimeError("不支持的选项：%s" % key)
-                text = screen(pane) or ""
-                if not all(mark in text for mark in APPROVAL_V2):
-                    raise RuntimeError("Grok Build 现在没有等待确认的操作")
-                number = approval_menu(text).get(action)
-                if not number:
-                    if action == "always":
-                        raise RuntimeError("这次的确认没有「总是允许这条命令」的选项，请选择允许或拒绝")
-                    raise RuntimeError("没能在 Grok Build 的确认框上找到这个选项，请在电脑上操作")
-                kl.tmux_send(pid, "", [number], False)
-                return "已选择"
-            if key not in ("2", "3", "4"):
+            action = (V2_ACTIONS if sid in self.unified else LEGACY_ACTIONS).get(key)
+            if not action:
                 raise RuntimeError("不支持的选项：%s" % key)
-            kl.tmux_send(pid, "", [key], False)
+            text = screen(pane) or ""
+            if not all(mark in text for mark in APPROVAL_V2):
+                raise RuntimeError("Grok Build 现在没有等待确认的操作")
+            number = approval_menu(text).get(action)
+            if not number:
+                if action == "always":
+                    raise RuntimeError("这次的确认没有「总是允许这条命令」的选项，请选择允许或拒绝")
+                raise RuntimeError("没能在 Grok Build 的确认框上找到这个选项，请在电脑上操作")
+            kl.tmux_send(pid, "", [number], False)
             return "已选择"
 
         def answer(self, sid, answers):

@@ -139,8 +139,71 @@ enum PermissionMode: String, CaseIterable, Identifiable {
 
 enum EffortLevel {
     static var all: [(id: String, name: String)] { [("auto", L("自动")), ("low", L("低")), ("medium", L("中")), ("high", L("高")), ("xhigh", L("超高")), ("max", L("最高"))] }
+    /// 别家 agent 才有的档（Codex：minimal、ultra、persistent）：只用来显示名字，不进 Claude 的滑块
+    static var extra: [(id: String, name: String)] { [("none", L("不思考")), ("minimal", L("极低")), ("ultra", L("极致")), ("persistent", L("持续"))] }
 
-    static func name(_ id: String?) -> String { all.first { $0.id == (id ?? "auto") }?.name ?? (id ?? L("自动")) }
+    static func name(_ id: String?) -> String { (all + extra).first { $0.id == (id ?? "auto") }?.name ?? (id ?? L("自动")) }
+}
+
+/// 别家 agent（Codex）的模型、思考强度、权限模式（watcher 的 agentOptions）：现在用的 + 能选的。
+/// models 来自 Codex 自己缓存的模型列表（各带支持的强度），modes 是 CodexMode 的四档；pending = 切了还没用上（下一轮起）
+struct AgentOptions: Codable, Hashable {
+    struct Model: Codable, Hashable, Identifiable {
+        var id: String
+        var name: String
+        var efforts: [String]?
+        var effort: String?
+    }
+    var model: String?
+    var effort: String?
+    var mode: String?
+    var pending: Bool?
+    var models: [Model]?
+    var modes: [String]?
+
+    func name(of id: String?) -> String {
+        guard let id else { return "" }
+        return models?.first { $0.id == id }?.name ?? id
+    }
+    /// 这个模型能选的强度（不知道就按常见的几档）
+    func efforts(of id: String?) -> [String] {
+        let found = models?.first { $0.id == id }?.efforts ?? []
+        return found.isEmpty ? ["low", "medium", "high", "xhigh"] : found
+    }
+}
+
+/// Codex 的权限模式（同它的 /permissions 菜单）
+enum CodexMode {
+    static let all = ["read-only", "workspace", "auto-review", "full-access"]
+
+    static func title(_ id: String?) -> String {
+        switch id {
+        case "read-only": return L("只读")
+        case "workspace": return L("需要批准")
+        case "auto-review": return L("自动批准")
+        case "full-access": return L("完全访问")
+        default: return L("默认模式")
+        }
+    }
+
+    static func detail(_ id: String) -> String {
+        switch id {
+        case "read-only": return L("只能读取项目文件，修改文件或访问网络前需要你批准")
+        case "workspace": return L("可读写项目文件、运行命令；访问网络或修改项目外的文件前需要你批准")
+        case "auto-review": return L("由 Codex 自动审查操作，只有可能有风险的才需要你批准")
+        default: return L("可修改项目外的文件、访问网络，全程无需批准，请谨慎使用")
+        }
+    }
+
+    static func symbol(_ id: String?) -> String {
+        switch id {
+        case "read-only": return "eye"
+        case "workspace": return "hand.raised"
+        case "auto-review": return "checkmark.shield"
+        case "full-access": return "exclamationmark.shield"
+        default: return "shield"
+        }
+    }
 }
 
 // MARK: 模型（Claude Code 里的 /model）
@@ -190,7 +253,7 @@ extension AppModel {
 
     /// 会话现在用的模型：刚在手机上换过、Claude 还没用新模型回过话时，按换过去的算
     func currentModel(_ key: String) -> String? {
-        let used = session(key)?.usage?.model
+        let used = modelBaseline(session(key))
         let chat = chat(key)
         if let override = chat.modelOverride, override.baseline == used, !chat.sendFailed(override.send) { return override.model }
         return used
@@ -204,13 +267,60 @@ extension AppModel {
         let sent = sendSetting(key, "/model \(id)", done: session.isBusy ? L("已切换为 %@，下一步起生效", "\(name)") : L("已切换为 %@", "\(name)")) { [weak chat] in
             if chat?.modelOverride?.model == id { chat?.modelOverride = nil }
         }
-        chat.modelOverride = (id, session.usage?.model, sent)
+        chat.modelOverride = (id, modelBaseline(session), sent)
+    }
+
+    /// 会话自己报的模型：Codex 这类看 agentOptions（watcher 从对话记录读的，切过的也算上），Claude Code 看用量里的
+    func modelBaseline(_ session: SessionInfo?) -> String? {
+        session?.agentOptions?.model ?? session?.usage?.model
+    }
+
+    /// 会话自己报的思考强度：同 modelBaseline
+    func effortBaseline(_ session: SessionInfo?) -> String? {
+        session?.agentOptions?.effort ?? session?.effort
+    }
+
+    /// 菜单、输入框下面那颗按钮上的模式：Codex 显示它的四档，Claude Code 显示 ⇧Tab 那几档（nil = 跳过所有确认）
+    func modeBadge(_ key: String) -> (symbol: String, title: String) {
+        if session(key)?.agentOptions != nil {
+            let mode = agentMode(key)
+            return (CodexMode.symbol(mode), CodexMode.title(mode))
+        }
+        let mode = permissionMode(key)
+        return (mode?.symbol ?? "exclamationmark.shield", mode?.title ?? L("跳过所有确认"))
+    }
+
+    /// Codex 现在的权限模式：刚在手机上切过、watcher 还没报出来时按切过去的算
+    func agentMode(_ key: String) -> String? {
+        let server = session(key)?.agentOptions?.mode
+        let chat = chat(key)
+        if let override = chat.agentModeOverride, override.baseline == server, !chat.sendFailed(override.send) { return override.mode }
+        return server
+    }
+
+    /// 切 Codex 的权限模式：发 /permissions <档>，watcher 替你在 Codex 里切（Kiteline 终端里的会话）或下一条消息带上
+    func setAgentMode(_ key: String, _ mode: String) {
+        guard let session = session(key), session.canReply else { flash(L("此会话不支持远程操作")); return }
+        guard mode != agentMode(key) else { return }
+        let name = CodexMode.title(mode)
+        let done = session.isBusy ? L("已切换为 %@，本轮结束后生效", "\(name)") : L("已切换为 %@", "\(name)")
+        let sent = sendSetting(key, "/permissions \(mode)", done: done, succeeded: { [weak chat = chat(key)] in
+            #if KITELINE_MAC
+            guard session.agent == "codex", let cwd = session.cwd, chat?.agentModeOverride?.mode == mode else { return }
+            var choice = CodexDraftMode(sourceId: session.sourceId, cwd: cwd)
+            choice.value = mode
+            choice.remember()
+            #endif
+        }) { [weak chat = chat(key)] in
+            if chat?.agentModeOverride?.mode == mode { chat?.agentModeOverride = nil }
+        }
+        chat(key).agentModeOverride = (mode, session.agentOptions?.mode, sent)
     }
 
     /// 设置类的命令（/model、/effort）交给电脑上的会话执行，不走发消息那一套（11-20 反馈：以前点了之后排成一条消息挂在输入框上方，
     /// 不好用，要和 VS Code 里切换一样）。Claude 正忙时电脑端的送达插件让这一轮接下来的请求直接按新设置发，这一轮做完再执行命令本身；
     /// 会话还是旧版插件时照旧排到这一轮做完（回 later，队列里看得到）。回这次的编号（记在界面的临时显示上）；没成时调 failed 把显示改回去
-    private func sendSetting(_ key: String, _ text: String, done: String, failed: @escaping () -> Void) -> String {
+    private func sendSetting(_ key: String, _ text: String, done: String, succeeded: @escaping () -> Void = {}, failed: @escaping () -> Void) -> String {
         let cid = "set-" + String(Int(Date().timeIntervalSince1970 * 1000), radix: 36) + String(Int.random(in: 0..<1_000_000), radix: 36)
         Task {
             do {
@@ -222,6 +332,7 @@ extension AppModel {
                 } else if reply["later"] as? Bool == true {
                     flash(L("Claude 正在工作，本轮结束后生效"))
                 } else {
+                    succeeded()
                     flash(done)
                 }
             } catch {
@@ -234,7 +345,7 @@ extension AppModel {
 
     /// 会话现在的思考等级：刚发过 /effort、记录里还没认出来时（Claude 在忙要等这一轮做完才执行），先按发过去的算
     func currentEffort(_ key: String) -> String? {
-        let server = session(key)?.effort
+        let server = effortBaseline(session(key))
         let chat = chat(key)
         if let override = chat.effortOverride, override.baseline == server, !chat.sendFailed(override.send) { return override.effort }
         return server
@@ -268,7 +379,7 @@ extension AppModel {
             if level != nil, chat?.effortOverride?.effort == level { chat?.effortOverride = nil }
             if ultracode != nil, chat?.ultracodeOverride?.on == ultracode { chat?.ultracodeOverride = nil }
         }
-        if let level { chat.effortOverride = (level, session.effort, id) }
+        if let level { chat.effortOverride = (level, effortBaseline(session), id) }
         if let ultracode { chat.ultracodeOverride = (ultracode, session.ultracode == true, id) }
     }
 

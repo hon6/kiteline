@@ -1084,6 +1084,7 @@ public static class ChatSheets
 
     public static void Mode(string key)
     {
+        if (AppModel.Shared.Session(key)?.AgentOptions is not null) { AgentMode(key); return; }
         NavSheet.Open(L("权限模式"), s =>
         {
             var session = AppModel.Shared.Session(key);
@@ -1100,6 +1101,106 @@ public static class ChatSheets
                 : L("切换操作等同于在 Claude Code 中按 ⇧Tab 切换到该模式。下一条消息发出后，记录中将显示新模式。")));
             return stack;
         }, 520, 400);
+    }
+
+    // MARK: Codex 的权限模式、模型和思考强度（后台的 agentOptions：现在用的 + 能选的；同 iOS 版 AgentModeSheet / AgentModelSheet）
+
+    /// 四档（同 Codex 的 /permissions 菜单）：点了发 /permissions <档>，后台替你在 Codex 里切
+    static void AgentMode(string key)
+    {
+        NavSheet.Open(L("权限模式"), s =>
+        {
+            var model = AppModel.Shared;
+            var session = model.Session(key);
+            var current = PermissionMode.AgentCurrent(key);
+            var rows = (session?.AgentOptions?.Modes ?? CodexMode.All).Select(mode =>
+            {
+                var content = Ui.HTop(12, new DuoIcon(CodexMode.Symbol(mode), 30), Ui.VFill(2, Ui.Text(CodexMode.Title(mode), 14, FontWeight.Medium),
+                    Ui.Text(CodexMode.Detail(mode), 11.5, color: "Text2").Wrap()).Shrink(), new Spacer(), mode == current ? Ui.Sym("checkmark", 14, "WechatGreen") : null);
+                return (Control)Row(content, session?.CanReply == true ? () => { SetAgentMode(key, mode); s.Close(); } : null);
+            });
+            var stack = new StackPanel { Margin = new Thickness(14, 0, 14, 16) };
+            stack.Children.Add(Group(rows, 54));
+            stack.Children.Add(Note(L("只作用于此会话。Codex 正在工作时，从下一轮起生效。")));
+            return stack;
+        }, 520, 460);
+    }
+
+    internal static void SetAgentMode(string key, string mode)
+    {
+        var model = AppModel.Shared;
+        if (model.Session(key) is not { CanReply: true } session) { model.Flash(L("此会话不支持远程操作")); return; }
+        if (mode == PermissionMode.AgentCurrent(key)) return;
+        var chat = model.Chat(key);
+        var name = CodexMode.Title(mode);
+        model.SendSetting(key, "/permissions " + mode, session.IsBusy ? L("已切换为 %@，本轮结束后生效", name) : L("已切换为 %@", name),
+            () => { if (chat.AgentModeOverride?.Mode == mode) { chat.AgentModeOverride = null; chat.Touch(); } });
+        chat.AgentModeOverride = (mode, session.AgentOptions?.Mode);
+        chat.Touch();
+    }
+
+    /// 模型（Codex 缓存的模型列表）+ 这个模型支持的思考强度：点了发 /model、/effort，后台换成 Codex 的 /model <模型> --reasoning=<强度>
+    static void AgentModel(string key)
+    {
+        NavSheet.Open(L("模型和思考强度"), s =>
+        {
+            var model = AppModel.Shared;
+            var session = model.Session(key);
+            var options = session?.AgentOptions;
+            var enabled = session?.CanReply == true;
+            var chat = model.Chat(key);
+            var baseModel = ModelLabel.Baseline(session);
+            var current = chat.ModelOverride is { } mo && mo.Baseline == baseModel ? mo.Model : baseModel;
+            var baseEffort = ModelLabel.EffortBaseline(session);
+            var effort = chat.EffortOverride is { } eo && eo.Baseline == baseEffort ? eo.Effort : baseEffort;
+            var stack = new StackPanel { Margin = new Thickness(14, 0, 14, 16) };
+            stack.Children.Add(Header(L("模型")));
+            var models = options?.Models ?? [];
+            if (models.Count == 0) stack.Children.Add(Note(L("还没有读到 Codex 的模型列表：在这台电脑上运行一次 Codex 后即可选择。")));
+            else stack.Children.Add(Group(models.Select(choice => (Control)Row(Ui.H(8, Ui.Text(choice.Name, 14, FontWeight.Medium), new Spacer(),
+                    choice.Id == current ? Ui.Sym("checkmark", 14, "WechatGreen") : null),
+                enabled ? () =>
+                {
+                    if (choice.Id != current)
+                    {
+                        var sent = model.SendSetting(key, "/model " + choice.Id,
+                            session?.IsBusy == true ? L("已切换为 %@，下一步起生效", choice.Name) : L("已切换为 %@", choice.Name),
+                            () => { if (chat.ModelOverride?.Model == choice.Id) chat.ModelOverride = null; });
+                        chat.ModelOverride = (choice.Id, baseModel, sent);
+                        chat.Touch();
+                    }
+                    s.Close();
+                } : null)), 12));
+            stack.Children.Add(Note(L("只作用于此会话，自下一条消息起生效。")));
+            stack.Children.Add(Header(L("思考强度")));
+            var levels = options?.EffortsOf(current) ?? [];
+            var dots = new Grid();
+            for (var i = 0; i < levels.Count; i++)
+            {
+                dots.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Star));
+                var level = levels[i];
+                var on = level == effort;
+                var dot = new Border { Width = on ? 16 : 9, Height = on ? 16 : 9, CornerRadius = new CornerRadius(8), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
+                    .Res(Border.BackgroundProperty, on ? "WechatGreen" : "Fill15");
+                var cell = Ui.Stack(Orientation.Vertical, 5, Align.Center, [new Panel { Height = 16, Children = { dot } }, Ui.Text(Effort.Name(level), 11, color: on ? "Text" : "Text2")]);
+                var tap = new Tap(cell.Pad(0, 4), enabled && !on ? () =>
+                {
+                    var sent = model.SendSetting(key, "/effort " + level,
+                        session?.IsBusy == true ? L("已切换为 %@，本轮结束后生效", Effort.Name(level)) : L("已切换为 %@", Effort.Name(level)),
+                        () => { if (chat.EffortOverride?.Effort == level) chat.EffortOverride = null; });
+                    chat.EffortOverride = (level, baseEffort, sent);
+                    chat.Touch();
+                    s.Reload();
+                } : null, 6).Keys("Transparent", "Transparent");
+                Grid.SetColumn(tap, i);
+                dots.Children.Add(tap);
+            }
+            stack.Children.Add(Group([
+                Ui.VFill(10, Ui.H(6, Ui.Sym("gauge.with.dots.needle.50percent", 13, "Text"), Ui.Text(L("思考强度"), 13), new Spacer(),
+                    Ui.Text(effort is null ? L("默认") : Effort.Name(effort), 13, color: "Text2")), dots).Pad(12, 10),
+            ], 12));
+            return NavSheet.Scroll(stack);
+        }, 520, 680);
     }
 
     /// 按几下 ⇧Tab 切到这个模式（同 iOS 版 setPermissionMode）
@@ -1169,6 +1270,7 @@ public static class ChatSheets
 
     public static void Model(string key)
     {
+        if (AppModel.Shared.Session(key)?.AgentOptions is not null) { AgentModel(key); return; }
         NavSheet.Open(L("模型和思考等级"), s =>
         {
             var model = AppModel.Shared;

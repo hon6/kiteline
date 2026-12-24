@@ -27,8 +27,14 @@ struct AddSourceWizard: KLView {
             switch guide.step ?? .choose {
             case .choose: chooser
             case .agents:
-                TarsAgentSetup { guide.step = nil }
-                    .frame(minHeight: 360, alignment: .top)
+                // Agent 一多（已安装 + 还可以安装）就比屏幕高：面板最高只到屏幕高减一点，里面要能滚（12-22 截图：无法滚动）。
+                // 标题行留在外面不跟着滚
+                ScrollView(.vertical) {
+                    TarsAgentSetup { guide.step = nil }
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                        .padding(.trailing, 4)   // 别让滚动条压住行尾的「已登录」按钮
+                }
+                .frame(minHeight: 360, alignment: .top)
             case .ssh: SSHAddFlow { guide.step = nil }
             case .peer: AddPeerCard { guide.step = nil }
             }

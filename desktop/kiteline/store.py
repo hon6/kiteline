@@ -436,6 +436,8 @@ class Store:
                 item["ultracode"] = effort["ultracode"]
             if effort.get("mode") is not None:
                 item["permissionMode"] = effort["mode"]
+            if isinstance(snap.get("agentOptions"), dict):
+                item["agentOptions"] = snap["agentOptions"]   # Codex 的模型、强度、模式（现在用的 + 能选的），原样转给各端
             stage = snap.get("stage")
             if isinstance(stage, dict) and record.activity in ("busy", "waiting") and stage.get("step") and stage.get("total"):
                 item["stage"] = stage   # 这一轮任务做到第几步（「2/4 开发中」，watcher 推断或 agent 报的）

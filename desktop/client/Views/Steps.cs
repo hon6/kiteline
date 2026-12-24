@@ -102,7 +102,7 @@ public sealed class StepRow : StackPanel
         else tap.Click = () => ToolDetail.Show(key, step);
         if (item.T == "tool" && StepPreview.Make(step) is { } preview)
         {
-            // 改代码的前几行改动、命令出错时最后两行输出：不用点开就知道改了什么、错在哪；左边和标题文字对齐
+            // 改代码的前几行改动：不用点开就知道改了什么；左边和标题文字对齐
             preview.Margin = new Thickness(ChatType.PadH + 25, 0, ChatType.PadH, ChatType.Px(4));
             Children.Add(preview);
         }

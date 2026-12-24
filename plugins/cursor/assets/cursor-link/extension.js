@@ -50,11 +50,20 @@ function folders() {
 
 /** 把文字放进这个对话的输入框（不提交）：打开 → 聚焦 → 借剪贴板粘贴，1.5 秒后还原（同 VS Code 配套扩展）。
  *  电脑端先把这个窗口切到前台才叫这一步：Wayland 上后台窗口写不了剪贴板，会粘出剪贴板里的旧内容（11-01 实测） */
-async function sendText(composerId, text) {
-  // 电脑端按窗口标题切前台：同名的窗口（几个「Untitled (Workspace)」）可能切到了别的窗口，本窗口不在前台就不填，
-  // 免得回车按进别的窗口
-  for (let i = 0; i < 10 && !vscode.window.state.focused; i++) await sleep(200);
-  if (!vscode.window.state.focused) throw new Error('window not focused');
+/** 等本窗口拿到焦点（窗口状态变化事件；最多 ms 毫秒）：窗口切到前台后这个状态要晚一会儿才变，Linux / Windows 上尤其慢 */
+function waitFocused(ms) {
+  if (vscode.window.state.focused) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const done = (value) => { clearTimeout(timer); listener.dispose(); resolve(value); };
+    const listener = vscode.window.onDidChangeWindowState((state) => { if (state.focused) done(true); });
+    const timer = setTimeout(() => done(vscode.window.state.focused), ms);
+  });
+}
+
+async function sendText(composerId, text, needFocus) {
+  // 另有同名窗口时（几个「Untitled (Workspace)」，电脑端按标题切前台可能切到了别的窗口）：本窗口不在前台就不填，
+  // 免得回车按进别的窗口。没有同名窗口时不查（电脑端已经核对过前台窗口）
+  if (needFocus && !(await waitFocused(3000))) throw new Error('window not focused');
   await vscode.commands.executeCommand('composer.openComposer', composerId);
   await sleep(350);
   await vscode.commands.executeCommand('composer.focusComposer');
@@ -104,7 +113,7 @@ async function poll() {
     } else {
       try {
         if (req.cmd === 'send') {
-          await sendText(req.composerId, String(req.text || ''));
+          await sendText(req.composerId, String(req.text || ''), req.needFocus === true);
         } else {
           await vscode.commands.executeCommand(command, req.composerId);
         }

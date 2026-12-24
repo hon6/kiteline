@@ -50,6 +50,8 @@ struct NewSessionPage: KLView {
     @State private var launchMode: PermissionMode?
     @State private var launchModel: String?
     @State private var launchEffort: String?
+    /// Codex 的权限模式（read-only / workspace / auto-review / full-access）；Claude 的在 launchMode
+    @State private var agentMode: String?
     @State private var launchUltracode = false
     @State private var launchGoal: String?
     @State private var goalEditing = false
@@ -97,6 +99,8 @@ struct NewSessionPage: KLView {
     private var empty: Bool { draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty && !(claudeTune && launchGoal != nil) }
     /// 底下那排只对 Claude Code 的新会话（定时任务、别家 agent 没有）
     private var claudeTune: Bool { picked != nil && !scheduled && otherAgent == nil }
+    /// 选了 Codex 这类能带启动设置的 agent：它的模型列表、强度、模式
+    private var agentOptions: AgentOptions? { picked != nil && !scheduled ? otherAgent?.options : nil }
     /// 发出去了、正等新会话：输入栏先停用（再发会又开一个会话），会话开出来后在它的对话页里接着说
     private var locked: Bool { sent != nil && sent?.phase != .done }
     private var talking: Bool { voiceMode && RemoteConfig.shared.isOn(.voice) }
@@ -247,6 +251,8 @@ struct NewSessionPage: KLView {
                     ForEach(agents) { Text(verbatim: $0.label).tag($0.id) }
                 }
                 .pickerStyle(.menu).labelsHidden()
+                // 各家的模型、强度写法不同：换了 agent 就清掉选过的，免得把 Claude 的模型名带给 Codex
+                .klOnChange(of: agent) { launchModel = nil; launchEffort = nil; agentMode = nil }
             }
         }
         if !seed.scheduleOnly {
@@ -541,6 +547,7 @@ struct NewSessionPage: KLView {
             .padding(.vertical, Bar.spacing)
             .animation(.klSnappy(duration: 0.2), value: empty)
             if claudeTune, !locked { tuneRow }
+            if let options = agentOptions, !locked { agentTuneRow(options) }
             // 「+」面板同对话页（11-29）：高度弹性长起来、按钮从右边滑进来
             panel
                 .opacity(panelOpen ? 1 : 0)
@@ -560,6 +567,29 @@ struct NewSessionPage: KLView {
     }
 
     // MARK: 权限模式、模型和思考等级、目标（同对话页输入框下面那排）
+
+    /// Codex 的：权限模式、模型和思考强度（没有目标、Ultracode）
+    private func agentTuneRow(_ options: AgentOptions) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: Bar.spacing) {
+                ToolChip(symbol: CodexMode.symbol(agentMode), text: agentMode.map { CodexMode.title($0) } ?? L("默认模式")) { modeEditing = true }
+                Button { modelEditing = true } label: {
+                    HStack(spacing: 4) {
+                        Text(launchModel.map { options.name(of: $0) } ?? L("默认模型")).foregroundStyle(.primary.opacity(0.75))
+                        if let launchEffort { Text(EffortLevel.name(launchEffort)).foregroundStyle(.secondary) }
+                    }
+                    .font(.chip).lineLimit(1)
+                    .chipFace(height: 28)
+                }
+                .buttonStyle(PressableStyle())
+            }
+            .padding(.horizontal, Bar.edge)
+        }
+        .padding(.bottom, Bar.spacing)
+        .transition(.opacity)
+        .sheetPanel(isPresented: $modeEditing) { AgentDraftModeSheet(mode: $agentMode, modes: options.modes ?? CodexMode.all) }
+        .sheetPanel(isPresented: $modelEditing) { AgentDraftModelSheet(model: $launchModel, effort: $launchEffort, options: options) }
+    }
 
     private var tuneRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -917,6 +947,13 @@ struct NewSessionPage: KLView {
                 if let launchModel { launch["model"] = launchModel }
                 if let launchEffort { launch["effort"] = launchEffort }
                 if !launch.isEmpty { body["launch"] = launch }
+            } else if agentOptions != nil {
+                // Codex：当它的启动参数带上，会话出来就是选好的
+                var launch: [String: String] = [:]
+                if let agentMode { launch["mode"] = agentMode }
+                if let launchModel { launch["model"] = launchModel }
+                if let launchEffort { launch["effort"] = launchEffort }
+                if !launch.isEmpty { body["launch"] = launch }
             }
             let known = Set(model.sessions.map(\.key))
             // 带请求编号：电脑按编号去重，等不到回应时重发一次也只开一个会话（勾了独立分支要先建分支、开新窗口，常要十几秒）。
@@ -1071,6 +1108,77 @@ struct DraftModelSheet: KLView {
             .padding(.horizontal, 14).padding(.vertical, 12)
         }
         .buttonStyle(RowButtonStyle())
+    }
+}
+
+/// 新会话页选 Codex 这类 agent 时的「权限模式」面板（同对话页 AgentModeSheet）；关闭的会话页也用它（resume）
+struct AgentDraftModeSheet: KLView {
+    @PanelDismiss private var dismiss
+    @Binding var mode: String?
+    let modes: [String]
+    var resume = false
+
+    var klBody: some View {
+        FitSheet(title: L("权限模式")) {
+            SheetSection(footer: resume ? L("发送消息恢复此会话时即使用所选模式。") : L("新会话开始时即使用所选模式。")) {
+                Button { mode = nil; dismiss() } label: {
+                    HStack(alignment: .top, spacing: 12) {
+                        TarsIcon(symbol: "shield", size: 30)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("默认模式").font(.ui(.body).weight(.medium))
+                            Text("照电脑上 Codex 的默认设置").font(.ui(.caption)).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 4)
+                        if mode == nil { Image(systemName: "checkmark").font(.ui(.body).weight(.semibold)).foregroundStyle(Theme.wechatGreen) }
+                    }
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 14).padding(.vertical, 11)
+                }
+                .buttonStyle(RowButtonStyle())
+                SheetDivider(inset: 52)
+                AgentModeList(modes: modes, current: mode) { picked in mode = picked; dismiss() }
+            }
+        }
+    }
+}
+
+/// 新会话页选 Codex 这类 agent 时的「模型和思考强度」面板：模型来自它缓存的列表，强度按所选模型支持的列
+struct AgentDraftModelSheet: KLView {
+    @PanelDismiss private var dismiss
+    @Binding var model: String?
+    @Binding var effort: String?
+    let options: AgentOptions
+    var resume = false
+
+    var klBody: some View {
+        FitSheet(title: L("模型和思考强度")) {
+            Group {
+                SheetSection(title: L("模型")) {
+                    Button { model = nil; dismiss() } label: {
+                        HStack {
+                            Text("默认模型").font(.ui(.body).weight(.medium))
+                            Spacer(minLength: 4)
+                            if model == nil { Image(systemName: "checkmark").font(.ui(.body).weight(.semibold)).foregroundStyle(Theme.wechatGreen) }
+                        }
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 14).padding(.vertical, 12)
+                    }
+                    .buttonStyle(RowButtonStyle())
+                    SheetDivider()
+                    AgentModelList(models: options.models ?? [], current: model) { picked in
+                        model = picked.id
+                        if let level = effort, !options.efforts(of: picked.id).contains(level) { effort = nil }
+                        dismiss()
+                    }
+                }
+                SheetSection(title: L("思考强度"), footer: resume ? L("发送消息恢复此会话时即使用所选模型和思考强度，仅作用于此会话。")
+                                                               : L("新会话开始时即使用所选模型和思考强度，仅作用于此会话。")) {
+                    AgentEffortRow(levels: options.efforts(of: model ?? options.models?.first?.id), current: effort) { level in
+                        withAnimation(.klSnappy(duration: 0.2)) { effort = effort == level ? nil : level }
+                    }
+                }
+            }
+        }
     }
 }
 

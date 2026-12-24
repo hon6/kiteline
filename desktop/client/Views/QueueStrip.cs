@@ -44,7 +44,7 @@ public sealed class QueueStrip : Panel
         var rows = store.QueueRows(next);
         IsVisible = rows.Count > 0;
         if (rows.Count == 0) { built = null; editing = null; return; }
-        var signature = string.Join("\n", rows.Select(r => $"{r.Id}|{r.Editable}|{r.Sending}|{r.Text}")) + $"|{store.QueueCollapsed}|{editing}|{busy}|{Bounds.Width >= 340}";
+        var signature = string.Join("\n", rows.Select(r => $"{r.Id}|{r.Editable}|{r.Sending}|{r.Paused}|{r.Text}")) + $"|{store.QueueCollapsed}|{editing}|{busy}|{Bounds.Width >= 340}";
         if (signature == built) return;
         built = signature;
         Render(rows);
@@ -65,12 +65,12 @@ public sealed class QueueStrip : Panel
         card.Child = stack;
     }
 
-    /// 标题行：⏱ 排队中 N 条 · Claude 完成当前这一步后读到 …… ⌄
+    /// 标题行：⏱ 排队中 N 条 · 当前这一步完成后读到 …… ⌄
     Control Header(int count)
     {
         var collapsed = chat?.QueueCollapsed == true;
         var row = Ui.H(6, Ui.Sym("clock", 11, "Text"), Ui.Text(L("排队中 %@ 条", count), 12.5, FontWeight.SemiBold),
-            Bounds.Width == 0 || Bounds.Width >= 340 ? Ui.Text(L("Claude 完成当前这一步后读到"), 12.5, color: "Text2").Shrink() : null,
+            Bounds.Width == 0 || Bounds.Width >= 340 ? Ui.Text(session?.IsClaude == false ? L("会话空闲后发送") : L("当前这一步完成后读到"), 12.5, color: "Text2").Shrink() : null,
             new Spacer(4), Ui.Sym(collapsed ? "chevron.up" : "chevron.down", 10, "Text2"));
         return new Tap(row.Pad(12, 0, 12, 0), () => { if (chat is not null) chat.QueueCollapsed = !chat.QueueCollapsed; Refresh(); }, 0) { MinHeight = 34 }
             .Keys("Transparent", "Fill05").Tip(collapsed ? L("展开") : L("收起"));
@@ -80,7 +80,7 @@ public sealed class QueueStrip : Panel
     {
         var text = Ui.Text(row.Text.Trim().Replace('\n', ' '), 13).Shrink();
         // 斜杠命令（/effort、/model……）Claude Code 只在一轮做完后执行，插不进这一轮（同 iOS）
-        var label = Ui.H(6, text, IsCommand(row.Text) ? Ui.Text(L("这一轮结束后执行"), 11.5, color: "Text2") : null).Grow();
+        var label = Ui.H(6, text, row.Paused ? Ui.Text(L("待重试"), 11.5, color: "Text2") : IsCommand(row.Text) ? Ui.Text(L("这一轮结束后执行"), 11.5, color: "Text2") : null).Grow();
         label.Margin = new Thickness(0, 0, 6, 0);
         // 强插：一个实心圆圈里一个上箭头（11-11），主题色
         var arrow = Ui.Sym("arrow.up.circle.fill", 19, "Accent");
@@ -88,7 +88,7 @@ public sealed class QueueStrip : Panel
         arrow.VerticalAlignment = VerticalAlignment.Center;
         var nowButton = new Tap(arrow, () => Act(row, "now"), 6)
         { Width = Button, Height = Button, Margin = new Thickness(2, 0, 0, 0), IsEnabled = busy is null && !row.Sending, Opacity = busy is null && !row.Sending ? 1 : 0.4 }
-            .Tip(L("强插：中断 Claude 当前这一步，排队的消息马上发送"));
+            .Tip(session?.IsClaude == false ? L("优先发送，不可插入时移到队首") : L("强插：中断 Claude 当前这一步，排队的消息马上发送"));
         var line = Ui.H(2, label,
             row.Editable ? Icon("arrow.up", L("上移"), index == 0, () => Act(row, "move", dir: -1)) : null,
             row.Editable ? Icon("arrow.down", L("下移"), index == count - 1, () => Act(row, "move", dir: 1)) : null,

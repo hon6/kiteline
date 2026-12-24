@@ -90,17 +90,36 @@ def _agent_request(payload, record, source, submitted):
         response = source.request(dict(payload, sessionId=record.snap.get("sessionId")), timeout=30)
     except Exception as exc:  # noqa: BLE001
         return Outcome(False, False, str(exc))
+    if response.get("gone"):
+        outcome = Outcome(False, False, response["message"])
+        outcome["gone"] = True
+        return outcome
     actions = response.get("ui")
     if isinstance(actions, list) and actions and all(isinstance(a, dict) for a in actions):
         # 插件回了动作单（watcher 的 HOST_CAPS「ui.keys」）：在这台电脑上按顺序做（同 Mac 版 Delivery.runUIActions）。
         # 远端来源的会话界面也在这台电脑上
         def plugin_step(step):
             source.request({"cmd": "agent_ui", "sessionId": record.snap.get("sessionId"), "step": step}, timeout=15)
-        with _FRONT:
-            problem = _backend().run_ui(actions, plugin_step)
+        try:
+            with _FRONT:
+                problem = _backend().run_ui(actions, plugin_step)
+        except Exception as exc:
+            problem = str(exc) or "发送失败"
+        if response.get("claim") and payload.get("qid"):
+            try:
+                source.request({"cmd": "agent_queue", "action": "finish", "sessionId": record.snap["sessionId"],
+                                "qid": payload["qid"], "claim": response["claim"], "success": not problem}, timeout=10)
+            except Exception:
+                log.write("排队消息的操作回执未送达")
         if problem:
             return Outcome(False, False, problem)
-    return Outcome(True, submitted, response.get("message") or "已送达")
+    # 会话正在工作时发的（watcher 回 later）：各端放进「排队中」列表（同 Mac 版 agentRequest，12-22 用户）
+    outcome = Outcome(True, submitted, response.get("message") or "已送达")
+    if submitted and response.get("later") is True:
+        outcome["later"] = True
+        if response.get("qid"):
+            outcome["qid"] = response["qid"]
+    return outcome
 
 
 def via_bridge(record):
@@ -343,7 +362,13 @@ def send(text, attachments, record, source, submit, siblings, allow_waiting=Fals
             paths = stage(attachments, source) if attachments else []
         except Exception as exc:  # noqa: BLE001
             return Outcome(False, False, "图片或文件传输到会话所在机器失败：%s" % exc)
-        return Outcome(*PEERS[0].deliver("/api/send", record, {"text": compose(text, paths, attachments), "submit": submit}))
+        ok, submitted, message, reply = PEERS[0].deliver("/api/send", record, {"text": compose(text, paths, attachments), "submit": submit}, full=True)
+        outcome = Outcome(ok, submitted, message)
+        if reply.get("later"):
+            outcome["later"] = True
+            if reply.get("qid"):
+                outcome["qid"] = reply["qid"]
+        return outcome
     if not allow_waiting and not (submit and via_bridge(record)):
         problem = waiting_problem(record)
         if problem:
@@ -364,7 +389,7 @@ def send(text, attachments, record, source, submit, siblings, allow_waiting=Fals
         # 图片按图片给（Codex、OpenCode 都收本地图片路径），不拼进文字；文件只能写成路径交给它自己读
         images, files = split_staged(paths, attachments)
         # ui：这台电脑会替插件按键（插件回动作单时执行，见 _agent_request；Cursor 编辑器空闲时发消息靠它）
-        return _agent_request({"cmd": "agent_send", "text": compose(text, files, [{"file": True}] * len(files)), "images": images,
+        return _agent_request({"cmd": "agent_send", "kitelineQueue": True, "text": compose(text, files, [{"file": True}] * len(files)), "images": images,
                                "ui": ["keys"]}, record, source, True)
     # 只填不提交（submit = False）要把字留在 VS Code 输入框里，后台做不到，照旧走前台
     if submit and not front and via_bridge(record):
@@ -393,7 +418,7 @@ def send(text, attachments, record, source, submit, siblings, allow_waiting=Fals
                 return outcome
             if result == "later":
                 # Claude 正在做这一轮：排在当前这批工具跑完后读到。各端在输入框上方的排队列表里显示（qid 对上会话快照 queue）
-                outcome = Outcome(True, True, "已排队，Claude 完成当前这一步后会读到")
+                outcome = Outcome(True, True, "已排队，当前这一步完成后会读到")
                 outcome["later"] = True
                 if reply.get("qid"):
                     outcome["qid"] = reply["qid"]
@@ -511,6 +536,12 @@ def queue(action, qid, text, direction, record, source, siblings=0, on=None):
         return outcome
     # 「还没发出去的第一句」（watcher 的 HOSTED_FIRST_QID）不在送达插件的队里，由后台会话的守护进程处理：插件没加载也能操作（同 Mac）
     first_prompt = qid == "kl-first-prompt"
+    if via_agent(record.snap) and not first_prompt:
+        if not qid.startswith("kq-"):
+            return Outcome(False, False, "消息已交给原应用，请在原应用中管理")
+        fields = {"cmd": "agent_queue", "action": action, "qid": qid, "ui": ["keys"]}
+        fields.update({k: v for k, v in (("text", text), ("dir", direction), ("on", on)) if v is not None})
+        return _agent_request(fields, record, source, action in ("now", "flush"))
     if not first_prompt and not via_bridge(record):
         return Outcome(False, False, "这个会话不支持排队消息")
     if record.snap.get("queue") is None and not first_prompt:

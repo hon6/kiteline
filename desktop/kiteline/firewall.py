@@ -20,8 +20,9 @@ import time
 from . import config, log
 
 RULE_NAME = "Kiteline"
-_cache = {"at": 0.0, "value": None}
+_cache = {"expires": 0.0, "value": None}
 _lock = threading.Lock()
+_probe_lock = threading.Lock()
 _busy = threading.Lock()
 
 
@@ -56,28 +57,54 @@ def _ps_quote(text):
     return "'" + str(text).replace("'", "''") + "'"
 
 
+def _windows_rules(info, port_list):
+    """只算适用于当前网络和目标 TCP 端口的入站规则。不同规则可以分别覆盖几个端口。"""
+    profiles = set(info["active"]) or set(info["enabled"])
+    profiles.intersection_update(info["enabled"])
+    needed = {(profile, port) for profile in profiles for port in port_list}
+    allowed = set()
+    blocked = set()
+    for rule in info["rules"]:
+        if str(rule["protocol"]) not in ("TCP", "6", "Any", "256"):
+            continue
+        names = {p.strip() for p in rule["profile"].split(",")}
+        matching = profiles if "Any" in names else profiles & names
+        for spec in rule["ports"]:
+            lo, _, hi = str(spec).partition("-")
+            if lo != "Any" and not (lo.isdigit() and (hi or lo).isdigit()):
+                continue
+            for profile, port in needed:
+                if profile in matching and (lo == "Any" or int(lo) <= port <= int(hi or lo)):
+                    (blocked if rule["action"] == "Block" else allowed).add((profile, port))
+    return {"enabled": len(profiles), "category": ",".join(sorted(profiles)),
+            "block": len(blocked), "allow": int(needed <= allowed)}
+
+
 def _windows_status(port_list):
+    # 直接读 Windows 防火墙策略，避免逐条调用 NetSecurity 命令导致扫码页超时。
     script = r"""
-$ErrorActionPreference = 'SilentlyContinue'
+$ErrorActionPreference = 'Stop'
 $prog = %s
-$ports = @(%s)
-$block = 0; $allow = 0
-Get-NetFirewallApplicationFilter -Program $prog | Get-NetFirewallRule | Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' } | ForEach-Object {
-  if ($_.Action -eq 'Block') { $block++ } else { $allow++ }
-}
-# 不限程序、按端口放行的规则（自己建的或用户手动建的）也算
-Get-NetFirewallRule -Direction Inbound -Action Allow -Enabled True | Where-Object { $_.DisplayName -like 'Kiteline*' } | ForEach-Object {
-  $p = ($_ | Get-NetFirewallPortFilter).LocalPort
-  $hit = $true
-  foreach ($x in $ports) { $ok = $false; foreach ($r in @($p)) { if ($r -eq 'Any' -or $r -eq "$x" -or ($r -match '^(\d+)-(\d+)$' -and [int]$matches[1] -le $x -and $x -le [int]$matches[2])) { $ok = $true } }; if (-not $ok) { $hit = $false } }
-  if ($hit) { $allow++ }
-}
-$on = @(Get-NetFirewallProfile | Where-Object { $_.Enabled -eq 'True' }).Count
-$cat = @(Get-NetConnectionProfile | ForEach-Object { "$($_.NetworkCategory)" }) -join ','
-@{ block = $block; allow = $allow; enabled = $on; category = $cat } | ConvertTo-Json -Compress
-""" % (_ps_quote(program()), ",".join(str(p) for p in port_list))
-    out = _powershell(script).strip().splitlines()
-    return json.loads(out[-1]) if out else None
+$fw = New-Object -ComObject HNetCfg.FwPolicy2
+$profiles = @{1='Domain'; 2='Private'; 4='Public'}
+$active = @($profiles.Keys | Where-Object { $fw.CurrentProfileTypes -band $_ })
+$enabled = @($active | Where-Object { $fw.FirewallEnabled($_) } | ForEach-Object { $profiles[$_] })
+$rules = @(foreach ($r in $fw.Rules) {
+    if (!$r.Enabled -or $r.Direction -ne 1 -or $r.Protocol -notin 6,256) { continue }
+    $app = $r.ApplicationName
+    if ($app) {
+        if ([Environment]::ExpandEnvironmentVariables($app) -ne $prog) { continue }
+    } elseif ($r.Name -notlike 'Kiteline*') { continue }
+    $names = @($active | Where-Object { $r.Profiles -band $_ } | ForEach-Object { $profiles[$_] })
+    $ports = if ($r.Protocol -eq 256 -or $r.LocalPorts -eq '*') { 'Any' } else { $r.LocalPorts }
+    $action = if ($r.Action -eq 0) { 'Block' } else { 'Allow' }
+    @{action=$action; profile=($names -join ','); protocol=$r.Protocol; ports=@($ports -split ',')}
+})
+@{rules=$rules; active=@($active | ForEach-Object { $profiles[$_] }); enabled=$enabled} | ConvertTo-Json -Depth 5 -Compress
+""" % _ps_quote(program())
+    # 桌面客户端的普通请求限时 12 秒，还要给状态页的其他检查留时间。
+    out = _powershell(script, timeout=8).strip().splitlines()
+    return _windows_rules(json.loads(out[-1]), port_list) if out else None
 
 
 def _ufw_enabled():
@@ -93,19 +120,27 @@ def _ufw_done_file():
 
 
 def status(cfg, refresh=False):
+    # 启动预查、引导和配对页会同时进来。排在后面的请求复用先完成的结果。
+    with _probe_lock:
+        return _status(cfg, refresh)
+
+
+def _status(cfg, refresh):
     """(level, detail)：ok / warn / bad；不适用（没有防火墙、没开）返回 None。结果缓存 1 分钟（查 Windows 规则要几秒）"""
     port_list = ports(cfg)
     with _lock:
         cached = _cache["value"]
-        fresh = time.time() - _cache["at"] < 60 and cached is not None and cached[0] == port_list
+        same = cached is not None and cached[0] == port_list
+        fresh = same and time.monotonic() < _cache["expires"]
     if fresh and not refresh:
         return cached[1]
+    lifetime = 60
     value = None
     try:
         if config.IS_WINDOWS:
             info = _windows_status(port_list)
             if info is None:
-                value = None
+                raise RuntimeError("Windows Firewall returned no status")
             elif int(info.get("block") or 0) > 0:
                 value = ("bad", "Windows 防火墙阻止了 Kiteline 的入站连接：同一网络里的手机、其他电脑连不进来"
                                 + ("（当前网络被设为「公用网络」）" if "Public" in str(info.get("category")) else ""))
@@ -121,10 +156,12 @@ def status(cfg, refresh=False):
                 value = ("warn", "这台电脑开着防火墙（ufw）：还没有放行 Kiteline 的端口 %s，同一网络里的手机、其他电脑可能连不进来"
                          % "、".join(str(p) for p in port_list))
     except Exception as exc:  # noqa: BLE001
-        log.write("检查防火墙失败：%r" % exc)
-        value = None
+        log.write("检查防火墙失败：%s" % type(exc).__name__)
+        # 查询失败时保留同端口的警告，不能用旧的成功状态认定现在仍能直连。
+        lifetime = 10
+        value = cached[1] if same and cached[1] and cached[1][0] != "ok" else None
     with _lock:
-        _cache["at"], _cache["value"] = time.time(), (port_list, value)
+        _cache["expires"], _cache["value"] = time.monotonic() + lifetime, (port_list, value)
     return value
 
 
@@ -187,7 +224,7 @@ def _run_windows(outer):
         log.write("防火墙放行失败：%s" % exc)
     finally:
         with _lock:
-            _cache["at"] = 0.0
+            _cache["expires"] = 0.0
         _busy.release()
 
 
@@ -204,5 +241,5 @@ def _run_ufw(port_list):
         log.write("防火墙放行失败：%s" % exc)
     finally:
         with _lock:
-            _cache["at"] = 0.0
+            _cache["expires"] = 0.0
         _busy.release()

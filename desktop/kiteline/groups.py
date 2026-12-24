@@ -93,7 +93,9 @@ class Groups(BoardMixin):
         self._templates = [x for x in saved.get("templates") or [] if isinstance(x, dict) and x.get("id") and x.get("seats")]
         self.commands = {}          # 来源 id → agent 调 watcher 的写法（hello 带来）
         self._jobs = queue.Queue()  # (群, 消息, 收件成员, 进队时间)：一条一条投（投递要占前台、按键）
-        self._live = set()
+        self._early_results = None   # 只在等待入队回执时暂存提前到达的投递结果
+        self._sending_to = None
+        self._live = {}
         self._pushed = None
         self._last_push = {}        # 群 id → 上次推送的时间
         self._seats = {}            # 席位会话 key → 群 id（seat_of 用，名单变了整份换掉）
@@ -101,7 +103,7 @@ class Groups(BoardMixin):
         for group in self._groups:
             for message in group.get("messages", []):
                 for key, state in (message.get("states") or {}).items():
-                    if state == "pending":
+                    if state == "pending" and not (message.get("queueIDs") or {}).get(key):
                         self._jobs.put((group["id"], message["id"], key, time.time()))
         threading.Thread(target=self._worker, name="groups-delivery", daemon=True).start()
 
@@ -138,7 +140,7 @@ class Groups(BoardMixin):
             group = self._group(gid)
             if not group:
                 return 404, {"ok": False, "error": "会话群不存在"}
-            return 200, {"ok": True, "id": gid, "items": [dict(m) for m in group["messages"]]}
+            return 200, {"ok": True, "id": gid, "items": [self._message_payload(m) for m in group["messages"]]}
         if method == "GET" and path == "/api/groups/media":
             # 群消息里的图（带 thumb 时给方形缩略图，见 server.thumb_reply）、文件
             ref = query.get("ref", "")
@@ -173,18 +175,23 @@ class Groups(BoardMixin):
         if not self._group(gid):
             return 404, {"ok": False, "error": "会话群不存在"}
         if path == "/api/groups/add":
-            keys = self._keys(body.get("keys"))
+            keys = self._keys(body.get("keys"), self._group(gid))
             if not keys:
                 return 400, {"ok": False, "error": "没有选会话"}
             self._add(gid, keys)
-        elif path == "/api/groups/remove":
-            self._remove(gid, str(body.get("key") or ""))
+        elif path in ("/api/groups/remove", "/api/groups/delete"):
+            member = self._member_key(str(body.get("key") or ""), self._group(gid)) if path.endswith("/remove") else None
+            if not self._cancel_before_removal(gid, member):
+                return 409, {"ok": False, "error": "群消息仍在发送或无法确认撤销，请检查电脑连接后重试"}
+            if member is None:
+                shutil.rmtree(self._media_dir(gid), ignore_errors=True)
+                return 200, self.summary_payload()
         elif path == "/api/groups/seat":
             problem = self._seat_problem(body) or self._open_seat(gid, body)
             if problem:
                 return 400, {"ok": False, "error": problem}
         elif path == "/api/groups/member":
-            problem = self._set_member(gid, str(body.get("key") or ""), body)
+            problem = self._set_member(gid, self._member_key(str(body.get("key") or ""), self._group(gid)), body)
             if problem:
                 return 400, {"ok": False, "error": problem}
         elif path == "/api/groups/rename":
@@ -205,12 +212,6 @@ class Groups(BoardMixin):
             with self._lock:
                 self._group(gid)[field] = body.get(field, True) is not False
             self._changed()
-        elif path == "/api/groups/delete":
-            with self._lock:
-                self._groups = [g for g in self._groups if g["id"] != gid]
-            self._changed()
-            shutil.rmtree(self._media_dir(gid), ignore_errors=True)
-            return 200, self.summary_payload()
         elif path == "/api/groups/send":
             text = str(body.get("text") or "").strip()
             attachments = delivery.attachments_of(body)
@@ -218,13 +219,18 @@ class Groups(BoardMixin):
                 return 400, {"ok": False, "error": "内容为空"}
             if sum(1 for a in attachments if not a["file"]) > MEDIA_LIMIT or sum(1 for a in attachments if a["file"]) > MEDIA_LIMIT:
                 return 400, {"ok": False, "error": "一次最多发送 %d 张图片、%d 个文件" % (MEDIA_LIMIT, MEDIA_LIMIT)}
+            group = self._group(gid)
+            to = self._keys(body.get("to"), group)
+            if "to" in body and (not isinstance(body["to"], list)
+                                 or not all(isinstance(k, str) and "#" in k for k in body["to"])
+                                 or not set(to).issubset(m["key"] for m in group["members"])):
+                return 400, {"ok": False, "error": "群里没有这个成员"}
             try:
                 saved = self._store_media(gid, attachments)
             except ValueError as exc:
                 return 400, {"ok": False, "error": str(exc)}
             except OSError:
                 return 500, {"ok": False, "error": "图片或文件保存失败"}
-            to = self._keys(body.get("to"))
             steer = body.get("steer") is True and bool(to) and bool(text)
             if steer:
                 self._interrupt(gid, to)   # 打断并纠偏：先按 Esc 停下它手上的事，再把纠偏的话送进去
@@ -269,22 +275,26 @@ class Groups(BoardMixin):
                         pass
         return out
 
-    @staticmethod
-    def _keys(raw):
+    def _keys(self, raw, group=None):
         seen, out = set(), []
         for key in raw if isinstance(raw, list) else []:
-            if isinstance(key, str) and "#" in key and key not in seen:
-                seen.add(key)
-                out.append(key)
+            if not isinstance(key, str) or "#" not in key:
+                continue
+            member = self._member_key(key, group)
+            if member not in seen:
+                seen.add(member)
+                out.append(member)
         return out
 
     # MARK: 建群、加人、改名
 
     def _member(self, key):
-        record = self.app.store.record(key)
-        source = self.app.store.source(key.split("#", 1)[0])
+        current = self._live_key(key)
+        record = self.app.store.record(current)
+        source = self.app.store.source(current.split("#", 1)[0])
         cwd = record.snap.get("cwd") if record else None
-        return {"key": key, "title": (display_title(record.snap) if record else "会话")[:80],
+        title = self.app.relay.original_title(current, display_title(record.snap) if record else "会话")
+        return {"key": key, "title": title[:80], "activeKey": current if current != key else None,
                 "machine": record.source_name if record else (source.name if source else None),
                 "project": _project(cwd), "cwd": cwd, "agent": (record.snap.get("agent") or "claude-code") if record else None,
                 "joinedAt": now_ms(), "briefed": False}
@@ -341,12 +351,62 @@ class Groups(BoardMixin):
         self._changed()
         self._fill_ended(gid)
 
+    def _queue_ids(self, gid=None, member=None):
+        """合并投递按编号去重，分来源查询。"""
+        ids = {}
+        with self._lock:
+            for group in self._groups:
+                if gid is not None and group["id"] != gid:
+                    continue
+                for message in group["messages"]:
+                    for key, qid in (message.get("queueIDs") or {}).items():
+                        if member is None or member == key:
+                            source = self._live_key(key).split("#", 1)[0]
+                            ids.setdefault(source, set()).add(qid)
+        return ids
+
+    def _sync_queue(self, source, ids, cancel=False):
+        reply = source.request({"cmd": "agent_queue_sync", "qids": sorted(ids), "cancel": cancel}, timeout=15)
+        results = reply.get("results") if isinstance(reply, dict) else None
+        if isinstance(results, dict):
+            self.queue_results({k: v for k, v in results.items() if k in ids})
+
+    def _cancel_before_removal(self, gid, key):
+        def sending():
+            return self._sending_to and self._sending_to[0] == gid and (key is None or key == self._sending_to[1])
+
+        with self._lock:
+            if sending():
+                return False
+            pending = self._queue_ids(gid, key)
+        # 不持群锁等 watcher，读回执的线程也需要这把锁。
+        sources = [(self.app.store.source(src), ids) for src, ids in pending.items()]
+        if any(not source or not source.live for source, _ in sources):
+            return False
+        try:
+            for source, ids in sources:
+                self._sync_queue(source, ids, cancel=True)
+        except Exception:  # 断线或旧版 watcher 不支持，保留群及成员
+            return False
+        with self._lock:
+            if sending() or self._queue_ids(gid, key):
+                return False
+            if key is None:
+                self._groups = [g for g in self._groups if g["id"] != gid]
+                self._changed()
+            elif self._group(gid):
+                self._remove(gid, key)
+        return True
+
     def _remove(self, gid, key):
         with self._lock:
             group = self._group(gid)
             member = next((m for m in group["members"] if m["key"] == key), None)
             if not member:
                 return
+            for message in group["messages"]:
+                if (message.get("states") or {}).get(key) in ("pending", "ended", "paused"):
+                    self._set_state(gid, message["id"], key, "failed", "已取消")
             group["members"] = [m for m in group["members"] if m["key"] != key]
             group["rosterRev"] = group.get("rosterRev", 0) + 1
             if group.get("lead") == key:
@@ -384,14 +444,15 @@ class Groups(BoardMixin):
         """拉进来时已经关了的会话：这边没有它的标题、目录，去它那台电脑上查"""
         group = self._group(gid)
         for member in list(group["members"]) if group else []:
-            if member.get("cwd") or self.app.store.record(member["key"]):
+            if member.get("cwd") or self._record(member["key"]):
                 continue
-            source_id, session_id = member["key"].split("#", 1)
+            current = self._live_key(member["key"])
+            source_id, session_id = current.split("#", 1)
             source = self.app.store.source(source_id)
             if not source or not source.live:
                 continue
 
-            def run(member=member, source=source, session_id=session_id):
+            def run(member=member, source=source, session_id=session_id, current=current):
                 try:
                     meta = source.request({"cmd": "session_info", "sessionId": session_id}, timeout=20).get("session") or {}
                 except Exception:  # noqa: BLE001
@@ -399,10 +460,10 @@ class Groups(BoardMixin):
                 with self._lock:
                     group = self._group(gid)
                     target = next((m for m in group["members"] if m["key"] == member["key"]), None) if group else None
-                    if not target:
+                    if not target or self._live_key(member["key"]) != current:
                         return
                     if meta.get("title"):
-                        target["title"] = str(meta["title"])[:80]
+                        target["title"] = self.app.relay.original_title(current, str(meta["title"]))[:80]
                     if meta.get("cwd"):
                         target["cwd"], target["project"] = meta["cwd"], _project(meta["cwd"])
                 self._changed()
@@ -492,7 +553,7 @@ class Groups(BoardMixin):
         """模型、思考强度改了：成员会话开着的话切过去（同手机上切：/model、/effort，正在干活的下一步起生效）。
         会话在等确认（回车会替用户点允许）就等它过去；等了 5 分钟还不行、或会话关着，就留在成员的 tuning 里，下次给它送群消息前补上"""
         for _ in range(60):
-            if not self.app.store.record(key) or self._flush_tuning(gid, key):
+            if not self._record(key) or self._flush_tuning(gid, key):
                 return
             time.sleep(5)
         log.write("会话群：%s 一直在等确认，设置留到下次给它送消息时再切" % key)
@@ -501,7 +562,7 @@ class Groups(BoardMixin):
         """把成员还没切过去的模型、思考强度送进会话。会话在等确认时不送，返回 False（过会儿再来）；别家 agent 没有统一的切法，只记着。
         思考强度发完要核对（见 _verify_effort）：retries = 没生效时还能补发几次。
         有一条没送进去（多半是刚切完模型、会话状态还显示着确认框）也回 False，_apply_settings 过几秒再来"""
-        record = self.app.store.record(key)
+        record = self._record(key)
         if not record:
             return True
         if delivery.waiting_problem(record):
@@ -538,7 +599,7 @@ class Groups(BoardMixin):
         deadline = time.time() + 600
         time.sleep(12)
         while time.time() < deadline:
-            record = self.app.store.record(key)
+            record = self._record(key)
             with self._lock:
                 group = self._group(gid)
                 member = next((m for m in group["members"] if m["key"] == key), None) if group else None
@@ -568,7 +629,7 @@ class Groups(BoardMixin):
             for key in keys:
                 if not any(m["key"] == key for m in group["members"]):
                     continue
-                live = bool(self.app.store.record(key))
+                live = bool(self._record(key))
                 message["states"][key] = "pending" if live else "ended"
                 if live:
                     self._jobs.put((gid, message["id"], key, time.time()))
@@ -634,7 +695,7 @@ class Groups(BoardMixin):
             for m in group["members"]:
                 if not m.get("cwd"):
                     continue
-                seat = {"agent": m.get("agent") or "claude-code", "sourceId": m["key"].split("#", 1)[0], "cwd": m["cwd"]}
+                seat = {"agent": m.get("agent") or "claude-code", "sourceId": self._live_key(m["key"]).split("#", 1)[0], "cwd": m["cwd"]}
                 seat.update({k: m[k] for k in ("role", "duty", "model", "effort", "lock", "readOnly") if m.get(k)})
                 if group.get("lead") == m["key"]:
                     seat["lead"] = True
@@ -667,7 +728,7 @@ class Groups(BoardMixin):
             return {}
         if lead.get("readOnly"):
             return {"readOnly": True}
-        record = self.app.store.record(lead["key"])
+        record = self._record(lead["key"])
         mode = ((record.snap.get("effort") or {}).get("mode")) if record else None
         if mode == "plan":
             return {"readOnly": True}
@@ -810,7 +871,7 @@ class Groups(BoardMixin):
                 return
             member["tuning"] = {k: apply[k] for k in ("model", "effort") if apply.get(k)}
         for _ in range(30):
-            if self.app.store.record(key):
+            if self._record(key):
                 return self._apply_settings(gid, key)
             time.sleep(2)
 
@@ -920,7 +981,7 @@ class Groups(BoardMixin):
         """打断成员正在做的事（同对话页的停止键：Esc；等确认时等于拒绝）：在忙或等确认的才按，按完等一下让它停稳"""
         pressed = False
         for key in keys:
-            record = self.app.store.record(key)
+            record = self._record(key)
             if not record or record.activity not in ("busy", "waiting"):
                 continue
             outcome = delivery.press("esc", 1, record, self.app.store.source(record.source_id), self.app.server.siblings(record))
@@ -952,17 +1013,37 @@ class Groups(BoardMixin):
                 message["steer"] = True
             self._append(group, message)
             for member in targets:
-                if self.app.store.record(member["key"]):
+                if self._record(member["key"]):
                     self._jobs.put((gid, message["id"], member["key"], time.time()))
                 else:
                     ended.append(member["key"])
         self._changed()
         if ended:
             threading.Thread(target=self._resume, args=(gid, ended, message["id"]), daemon=True).start()
-        return dict(message)
+        return self._message_payload(message)
+
+    # MARK: 接力链
+    # 群成员记的是拉群时的会话；它后来换了个 agent 接力（relay.py），干活的成了链上新的一段：投递、看在不在跑、给 watcher 的名单
+    # 都按链上现在接着干活的那段；新那段发言时认回群里的成员（同 Mac 版 Groups.liveKey，12-22 反馈：接手的会话说自己不在群里）
+
+    def _live_key(self, key):
+        head = self.app.relay.head_of(key)
+        return self.app.relay.current(head) if head else key
+
+    def _record(self, key):
+        return self.app.store.record(self._live_key(key))
+
+    def _member_key(self, key, group=None):
+        """新成员统一用接力链原编号，老群按本群已有的成员编号保留任务、角色和负责人。"""
+        head = self.app.relay.head_of(key) or key
+        for member in (group or {}).get("members") or []:
+            if (self.app.relay.head_of(member["key"]) or member["key"]) == head:
+                return member["key"]
+        return head
 
     def agent_said(self, key, item):
         """agent 经 group say 发来的（对话里 t=group_say 的那一条）"""
+        key = self._member_key(key, self._group(item.get("group")))
         if item.get("op") == "role":
             return self._agent_role(key, item)
         if item.get("op") in ("task", "plan", "note", "invite"):
@@ -979,22 +1060,26 @@ class Groups(BoardMixin):
             item_id = item.get("id")
             if item_id and any(m["from"] == key and m.get("itemId") == item_id for m in group["messages"]):
                 return   # 重连后 watcher 又吐了一遍
-            record = self.app.store.record(key)
-            sender = next((m for m in group["members"] if m["key"] == key), None)
-            title = display_title(record.snap) if record else (sender or {}).get("title") or "会话"
-            if sender:
-                sender["title"], sender["briefed"] = title[:80], True
-            if group.get("autoName") and str(item.get("name") or "").strip():
-                group["name"], group["autoName"] = _defang(str(item["name"]).strip())[:40], False
-                self._append(group, self._event("%s 给群起名「%s」" % (title, group["name"]), "named", [title, group["name"]]))
             names = item.get("to") if isinstance(item.get("to"), list) else []
             # --to 用户：只给用户看（负责人向用户汇报），不转给任何成员
             only_user = bool(names) and all(str(n).strip().lower() in ("用户", "user") for n in names)
             everyone = any(str(n).strip().lower() in ("all", "*", "全部", "全体", "所有人") for n in names)
             to = [] if everyone or only_user else self._resolve(names, group, key)
+            # 点名后有人退群时不能把空的解析结果当成群发，也不部分转发。
+            if "to" in item and not everyone and not only_user and (not names or len(to) != len(names)):
+                log.write("会话群：收件成员已失效，未转发定向消息")
+                return
             lead = group.get("lead")
             if not to and not everyone and not names and lead and lead != key and any(m["key"] == lead for m in group["members"]):
                 to = [lead]   # 有负责人的群：成员不指名的话只给负责人（省得每个成员都跟着跑一轮）
+            record = self._record(key)
+            sender = next((m for m in group["members"] if m["key"] == key), None)
+            title = self.app.relay.original_title(self._live_key(key), display_title(record.snap) if record else (sender or {}).get("title") or "会话")
+            if sender:
+                sender["title"], sender["briefed"] = title[:80], True
+            if group.get("autoName") and str(item.get("name") or "").strip():
+                group["name"], group["autoName"] = _defang(str(item["name"]).strip())[:40], False
+                self._append(group, self._event("%s 给群起名「%s」" % (title, group["name"]), "named", [title, group["name"]]))
             targets = [] if only_user else [m for m in group["members"] if m["key"] != key and (not to or m["key"] in to)]
             group["streak"] = group.get("streak", 0) + 1
             paused_now = False
@@ -1009,7 +1094,7 @@ class Groups(BoardMixin):
             for member in targets:
                 if group.get("paused"):
                     message["states"][member["key"]] = "paused"
-                elif self.app.store.record(member["key"]):
+                elif self._record(member["key"]):
                     message["states"][member["key"]] = "pending"
                     self._jobs.put((group["id"], message["id"], member["key"], time.time()))
                 else:
@@ -1031,8 +1116,9 @@ class Groups(BoardMixin):
     def _group_of(self, key, wanted=""):
         """这个会话说的是哪个群（调用方持锁）：指了名的认名字 / 编号，没指的取它在的群里最近有动静的"""
         mine = [g for g in self._groups if any(m["key"] == key for m in g["members"])]
-        return next((g for g in mine if g["id"] == wanted or (wanted and g["name"] == wanted)), None) \
-            or (max(mine, key=lambda g: g["updatedAt"]) if mine else None)
+        if wanted:
+            return next((g for g in mine if g["id"] == wanted or g["name"] == wanted), None)
+        return max(mine, key=lambda g: g["updatedAt"]) if mine else None
 
     def _agent_role(self, key, item):
         """负责人用 group role 调整成员的角色、职责、模型、思考强度。不行的（不是负责人、成员被用户锁定、对不上人）回它一条群提示"""
@@ -1048,16 +1134,19 @@ class Groups(BoardMixin):
             log.write("会话群：%s 调整成员没成：%s" % (key, problem))
             self._tell(gid, [key], "调整没有生效：%s" % problem)
 
-    @staticmethod
-    def _resolve(names, group, sender):
+    def _resolve(self, names, group, sender):
         """--to 写的：成员 key（watcher 核对过的）、「负责人」、角色名，或名字（老 watcher 没拿到成员表时原样带来）"""
         others = [m for m in group["members"] if m["key"] != sender]
         out = []
         for name in names if isinstance(names, list) else []:
-            if any(m["key"] == name for m in others):
-                out.append(name)
+            if not isinstance(name, str) or not name.strip():
                 continue
-            low = str(name).strip().lower()
+            if "#" in name:
+                member = self._member_key(name, group)
+                if any(m["key"] == member for m in others):
+                    out.append(member)
+                continue
+            low = name.strip().lower()
             if low in ("负责人", "lead", "leader"):
                 if any(m["key"] == group.get("lead") for m in others):
                     out.append(group["lead"])
@@ -1079,7 +1168,7 @@ class Groups(BoardMixin):
                 log.write("会话群投递出错：%r" % exc)
 
     def _deliver(self, gid, mid, key, since):
-        record = self.app.store.record(key)
+        record = self._record(key)
         with self._lock:
             group = self._group(gid)
             member = next((m for m in group["members"] if m["key"] == key), None) if group else None
@@ -1106,14 +1195,36 @@ class Groups(BoardMixin):
         if delivery.DRY_RUN:
             log.write("[dry-run] 群消息全文 → %s：%s%s" % (member["title"], text, "（附 %d 个图片或文件）" % len(media) if media else ""))
         source = self.app.store.source(record.source_id)
-        outcome = delivery.send(text, media, record, source, True, self.app.server.siblings(record))
-        state = ("sent" if outcome.get("submitted") else "filled") if outcome.ok else "failed"
-        for message in batch:
-            self._set_state(gid, message["id"], key, state, None if outcome.ok else outcome["message"])
-        if outcome.ok:
-            self._mark_briefed(gid, key, rev)
-        else:
-            log.write("会话群投递给 %s 失败：%s" % (member["title"], outcome["message"]))
+        with self._lock:
+            # 切设置或读取附件期间用户可能已移除成员，或移除后又加入。
+            if (self._group(gid) is not group or member not in group["members"]
+                    or not any(m["id"] == mid and (m.get("states") or {}).get(key) == "pending" for m in group["messages"])):
+                return
+            self._sending_to = (gid, key)
+            self._early_results = {}
+        try:
+            outcome = delivery.send(text, media, record, source, True, self.app.server.siblings(record))
+            qid = outcome.get("qid") if outcome.ok and outcome.get("later") else None
+            if isinstance(qid, str) and qid.startswith("kq-"):
+                with self._lock:
+                    for message in batch:
+                        self._set_state(gid, message["id"], key, "pending", qid=qid)
+                    if qid in self._early_results:
+                        self.queue_results({qid: self._early_results[qid]})
+                return
+            unconfirmed = outcome.ok and outcome.get("later") and delivery.via_agent(record.snap)
+            state = ("sent" if outcome.get("submitted") else "filled") if outcome.ok and not unconfirmed else "failed"
+            note = "原应用已接管，暂时无法确认送达" if unconfirmed else (None if outcome.ok else outcome["message"])
+            for message in batch:
+                self._set_state(gid, message["id"], key, state, note)
+            if outcome.ok and not unconfirmed:
+                self._mark_briefed(gid, key, rev)
+            elif not outcome.ok:
+                log.write("会话群投递给 %s 失败：%s" % (member["title"], outcome["message"]))
+        finally:
+            with self._lock:
+                self._early_results = None
+                self._sending_to = None
 
     def _resume(self, gid, keys, mid):
         """恢复关了的成员（一个一个来）：在它项目的 VS Code 窗口里接着这段对话，送进没看到的群消息"""
@@ -1128,7 +1239,7 @@ class Groups(BoardMixin):
                 prompt = self._compose(backlog, member, group)
                 rev = group.get("rosterRev", 0)
             media = self._attachments(gid, backlog)
-            source_id, session_id = key.split("#", 1)
+            source_id, session_id = self._live_key(key).split("#", 1)
             source = self.app.store.source(source_id)
             if not source or not source.live:
                 self._set_state(gid, mid, key, "ended", "会话所在的电脑未连接，暂时无法恢复")
@@ -1179,7 +1290,7 @@ class Groups(BoardMixin):
             base = None if delivery.DRY_RUN else hits()
 
             def started(key=key, base=base, hits=hits):
-                record = self.app.store.record(key)
+                record = self._record(key)
                 if record and record.activity in ("busy", "waiting"):
                     return True
                 now = hits()
@@ -1204,7 +1315,7 @@ class Groups(BoardMixin):
 
     def _compose(self, messages, member, group):
         """送进会话的文字（同 Mac 版 compose）：没看过群说明的先带上说明，再是群消息，最后一行怎么回"""
-        command = self.commands.get(member["key"].split("#", 1)[0]) or DEFAULT_COMMAND
+        command = self._command_for(member["key"])
         lines = []
         if not member.get("briefed"):
             lines.append("【Kiteline 会话群「%s」】用户把这个会话和下面几个会话拉进了一个群，大家可能在不同电脑、不同项目里，经 Kiteline 互相发消息协作：" % group["name"])
@@ -1278,7 +1389,33 @@ class Groups(BoardMixin):
             text += "［只读］"
         return _defang(text)
 
-    def _set_state(self, gid, mid, key, state, note=None):
+    def queue_results(self, results):
+        """同一份投递可能含几条积压的消息。终态移除编号，重连重放不会再改它们。"""
+        with self._lock:
+            if self._early_results is not None:
+                self._early_results.update(results)
+            for group in self._groups:
+                for message in group["messages"]:
+                    for key, qid in list((message.get("queueIDs") or {}).items()):
+                        result = results.get(qid)
+                        gid, mid = group["id"], message["id"]
+                        if result == "sent":
+                            self._set_state(gid, mid, key, "sent")
+                            self._mark_briefed(gid, key)
+                        elif result == "unknown":
+                            self._set_state(gid, mid, key, "failed", "暂时无法确认送达")
+                        elif result == "cancelled":
+                            self._set_state(gid, mid, key, "failed", "已取消")
+                        elif result == "retry":
+                            self._set_state(gid, mid, key, "failed", "待重试", qid)
+                        elif result == "pending":
+                            self._set_state(gid, mid, key, "pending", qid=qid)
+
+    @staticmethod
+    def _message_payload(message):
+        return {k: v for k, v in message.items() if k != "queueIDs"}
+
+    def _set_state(self, gid, mid, key, state, note=None, qid=None):
         with self._lock:
             group = self._group(gid)
             message = next((m for m in group["messages"] if m["id"] == mid), None) if group else None
@@ -1286,8 +1423,16 @@ class Groups(BoardMixin):
                 return
             states = message.setdefault("states", {})
             notes = message.get("notes") or {}
-            if states.get(key) == state and notes.get(key) == note:
+            ids = message.get("queueIDs") or {}
+            if states.get(key) == state and notes.get(key) == note and ids.get(key) == qid:
                 return
+            if qid:
+                ids[key] = qid
+                message["queueIDs"] = ids
+            else:
+                ids.pop(key, None)
+                if not ids:
+                    message.pop("queueIDs", None)
             states[key] = state
             if note:
                 notes[key] = note
@@ -1297,7 +1442,7 @@ class Groups(BoardMixin):
                 message["notes"] = notes
             else:
                 message.pop("notes", None)
-            payload = dict(message)
+            payload = self._message_payload(message)
         self._save()
         self.app.server.publish("group_msg", {"id": gid, "message": payload})
 
@@ -1323,18 +1468,35 @@ class Groups(BoardMixin):
         """会话列表变了：成员开了、关了告诉 watcher；排着的投递有了会话就接着投（投递线程自己认），关了的改成恢复时补上；在跑的成员更新标题"""
         with self._lock:
             keys = {m["key"] for g in self._groups for m in g["members"]}
-        live = {k for k in keys if self.app.store.record(k)}
-        if live == self._live:
-            return
-        self._live = live
-        with self._lock:
+            # 两段同时在线时成员 key 不变，实际接收群消息的会话编号仍会变。
+            live = {}
+            records = {}
+            for key in keys:
+                current = self._live_key(key)
+                record = self.app.store.record(current)
+                if record:
+                    live[key], records[key] = current, record
+            if live == self._live:
+                return
+            self._live = live
             for group in self._groups:
+                changed = False
                 for member in group["members"]:
-                    record = self.app.store.record(member["key"])
-                    if record:
-                        member["title"] = display_title(record.snap)[:80]
-                        if record.snap.get("cwd"):
-                            member["cwd"], member["project"] = record.snap["cwd"], _project(record.snap["cwd"])
+                    key = member["key"]
+                    record = records.get(key)
+                    if not record:
+                        continue
+                    if (member.get("activeKey") or key) != live[key]:
+                        member["activeKey"] = live[key]
+                        member["briefed"] = False   # 随下一条消息补群说明，不主动唤醒
+                        changed = True
+                    member["title"] = self.app.relay.original_title(live[key], display_title(record.snap))[:80]
+                    member["machine"] = record.source_name
+                    member["agent"] = record.snap.get("agent") or "claude-code"
+                    if record.snap.get("cwd"):
+                        member["cwd"], member["project"] = record.snap["cwd"], _project(record.snap["cwd"])
+                if changed:
+                    group["rosterRev"] = (group.get("rosterRev") or 0) + 1
         self._changed()
 
     def push_to_agents(self, only=None):
@@ -1354,11 +1516,18 @@ class Groups(BoardMixin):
 
         def run():
             for source in targets:
+                if only is not None:
+                    ids = self._queue_ids().get(source.id)
+                    if ids:
+                        try:
+                            self._sync_queue(source, ids)
+                        except Exception:  # 旧 watcher 不支持补查，仍要推送群名单
+                            pass
                 try:
                     if source.kind == "kiteline":
                         # 另一台 Kiteline 电脑上的会话在本机的群里：只把这几个群给它的 watcher（它那边的成员 group say / info 才认得群），
                         # 用单独的命令、另存一份，不动那台电脑自己推的名单
-                        mine = [g for g in items if any(str(m.get("key") or "").startswith(source.id + "#") for m in g.get("members") or [])]
+                        mine = [g for g in items if any(self._live_key(m["key"]).startswith(source.id + "#") for m in g.get("members") or [])]
                         source.request({"cmd": "groups_peer", "items": mine, "owner": owner}, timeout=20)
                     else:
                         source.request({"cmd": "groups", "items": items, "owner": owner}, timeout=20)
@@ -1373,8 +1542,8 @@ class Groups(BoardMixin):
                 row = {"id": group["id"], "name": group["name"], "autoName": group.get("autoName", False), "paused": bool(group.get("paused"))}
                 if group.get("topic"):
                     row["topic"] = group["topic"][:500]
-                row["members"] = [dict({"key": m["key"], "sessionId": m["key"].split("#", 1)[-1], "title": m["title"], "machine": m.get("machine") or "",
-                                        "project": m.get("project") or "", "live": bool(self.app.store.record(m["key"]))},
+                row["members"] = [dict({"key": m["key"], "sessionId": self._live_key(m["key"]).split("#", 1)[-1], "title": m["title"], "machine": m.get("machine") or "",
+                                        "project": m.get("project") or "", "live": bool(self._record(m["key"]))},
                                        **{k: m[k] for k in ("role", "duty", "lock", "readOnly", "agent") if m.get(k)}) for m in group["members"]]
                 if group.get("lead"):
                     row["lead"] = group["lead"]
@@ -1413,7 +1582,7 @@ class Groups(BoardMixin):
             self.board_summary(group, out)
             last = next((m for m in reversed(group["messages"]) if m["from"] != "system"), None) or (group["messages"][-1] if group["messages"] else None)
             if last:
-                out["last"] = dict(last)
+                out["last"] = self._message_payload(last)
             return out
 
     def summary_payload(self):
@@ -1428,15 +1597,18 @@ class Groups(BoardMixin):
         group["updatedAt"] = message["ts"]
         if len(group["messages"]) > MESSAGE_LIMIT:
             extra = len(group["messages"]) - MESSAGE_LIMIT
-            # 删掉的旧消息：它们的图、文件也删掉
-            for old in group["messages"][:extra]:
+            # 仍在等回执的记录还要用来撤销，保留它和对应的附件。
+            expired = [m for m in group["messages"][:extra] if not m.get("queueIDs")
+                       and "pending" not in (m.get("states") or {}).values()]
+            for old in expired:
                 for media in (old.get("images") or []) + (old.get("files") or []):
                     try:
                         os.remove(os.path.join(self._media_dir(group["id"]), media["ref"]))
                     except OSError:
                         pass
-            del group["messages"][:extra]
-        self.app.server.publish("group_msg", {"id": group["id"], "message": dict(message)})
+            ids = {m["id"] for m in expired}
+            group["messages"] = [m for m in group["messages"] if m["id"] not in ids]
+        self.app.server.publish("group_msg", {"id": group["id"], "message": self._message_payload(message)})
 
     def _changed(self):
         self._index_seats()

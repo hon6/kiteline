@@ -48,6 +48,8 @@ public sealed partial class ChatStore : ObservableObject
     [ObservableProperty] bool terminalOpen;
     /// 刚切过的权限模式、换过的模型、发过的 /effort：后台记录里认出来之前按切过去的显示（同 iOS 版）
     public (string Mode, string? Baseline)? ModeOverride { get; set; }
+    /// 刚切的 Codex 权限模式（read-only / workspace / auto-review / full-access）：后台报出新模式之前按切过去的显示
+    public (string Mode, string? Baseline)? AgentModeOverride { get; set; }
     /// 关闭的会话页输入框下面那排选的启动设置（ResumeChips）：发消息恢复会话时带上，发出后清掉
     public ResumeTune ResumeTune { get; set; } = new();
     public (string Model, string? Baseline, string Send)? ModelOverride { get; set; }
@@ -305,7 +307,7 @@ public sealed partial class ChatStore : ObservableObject
 
     /// 输入框上方排队列表的一行：电脑队列里的（Editable，能上移、下移、编辑、删除）或这台设备刚发、还没在队列里出现的（只能强插）
     /// Sending：还在发往电脑的路上（发的时候 Claude 正忙，先列在这里），还不能强插
-    public sealed record QueueRow(string Id, string Text, bool Editable, bool Sending = false);
+    public sealed record QueueRow(string Id, string Text, bool Editable, bool Sending = false, bool Paused = false);
 
     /// 排队列表：电脑给了队列就按它（加上刚发、还没出现在里面的）；老版本（没有队列）列这台设备记下的排队消息（同 iOS）
     public List<QueueRow> QueueRows(SessionInfo? session)
@@ -319,7 +321,7 @@ public sealed partial class ChatStore : ObservableObject
         if (QueueDraft is { } draft && now - draft.At < TimeSpan.FromSeconds(4)) queue = draft.Items;
         queue = queue.Where(q => !gone.Contains(q.Id)).ToList();
         var known = queue.Select(q => q.Id).ToHashSet();
-        return queue.Select(q => new QueueRow(q.Id, q.Text, true))
+        return queue.Select(q => new QueueRow(q.Id, q.Text, true, Paused: q.Paused))
             .Concat(mine.Where(p => !p.Seen && !known.Contains(p.Qid ?? "")).Select(p => new QueueRow(p.Qid ?? p.Id, Label(p), false, p.State == SendState.Sending))).ToList();
     }
 
@@ -360,11 +362,11 @@ public sealed partial class ChatStore : ObservableObject
     /// 行只跟会话在忙 / 等确认 / 空闲有关
     public List<ChatRow> Rows(string? activity)
     {
-        if (live is null && held.Count == 0) return ChatLayout.Build(items, results, pending, activity, Expanded, NewSince);
+        if (live is null && held.Count == 0) return ChatLayout.Build(items, results, pending, activity, Expanded, NewSince, baseOffset);
         var all = new Dictionary<string, ChatItem>(items);
         foreach (var item in held) all[item.Id] = item;
         if (live is not null) all[live.Id] = live;
-        return ChatLayout.Build(all, results, pending, activity, Expanded, NewSince);
+        return ChatLayout.Build(all, results, pending, activity, Expanded, NewSince, baseOffset);
     }
 }
 

@@ -70,6 +70,12 @@ public sealed class NewTaskSheet
     string? agentsFor;
     HashSet<string> viaUI = [];
     Dictionary<string, (string Name, string? Reason)> agentInfo = [];
+    /// 新建时能选模型、强度、模式的那几家（Codex：launchable 那一行的 options），按「电脑|agent」记
+    readonly Dictionary<string, AgentOptions> agentChoices = [];
+    /// 选了 Codex 这类时那一行：权限模式、模型、思考强度（不选 = 照电脑上的默认设置）
+    readonly ComboBox modeBox = TuneBox(150), modelBox = TuneBox(180), effortBox = TuneBox(130);
+    Control? tuneRow;
+    string? tuneFor;
     readonly TextBlock status = Ui.Text("", 11.5, color: "Text2", lines: 2).Wrap();
     readonly Icon warning = Ui.Sym("exclamationmark.triangle", 11.5, "Orange");
     readonly Tap startButton;
@@ -84,11 +90,14 @@ public sealed class NewTaskSheet
 
     /// text：任务内容先填好（待办「创建会话」带进来的，用户看过、改好再开始）
     /// hint：提示词链接里写的项目（目录名、路径或 owner/repo）：只对上一个就选中，几台电脑上都有就筛出来让你挑
-    /// 离屏自测（agent:<id>）：开着的新任务面板里选这家
-    public static void PickAgentForTest(string id)
+    /// 离屏自测（pickagent:<id>）：必须确认实际选中了目标，避免截到上一个 Agent。
+    public static bool PickAgentForTest(string id)
     {
-        if (shown?.agentBox.ItemsSource is IEnumerable<ComboBoxItem> items && items.ToList().FindIndex(x => x.Tag as string == id) is var index and >= 0)
-            shown.agentBox.SelectedIndex = index;
+        if (shown?.agentBox is not { } box || box.ItemsSource is not IEnumerable<ComboBoxItem> items) return false;
+        var index = items.ToList().FindIndex(x => x.Tag as string == id);
+        if (index < 0) return false;
+        box.SelectedIndex = index;
+        return box.SelectedItem is ComboBoxItem item && item.Tag as string == id;
     }
 
     public static void Open((string SourceId, string Cwd)? preset = null, string? text = null, string? hint = null)
@@ -112,7 +121,7 @@ public sealed class NewTaskSheet
         search.Classes.Add("search");
         search.TextChanged += (_, _) => DrawRows();
         // 「新任务」在弹窗的标题栏里（同别的弹窗）；这一行是说明和搜索
-        var intro = Ui.Text(L("选择项目并填写任务内容，可附截图。将在该项目的 VS Code 窗口中新建会话（窗口未打开时将先打开）。"), 12, color: "Text2", lines: 0).Wrap();
+        var intro = Ui.Text(L("选择项目并填写任务内容，可附截图。"), 12, color: "Text2", lines: 0).Wrap();
         var header = Ui.H(12, intro.Shrink(), search);
 
         var listBox = new Border
@@ -158,7 +167,14 @@ public sealed class NewTaskSheet
         isolated = new CheckBox { Content = Ui.Text(L("在独立分支中进行（git worktree）"), 12), VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Left }
             .Tip(L("在仓库旁新建 worktree 及以 tars/ 开头的分支，Claude 仅在其中修改，不影响主目录中正在进行的改动"));
         agentBox.SelectionChanged += (_, _) => Update();
+        modelBox.SelectionChanged += (_, _) => FillEfforts();
         var options = Ui.H(10, timing, new Spacer(), agentBox);
+        // 不另加标签（窄窗口放不下）：各框没选时写着「默认模式 / 默认模型 / 默认强度」，悬停有说明
+        modeBox.Tip(L("权限模式"));
+        modelBox.Tip(L("模型"));
+        effortBox.Tip(L("思考强度"));
+        tuneRow = Ui.H(8, modeBox, modelBox, effortBox, new Spacer());
+        tuneRow.IsVisible = false;
         // 定时任务的时间单独一行（和五段的时机选择挤在一行时窄窗口放不下）
         whenRow = Ui.H(8, datePicker, timePicker, untilLabel, untilPicker, everyBox, new Spacer());   // 独立分支单独一行，挤在一起窄窗口放不下
 
@@ -168,7 +184,7 @@ public sealed class NewTaskSheet
         var footer = Ui.H(10, warning, status.Shrink(), new Spacer(), cancel, startButton);
 
         useGit.Tip(L("在项目文件夹里建立本地 Git 仓库，并先提交一次当前文件作为初始快照，Agent 改坏了可以回滚"));
-        var stack = new StackPanel { Spacing = 12, Children = { header, scopes, listBox, field, options, whenRow, useGit, isolated, footer } };
+        var stack = new StackPanel { Spacing = 12, Children = { header, scopes, listBox, field, options, tuneRow, whenRow, useGit, isolated, footer } };
         window = Dialog.Make(stack.Pad(20), 600, L("新任务"));
         window.KeyDown += (_, e) => { if (e.Key == Key.Escape) window.Close(); };
         window.Closed += (_, _) => { shown = null; MainModel.Shared.NewTaskPreset = null; };
@@ -401,7 +417,11 @@ public sealed class NewTaskSheet
                 // 老版本电脑端不说有没有 Claude Code：当有
                 if (reply.Bool("claude") != false) list.Add(("claude-code", "Claude Code", false, null));
                 foreach (var n in reply.Arr("agents") ?? [])
-                    if (n.Str("id") is string id && id.Length > 0 && id != "claude-code") list.Add((id, n.Str("name") ?? id, n.Str("via") == "ui", null));
+                    if (n.Str("id") is string id && id.Length > 0 && id != "claude-code")
+                    {
+                        list.Add((id, n.Str("name") ?? id, n.Str("via") == "ui", null));
+                        if (AgentOptions.Parse(n.Get("options")) is { } choices) agentChoices[sourceId + "|" + id] = choices;
+                    }
                 foreach (var n in reply.Arr("unavailable") ?? [])
                     if (n.Str("id") is string id && id.Length > 0 && !list.Any(a => a.Id == id))
                     {
@@ -442,6 +462,7 @@ public sealed class NewTaskSheet
         }
         agentBox.IsVisible = Timing == "now" && project is not null && launchable.TryGetValue(project.SourceId, out var choices) && choices.Any(a => a.Id != "claude-code");
         var other = OtherAgent;
+        FillTune(project is not null && other is { } picked && agentChoices.TryGetValue(project.SourceId + "|" + picked.Id, out var tune) ? (project.SourceId + "|" + picked.Id, tune) : null);
         input.Watermark = project is null ? L("请先在上方选择项目")
             : other is { } chosen ? L("请描述需要 %@ 在「%@」中完成的任务", chosen.Name, project.Name) : L("请描述需要 Claude 在「%@」中完成的任务", project.Name);
         datePicker.IsVisible = Timing == "once";
@@ -462,6 +483,41 @@ public sealed class NewTaskSheet
                 : project.Open || project.Live > 0 ? L("在已打开的 VS Code 窗口里新建会话")
                 : L("将先打开此项目的 VS Code 窗口") + (project.Kind == "ssh" ? L("（Remote-SSH，要十几秒）") : "");
         }
+    }
+
+    static ComboBox TuneBox(double width) => new()
+    {
+        Width = width, FontSize = Look.Pt(12), VerticalAlignment = VerticalAlignment.Center,
+        SelectionBoxItemTemplate = new Avalonia.Controls.Templates.FuncDataTemplate<string>((text, _) =>
+            new TextBlock { Text = text, TextTrimming = TextTrimming.CharacterEllipsis }),
+    };
+
+    static ComboBoxItem TuneItem(string? id, string name) => new() { Content = name, Tag = id };
+
+    static string? Picked(ComboBox box) => box.SelectedItem is ComboBoxItem { Tag: string id } ? id : null;
+
+    /// 选了能带启动设置的 agent：按它的模型列表、模式填那一行；换了 agent / 电脑才重填（不把用户选过的冲掉）
+    void FillTune((string Key, AgentOptions Options)? tune)
+    {
+        if (tuneRow is null) return;
+        tuneRow.IsVisible = tune is not null;
+        if (tune is not { } t || tuneFor == t.Key) return;
+        tuneFor = t.Key;
+        modeBox.ItemsSource = new[] { TuneItem(null, L("默认模式")) }.Concat(t.Options.Modes.Select(m => TuneItem(m, CodexMode.Title(m)))).ToList();
+        modeBox.SelectedIndex = 0;
+        modelBox.ItemsSource = new[] { TuneItem(null, L("默认模型")) }.Concat(t.Options.Models.Select(m => TuneItem(m.Id, m.Name))).ToList();
+        modelBox.SelectedIndex = 0;
+        FillEfforts();
+    }
+
+    /// 思考强度按所选模型支持的列（没选模型按列表第一个）；原来选的它也支持就留着
+    void FillEfforts()
+    {
+        if (tuneFor is null || !agentChoices.TryGetValue(tuneFor, out var options)) return;
+        var keep = Picked(effortBox);
+        var levels = options.EffortsOf(Picked(modelBox) ?? options.Models.FirstOrDefault().Id);
+        effortBox.ItemsSource = new[] { TuneItem(null, L("默认强度")) }.Concat(levels.Select(l => TuneItem(l, Effort.Name(l)))).ToList();
+        effortBox.SelectedIndex = keep is not null && levels.Contains(keep) ? levels.ToList().IndexOf(keep) + 1 : 0;
     }
 
     void ShowMessage(string text)
@@ -577,6 +633,15 @@ public sealed class NewTaskSheet
                 ["override"] = capConfirmed, ["worktree"] = isolated.IsChecked == true,
             };
             if (OtherAgent is { } agent) body["agent"] = agent.Id;
+            if (OtherAgent is not null && tuneRow?.IsVisible == true)
+            {
+                // Codex：当它的启动参数带上（-m、-c model_reasoning_effort、-s / -a），会话出来就是选好的
+                var launch = new JsonObject();
+                if (Picked(modeBox) is { } mode) launch["mode"] = mode;
+                if (Picked(modelBox) is { } picked) launch["model"] = picked;
+                if (Picked(effortBox) is { } level) launch["effort"] = level;
+                if (launch.Count > 0) body["launch"] = launch;
+            }
             var known = AppModel.Shared.SessionKeys();
             var sentUtc = DateTime.UtcNow;
             var started = await api.Post("/api/new-session", body);

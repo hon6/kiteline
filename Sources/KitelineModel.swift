@@ -5,7 +5,8 @@ import KitelineKit
 
 /// 界面用的会话条目（从 SessionRecord 摘出界面需要的字段）
 struct SessionItem: Identifiable, Equatable {
-    let id: String
+    /// 会话 key；接力过的会话是原会话的 key，其余字段是现在接着干的那个的（见 Relay.mergeItems）
+    var id: String
     var title: String
     var name: String
     var activity: Activity
@@ -674,7 +675,8 @@ applyLayoutToPanes()
     func refresh() {
         let store = state.store
         // 会话群的席位（Kiteline 为群开的会话）不进左边栏：在群里以成员身份出现，成员设置里「查看过程」能打开
-        let items = store.records.filter { Groups.shared.seatOf($0.key) == nil }.map(SessionItem.init(record:))
+        // 接力过的会话一条链一行，同发给手机的列表：标签、选中、标记都用原会话的 key，这里不合并的话原会话一关，它的菜单和按钮就全空了（12-20 截图）
+        let items = Relay.shared.mergeItems(store.records.filter { Groups.shared.seatOf($0.key) == nil }.map(SessionItem.init(record:)))
         seats = store.records.filter { Groups.shared.seatOf($0.key) != nil }.map(SessionItem.init(record:))
         if items != sessions { sessions = items }
         let summaries = state.sourceSummaries.map { pair -> SourceItem in
@@ -794,7 +796,10 @@ applyLayoutToPanes()
 
     func session(_ key: String?) -> SessionItem? {
         guard let key = key else { return nil }
-        return sessions.first { $0.id == key } ?? seats.first { $0.id == key }
+        if let item = sessions.first(where: { $0.id == key }) ?? seats.first(where: { $0.id == key }) { return item }
+        // 接手的会话自己的 key（合并前开的标签）：就是原会话那一行
+        guard let head = Relay.shared.head(of: key), head != key else { return nil }
+        return sessions.first { $0.id == head }
     }
 
     var waitingCount: Int { sessions.filter { $0.activity == .waiting }.count }
@@ -820,7 +825,8 @@ applyLayoutToPanes()
 
     // MARK: - 动作
 
-    func record(_ key: String) -> SessionRecord? { state.store.record(withKey: key) }
+    /// 接力过的会话：操作发给现在接着干的那个
+    func record(_ key: String) -> SessionRecord? { state.store.record(withKey: Relay.shared.target(key)) }
 
     func press(_ key: String, on sessionKey: String, completion: ((Delivery.Outcome) -> Void)? = nil) {
         guard let record = record(sessionKey) else { return }

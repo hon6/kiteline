@@ -34,6 +34,7 @@ import sys
 import tempfile
 import threading
 import time
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WATCHER = os.path.join(HERE, "..", "watcher", "kiteline-watch.py")
@@ -70,6 +71,28 @@ def wait(predicate, timeout=5.0):
             return value
         time.sleep(0.05)
     return None
+
+
+print("== Claude Code 设备详情")
+with mock.patch.object(W, "HOME", ROOT), mock.patch.object(W, "claude_forms", return_value={}), \
+        mock.patch.dict(os.environ, CLAUDE_CONFIG_DIR=os.path.join(ROOT, "custom-claude")):
+    check("没有安装形态且自定义配置目录不存在，不误报已安装", "claude" not in W.machine_info())
+    os.makedirs(os.environ["CLAUDE_CONFIG_DIR"])
+    check("仅有自定义配置目录也能识别内置支持，不虚报 CLI 或扩展",
+          W.machine_info().get("claude") == {"installed": True, "forms": {}})
+
+
+print("== Windows 上查看 npm 安装的 Copilot 版本")
+cli_dir = os.path.join(ROOT, "npm", "node_modules", "@github", "copilot")
+os.makedirs(cli_dir)
+copilot_cmd = os.path.join(ROOT, "npm", "copilot.cmd")
+with mock.patch.object(W, "IS_WINDOWS", True), mock.patch.object(W.subprocess, "run") as launch:
+    for installed, expected in (("0.0.340", True), ("1.0.122", False), ("unknown", False)):
+        with open(os.path.join(cli_dir, "package.json"), "w", encoding="utf-8") as f:
+            json.dump({"name": "@github/copilot", "version": installed}, f)
+        check("Copilot 包版本 %s 的升级提示" % installed,
+              bool(W.agent_version_issue("copilot", copilot_cmd)) == expected)
+    check("版本检查不启动 npm 引导程序", not launch.called)
 
 
 def rollout_line(kind, payload, ts="2026-10-23T02:00:00.000Z"):
@@ -170,9 +193,89 @@ with open(dup_path, "w") as handle:
         handle.write(json.dumps(obj, ensure_ascii=False) + "\n")
 items, more, _ = W.read_history(dup_path, None, 50, W.CodexPlugin().normalizer_for(dup_path))
 
+def check_codex_fork_history():
+    folder = os.path.join(ROOT, "fork")
+    logs = os.path.join(folder, "sessions")
+    os.makedirs(logs)
+    ids = ["00000000-0000-4000-8000-%012d" % i for i in range(3)]
+    paths = [os.path.join(logs, i + ".jsonl") for i in ids]
+
+    def write(n, kind, payload):
+        with open(paths[n], "ab") as stream:
+            stream.write((json.dumps(rollout_line(kind, payload)) + "\n").encode())
+
+    def message(n, text, image=False):
+        blocks = [{"type": "input_text", "text": text}]
+        if image:
+            blocks.append({"type": "input_image", "image_url": "data:image/png;base64,AAAA"})
+        write(n, "response_item", {"type": "message", "role": "user", "content": blocks})
+
+    def fork(n):
+        write(n, "session_meta", {"id": ids[n], "history_mode": "paginated", "forked_from_id": ids[n - 1],
+                                  "history_base": {"thread_id": ids[n - 1], "end_byte_offset": os.path.getsize(paths[n - 1])}})
+
+    write(0, "session_meta", {"id": ids[0]})
+    message(0, "原话", True)
+    message(0, "第二句")
+    fork(1)
+    message(0, "分开以后原窗口里说的")
+    write(1, "event_msg", {"type": "thread_settings_applied", "thread_settings": {
+        "active_permission_profile": {"id": ":read-only"}, "model": "test-model",
+        "collaboration_mode": {"settings": {"reasoning_effort": "high"}}}})
+    db = sqlite3.connect(os.path.join(folder, "state_5.sqlite"))
+    db.execute("CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT)")
+    db.executemany("INSERT INTO threads VALUES (?,?)", zip(ids, paths))
+    db.commit()
+    db.close()
+    with mock.patch.object(W, "CODEX_HOME", folder):
+        first, more, end = W.codex_history(paths[1], None, 20)
+        check("新副本只继承分叉以前的对话，增量位置仍按自己的文件",
+              [i["text"] for i in first] == ["原话", "第二句"] and not more and end == os.path.getsize(paths[1]))
+        check("新副本首轮前就显示标题、权限和强度", W.scan_codex_rollout(paths[1])["firstUser"] == "原话"
+              and W.codex_turn_settings(paths[1]) == dict(model="test-model", mode="read-only", effort="high"))
+        message(1, "副本独有")
+        fork(2)
+        message(1, "第二次分开以后的消息")
+        message(2, "新话")
+        items, more, _ = W.codex_history(paths[2], None, 20)
+        check("连续复制时每段都遵守自己的分叉点", [i["text"] for i in items] == ["原话", "第二句", "副本独有", "新话"])
+        check("副本可打开继承的图片", bool(items and items[0].get("images"))
+              and W.codex_media(paths[2], items[0]["images"][0]["ref"])["data"] == "AAAA")
+        cursor, seen = None, []
+        for _ in range(7):
+            page, more, _ = W.codex_history(paths[2], cursor, 1)
+            seen = page + seen
+            if not more or not page:
+                break
+            cursor = int(page[0]["id"].split(".")[0])
+        check("副本跨分叉点逐条翻页，无遗漏、无重复", seen == items and len({i["id"] for i in seen}) == 4 and not more)
+        with open(paths[0], "wb") as stream:
+            stream.write(b"{}\n")
+        check("原记录截断后保留副本自己的消息，拒绝读错记录",
+              [i["text"] for i in W.codex_history(paths[2], None, 20)[0]] == ["副本独有", "新话"])
+
+
+check_codex_fork_history()
+
+
+# PATH 下的快捷路径也可能指向编辑器扩展精简版；独立安装版仍走后台服务。
+for bundled, target in [(True, "openai.chatgpt-26.1215"), (False, "standalone")]:
+    cli = os.path.join(ROOT, "bin", "codex")
+    with mock.patch.object(W, "agent_command", return_value=cli), \
+            mock.patch.object(os.path, "realpath", return_value=os.path.join(ROOT, target, "bin", "codex")):
+        for resume in (None, "12345678"):
+            argv = W.CodexPlugin().launch(ROOT, resume=resume)["argv"]
+            expected = ([cli, "--no-daemon"] if bundled else ["codex"]) + (["resume", resume] if resume else [])
+            check("Codex 快捷路径 %s %s" % (target, "恢复" if resume else "新建"), argv == expected, argv)
+
 # 只读兜底（GitHub issue #7）：新版桌面版不再走 IPC 跟随、终端 --no-daemon 不进后台服务 → 从状态库 + rollout 只读列出
 fb_db = os.path.join(ROOT, "fb_state_5.sqlite")
 conn = sqlite3.connect(fb_db)
+with mock.patch.object(W, "codex_state_db", return_value=fb_db), \
+        mock.patch.object(W, "_codex_processes", return_value={"desktop": True, "cli": [], "vscode": False}), \
+        mock.patch.object(W, "log") as startup_log:
+    check("Codex 刚建库尚无 threads 表，暂不列会话且不报查询错误",
+          W.codex_fallback_snapshots(set()) == [] and not startup_log.called, startup_log.call_args)
 conn.execute("create table threads (id text, rollout_path text, created_at int, updated_at int, source text, cwd text, title text,"
              " archived int, originator text, thread_source text, first_user_message text)")
 now_s = int(time.time())
@@ -468,7 +571,7 @@ else:
     fake.turn_status = "completed"
     fake.set_status({"type": "idle"})
     wait(lambda: all(s["activity"] == "idle" for s in link.snapshots()))
-    cplugin = W.CodexPlugin.__new__(W.CodexPlugin)   # 走插件分派：会话在后台服务里 → 交给 CodexLink
+    cplugin = W.CodexPlugin()   # 走插件分派：会话在后台服务里 → 交给 CodexLink
     cplugin.daemon, cplugin.ipc = link, W.CodexIpcLink()
     W.AgentPlugins([cplugin]).handle("codex", {"cmd": "agent_send", "sessionId": "t1", "text": " 再跑一遍\n", "images": ["/tmp/a.png", 3]})
     start = wait(lambda: next((p for m, p in fake.requests if m == "turn/start"), None))
@@ -641,7 +744,7 @@ else:
     ipc.send_message("c1", "顺便看下日志", [])
     steer = wait(lambda: next((r for r in fake_ipc.requests if r[0] == "thread-follower-steer-turn"), None), timeout=3)
     check("IPC：忙时发消息 → steer-turn", steer and steer[1]["input"][0]["text"] == "顺便看下日志", str(steer)[:200])
-    ipc_plugin = W.CodexPlugin.__new__(W.CodexPlugin)
+    ipc_plugin = W.CodexPlugin()
     ipc_plugin.daemon, ipc_plugin.ipc = W.CodexLink(), ipc
     ipc_plugins = W.AgentPlugins([ipc_plugin])
     ipc_plugins.handle("codex", {"cmd": "agent_key", "sessionId": "c1", "key": "Escape"})
@@ -1534,6 +1637,30 @@ class AskingPlugin(W.AgentPlugin):
 
 snaps = W.AgentPlugins([AskingPlugin()]).sessions()
 check("插件会话都带 caps（没有额外功能就是空的）", all(s.get("caps") == [] for s in snaps), str(snaps))
+
+
+class MixedCapsPlugin(W.AgentPlugin):
+    id, name, caps = "mixed", "Mixed", "compact"
+
+    def close(self, sid):
+        return True
+
+    def sessions(self):
+        shared = ["model"]
+        return [{"sessionId": "a", "caps": shared}, {"sessionId": "b", "caps": shared, "readOnly": True},
+                {"sessionId": "c", "caps": None}, {"sessionId": "d", "caps": ("goal", "goal", None, {}, "future")},
+                {"sessionId": "e"}, {"sessionId": "f", "caps": []}]
+
+
+mixed = W.AgentPlugins([MixedCapsPlugin()])
+mixed_caps = {s["sessionId"]: s["caps"] for s in mixed.sessions()}
+check("同一插件复用列表：可关闭和只读会话互不影响",
+      mixed_caps.get("a") == ["model", "close"] and mixed_caps.get("b") == ["model"], mixed_caps)
+check("单个会话的能力为空或含异常值，其他会话仍可用，保留新能力",
+      mixed_caps.get("c") == ["close"] and mixed_caps.get("d") == ["goal", "future", "close"], mixed_caps)
+check("设置页和会话识别单个能力名，显式空列表不继承默认值",
+      mixed.describe()[0]["caps"] == ["compact"] and mixed_caps.get("e") == ["compact", "close"]
+      and mixed_caps.get("f") == ["close"], mixed_caps)
 check("等确认：默认给拒绝 / 允许 / 本会话都允许，按键和以前手机发的一样",
       [(o["key"], o["style"]) for o in snaps[0].get("pendingOptions") or []] == [("esc", "destructive"), ("1", "primary"), ("2", "normal")], str(snaps[0]))
 check("不在等确认：不带按钮", "pendingOptions" not in snaps[1])
@@ -1806,6 +1933,7 @@ kplug = W.AgentPlugins([], external=[kimi], off=())
 k3 = next((s for s in kplug.sessions() if s["sessionId"] == "session_k-2"), None)
 check("Kimi VS Code 面板：空闲时靠配套扩展心跳认出当前对话，可发消息", k3 is not None and k3["entrypoint"] == "kimi-vscode" and not k3["readOnly"]
       and "鼠标" in (k3.get("readOnlyReason") or ""), str(k3)[:400])
+check("Kimi VS Code 面板：不用终端命令关闭", k3 and "close" not in k3.get("caps", []))
 kimi.host_ui = ("keys",)
 kres = kimi.send("session_k-2", "手机上的话", [])
 check("Kimi VS Code 面板：发消息回动作单（切 VS Code 窗口 → 填字 → 粘贴 → 回车）",
@@ -2036,6 +2164,34 @@ check("Grok 2.0：框上没有「总是允许」时不给这个按钮",
 grok.menus["grok-box"] = grok.approval_menu(box_agent)
 check("Grok 2.0：框上有「总是允许」时三个按钮都给",
       [o["key"] for o in grok.pending_options({"sessionId": "grok-box", "pendingTool": "Bash"})] == ["4", "1", "2"])
+# 旧通道实测：第 1 项是全局自动批准，2 允许、3 拒绝、4 永不允许。按钮编号与终端编号不能混用。
+box_legacy = ("┃  1 (○) Yes, and don't ask again for anything (always-approve mode)\n"
+              "┃  2 (●) Yes, proceed\n┃  3 (○) No, reject (type to add feedback)\n┃  4 (○) Never allow: echo")
+with mock.patch.dict(sys.modules, {W.__name__: W}), mock.patch.object(W, "term_screen", return_value=box_legacy) as shown, \
+        mock.patch.object(W, "tmux_send") as sent:
+    menu_test = next(p for p in W.load_external_plugins(os.path.join(os.path.dirname(WATCHER), "..", "plugins"))[0] if p.id == "grok")
+    menu_test.menus["old"] = menu_test.approval_menu(box_legacy)
+    check("Grok 旧通道：没有单条放行选项时隐藏总是允许",
+          [o["key"] for o in menu_test.pending_options({"sessionId": "old", "pendingTool": "Bash"})] == ["4", "3"])
+    with mock.patch.object(menu_test, "_pid", return_value=(42, "pane")):
+        menu_test.key("old", "3")
+        menu_test.key("old", "4")
+        check("Grok 旧通道：允许和拒绝按当前菜单发送 2 和 3",
+              sent.call_args_list == [mock.call(42, "", ["2"], False), mock.call(42, "", ["3"], False)])
+        sent.reset_mock()
+        for button, text in [("2", box_legacy), ("3", "ready")]:
+            shown.return_value = text
+            try:
+                menu_test.key("old", button)
+                blocked = False
+            except RuntimeError:
+                blocked = True
+            check("Grok 旧通道：选项不存在或确认已结束就不发送 " + button, blocked and not sent.called)
+        shown.return_value = box_agent
+        menu_test.key("old", "3")
+        menu_test.key("old", "2")
+        check("Grok 旧通道：菜单变化后按新编号选择允许和总是允许",
+              sent.call_args_list == [mock.call(42, "", ["3"], False), mock.call(42, "", ["1"], False)])
 guse2 = [r for r in grok.usage(0) if r.get("model") == "grok-5"]
 check("Grok 2.0：用量按 usage.json 每轮的 modelUsage，输入减掉读缓存", len(guse2) == 1
       and (guse2[0]["input"], guse2[0]["output"], guse2[0]["cacheRead"], guse2[0]["requests"]) == (150, 40, 50, 2), guse2)
@@ -2245,6 +2401,12 @@ check("ZCode：没开 ZCode 时不列会话；有发消息、确认、回答（�
 _zcells = lambda f: dict(zip(f.__code__.co_freevars, [c.cell_contents for c in (f.__closure__ or ())]))
 zS, zErr = _zcells(type(zc).send)["SERVER"], _zcells(type(zc).send)["ServerError"]
 zcmd = _zcells(type(zS).start)["server_command"]
+_zrunning = _zcells(type(zc).sessions)["running"]
+_zhost = _zcells(_zcells(_zrunning)["ps_text"])["kl"]
+with mock.patch.object(_zhost, "process_list", return_value=[{"pid": 42, "cmd": "zcode-cli"}]):
+    check("ZCode：CLI 启动后只显示进程名仍能识别", _zrunning())
+with mock.patch.object(_zhost, "process_list", return_value=[{"pid": 43, "cmd": "vim zcode-cli"}]):
+    check("ZCode：别的命令参数里的 zcode-cli 不算运行中", not _zrunning())
 zapp = os.path.join(ROOT, "zlocal", "Programs", "ZCode")
 for rel in ("ZCode.exe", "resources/glm/zcode.cjs", "resources/config/provider/zcode-builtin.json"):
     os.makedirs(os.path.dirname(os.path.join(zapp, rel)), exist_ok=True)
@@ -2598,6 +2760,43 @@ check("pi：能力是查看、回复、中断（没有确认框），做不到�
       and sum(1 for g in prow["gaps"] if g["kind"] == "unsupported") >= 2, prow.get("abilities"))
 del os.environ["PI_CODING_AGENT_DIR"]
 
+print("\n== oh-my-pi：默认目录和会话归属")
+omp_home = os.path.join(ROOT, "omp-home")
+omp_cwds = {91: os.path.join(omp_home, "work", "a[b]"), 92: os.path.join(ROOT, "tmp-project"),
+            93: os.path.join(ROOT, "old-project")}
+for path in omp_cwds.values():
+    os.makedirs(path)
+old_home, old_processes, old_cwd = W.HOME, W.process_list, W.process_cwd
+try:
+    W.HOME = omp_home
+    W.process_list = lambda: [{"pid": pid, "cmd": "omp", "start": 1} for pid in omp_cwds]
+    W.process_cwd = omp_cwds.get
+    omp = next(p for p in W.load_external_plugins(os.path.join(HERE, "..", "plugins"))[0] if p.id == "oh-my-pi")
+finally:
+    W.HOME, W.process_list, W.process_cwd = old_home, old_processes, old_cwd
+
+
+def omp_record(folder, sid, cwd, newer=False):
+    directory = os.path.join(omp_home, ".omp", "agent", "sessions", folder)
+    os.makedirs(directory, exist_ok=True)
+    path = os.path.join(directory, sid + ".jsonl")
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write('{"type":"title","title":"test"}\n')
+        handle.write(json.dumps({"type": "session", "cwd": cwd, "id": sid}) + "\n")
+    if newer:
+        os.utime(path, (time.time() + 5,) * 2)
+
+
+omp_record("-work-a[b]", "home-id", omp_cwds[91])
+omp_record("-work-a[b]", "different-id", os.path.join(omp_home, "work-a[b]"), newer=True)
+omp_record("-tmp-" + os.path.basename(ROOT) + "-tmp-project", "temp-id", omp_cwds[92])
+legacy_omp = os.path.realpath(omp_cwds[93]).lstrip("/\\").replace("/", "-").replace("\\", "-").replace(":", "-")
+omp_record("--" + legacy_omp + "--", "legacy-id", omp_cwds[93])
+omp_live = {v[0]: sid for sid, v in omp.live().items()}
+check("oh-my-pi：家目录的相对路径，重名时核对原工作目录", omp_live.get(91) == "home-id", omp_live)
+check("oh-my-pi：临时目录的相对路径", omp_live.get(92) == "temp-id", omp_live)
+check("oh-my-pi：旧版绝对路径仍能认出", omp_live.get(93) == "legacy-id", omp_live)
+
 print("\n== Cursor 插件（plugins/cursor：hooks 记录 + 配套扩展 + tmux；单独下发）")
 CHOME = os.path.join(ROOT, "cursor-home")
 CSTATE = os.path.join(os.environ["CCPULSE_DATA_DIR"], "cursor")
@@ -2655,6 +2854,8 @@ stopped = chook("stop", status="completed", loop_count=0)
 check("hook：这一轮结束时把手机排队的消息作为 followup_message 交给 Cursor，并清掉队列",
       stopped == {"followup_message": "再跑一下测试"} and not os.path.exists(os.path.join(CSTATE, "queue", "cur-1.json")), stopped)
 
+if W.IS_WINDOWS:
+    os.environ["APPDATA"] = os.path.join(ROOT, "appdata")  # Cursor 编辑器、命令行均读这里
 W.HOME = CHOME   # 插件按中台的 HOME 找 ~/.cursor（create 时取）
 cursor = next(p for p in W.load_external_plugins(os.path.join(os.path.dirname(WATCHER), "..", "plugins"))[0] if p.id == "cursor")
 W.HOME = os.path.expanduser("~")
@@ -2742,6 +2943,8 @@ def csnap(sid="cur-1"):
 
 
 APP = os.path.join(CHOME, "Library", "Application Support", "Cursor") if sys.platform == "darwin" else os.path.join(ROOT, "xdg-config", "Cursor")
+if W.IS_WINDOWS:
+    APP = os.path.join(os.environ["APPDATA"], "Cursor")
 CLOG = os.path.join(APP, "logs", "20261101T000000", "window1", "exthost", "anysphere.cursor-agent-host", "Cursor Agent Host.log")
 os.makedirs(os.path.dirname(CLOG))
 
@@ -2817,6 +3020,16 @@ multi = hub_cursor.handle("cursor", {"cmd": "agent_send", "sessionId": "cur-1", 
 hub_cursor.handle("cursor", {"cmd": "agent_ui", "sessionId": "cur-1", "step": "fill"})
 check("Cursor：多根工作区（标题「Untitled (Workspace)」没有目录名）→ 切窗口这一步带上扩展报的工作区名，电脑端按它找窗口",
       (multi.get("ui") or [{}])[0] == {"do": "focus", "app": "cursor", "folder": "/p/proj", "title": "Untitled (Workspace)"}, multi)
+check("Cursor：只有这一个窗口 → 填字时不要求扩展核对前台（Linux / Windows 上前台状态晚一会儿才变，一律核对会把能发的拦下）",
+      seen_reqs[-1].get("needFocus") is False, seen_reqs[-1])
+twin_path = os.path.join(CSTATE, "ide", "win-4343.json")
+with open(twin_path, "w") as handle:   # 另一个同名的多根工作区窗口：电脑端按标题切前台可能切错
+    json.dump({"pid": 4343, "ts": int(time.time() * 1000), "open": [], "folders": ["/z/elsewhere"], "name": "Untitled (Workspace)"}, handle)
+hub_cursor.handle("cursor", {"cmd": "agent_send", "sessionId": "cur-1", "text": "同名窗口", "ui": ["keys"]})
+hub_cursor.handle("cursor", {"cmd": "agent_ui", "sessionId": "cur-1", "step": "fill"})
+check("Cursor：另有同名窗口 → 填字前让扩展核对自己的窗口在前台（切错了不填，不会按进别的窗口）",
+      seen_reqs[-1].get("needFocus") is True and seen_reqs[-1]["text"] == "同名窗口", seen_reqs[-1])
+os.remove(twin_path)
 cbeat([], folders=("/somewhere/else",))
 cs = csnap()
 check("Cursor：项目没在任何编辑器窗口里开着（如只用 Agents 窗口）→ 只读，提示点「IDE」切到编辑器窗口",
@@ -2915,6 +3128,8 @@ cglobals["USAGE_BACKEND"] = "http://127.0.0.1:%d" % capi.server_address[1]
 cdb_path = os.path.join(APP, "User", "globalStorage", "state.vscdb")
 # 命令行令牌：Mac 在 ~/.cursor，Linux 在 $XDG_CONFIG_HOME/cursor（跟插件一样按系统分）
 cli_auth = os.path.join(CHOME, ".cursor", "auth.json") if sys.platform == "darwin" else os.path.join(os.environ["XDG_CONFIG_HOME"], "cursor", "auth.json")
+if W.IS_WINDOWS:
+    cli_auth = os.path.join(APP, "auth.json")
 os.makedirs(os.path.dirname(cdb_path), exist_ok=True)
 cdb = sqlite3.connect(cdb_path)
 cdb.execute("create table ItemTable (key text unique on conflict replace, value blob)")
@@ -3187,6 +3402,12 @@ for pid, (command, flag) in expect.items():
     if plugin and flag:
         check("配方 %s：恢复编号带空格、分号这类的不给配方（不拼进命令行）" % pid,
               plugin.launch("/tmp", "x; rm -rf /") is None and plugin.launch("/tmp", "a b") is None)
+muse_setup = "> 1  Yes, set up the sandbox\n  2  No, exit".lower()
+for resume in (None, "abc-123_x"):
+    recipe = recipes["muse-code"].launch("/tmp", resume)
+    check("Muse Code %s：Windows 沙箱设置要本人确认，不自动按键" % ("恢复" if resume else "新开"),
+          any(mark.lower() in muse_setup for mark in recipe["needsUser"])
+          and not any(answer["when"].lower() in muse_setup for answer in recipe["answers"]))
 check("没给配方的插件（zcode）launch 返回 None", all(recipes[i].launch("/tmp", None) is None for i in ("zcode",) if i in recipes))
 # Cursor 12-01 起有配方，但要本机装了 cursor-agent 命令行才给（没装返回 None）
 if "cursor" in recipes:
@@ -3292,7 +3513,7 @@ def codex_takes(after):
 
 threading.Thread(target=codex_takes, args=(1,), daemon=True).start()
 msg = W.codex_queue_send("t-1", "你好", [], False)
-check("空闲时被取走 → 已发送", msg == "已发送", msg)
+check("空闲时被取走 → 已发送", msg == {"message": "已发送", "later": False}, msg)
 payload = json.loads(taken[0][2]) if taken else {}
 check("写进去的格式同 Codex 自己的（UserInput.content 里 text + text_elements，client_id）",
       taken and taken[0][1] == "t-1" and payload.get("UserInput", {}).get("content") == [{"type": "text", "text": "你好", "text_elements": []}]
@@ -3305,16 +3526,19 @@ check("图片转成 data: 地址（同 Codex 把 localImage 存进队列的样�
       content[1]["type"] == "image" and content[1]["image_url"].startswith("data:image/png;base64,"), content)
 msg = W.codex_queue_send("t-2", "忙时发的", [], True)
 left = sqlite3.connect(qpath).execute("select count(*) from queued_items where thread_id = 't-2'").fetchone()[0]
-check("忙时不等，留在队里回「已排队」", "已排队" in msg and left == 1, (msg, left))
+check("忙时不等，留在队里回「已排队」", msg["later"] and "已排队" in msg["message"] and left == 1, (msg, left))
 rollout = os.path.join(ROOT, "rollout-q.jsonl")
 with open(rollout, "w") as handle:
     handle.write('{"type":"event_msg","payload":{"type":"task_started"}}\n{"type":"event_msg","payload":{"type":"turn_aborted"}}\n')
 msg = W.codex_queue_send("t-3", "中断后发的", [], False, rollout)
 left = sqlite3.connect(qpath).execute("select count(*) from queued_items where thread_id = 't-3'").fetchone()[0]
-check("上一轮被中断（排队暂停）：不撤回，如实说排队已暂停", "暂停" in msg and left == 1, (msg, left))
+check("上一轮被中断（排队暂停）：不撤回，如实说排队已暂停", msg["later"] and "暂停" in msg["message"] and left == 1, (msg, left))
 with open(rollout, "w") as handle:
     handle.write('{"type":"event_msg","payload":{"type":"task_complete"}}\n{"type":"event_msg","payload":{"type":"task_started"}}\n')
 check("一轮还没结束（不看多久没写）→ open", W.codex_rollout_turn_state(rollout) == "open")
+with mock.patch.object(W, "CODEX_QUEUE_WAIT", 0):
+    msg = W.codex_queue_send("t-stale", "列表还显示空闲", [], False, rollout)
+    check("Codex 列表显示空闲但本轮未结束：客户端应收到排队标记", msg.get("later") is True, msg)
 with open(rollout, "w") as handle:
     handle.write('{"type":"event_msg","payload":{"type":"task_started"}}\n{"type":"event_msg","payload":{"type":"task_complete"}}\n')
 try:
@@ -3332,6 +3556,136 @@ for name, call in (("按键（中断）", lambda: plugin.key("t-5", "esc")), ("�
         check("排队发送的会话：%s 如实拒绝" % name, False)
     except RuntimeError as exc:
         check("排队发送的会话：%s 如实拒绝" % name, "Codex 中" in str(exc), str(exc))
+
+# 同项目里两个独立终端 + VS Code。按进程认终端，编辑器只提供明确的副本入口。
+from unittest.mock import patch
+
+with patch.object(W, "_CODEX_CONSOLES", {}), patch.object(W, "_CODEX_CWDS", {}), \
+        patch.object(W, "process_cwd", return_value=ROOT), patch.object(W, "term_pane", side_effect=lambda pid: "console:%d" % pid):
+    consoles = [(71, 100), (72, 110)]
+    one = dict(id="old", cwd=ROOT, created_at=101, updated_at=140)
+    two = dict(id="new", cwd=ROOT, created_at=111, updated_at=120)
+    check("Codex 同目录控制台：旧会话先更新，按建立时间认进程", W.codex_console_pid(consoles, one, set()) == 71
+          and W.codex_console_pid(consoles, two, {71}) == 72)
+    two["updated_at"] = 160
+    check("Codex 同目录控制台：更新顺序颠倒后不交换", W.codex_console_pid(consoles, two, set()) == 72
+          and W.codex_console_pid(consoles, one, {72}) == 71)
+
+context_log = os.path.join(ROOT, "rollout-settings.jsonl")
+def settings_line(model):
+    return json.dumps({"type": "turn_context", "payload": {"model": model, "effort": "high",
+                       "sandbox_policy": {"type": "read-only"}}}).encode() + b"\n"
+
+large = (b'{"output":"' + b"x" * 4096 + b'"}\n') * 270
+with open(context_log, "wb") as handle:
+    handle.write(settings_line("first") + large)
+check("Codex 冷启动：超过 1 MiB 的输出之后仍保留模型、模式和强度",
+      W.codex_turn_settings(context_log) == {"model": "first", "effort": "high", "mode": "read-only"})
+with open(context_log, "ab") as handle:
+    handle.write(large + settings_line("second")[:42])
+check("Codex 半条记录不丢掉上一轮设置", W.codex_turn_settings(context_log).get("model") == "first")
+with open(context_log, "ab") as handle:
+    handle.write(settings_line("second")[42:] + large)
+check("Codex 拼回跨次写入的下一轮", W.codex_turn_settings(context_log).get("model") == "second")
+with open(context_log, "wb") as handle:
+    handle.write(b"{}\n")
+check("Codex 记录截断后不沿用旧设置", W.codex_turn_settings(context_log) == {})
+with open(context_log, "wb") as handle:
+    handle.write(settings_line("model-a"))
+
+editor = "11111111-1111-4111-8111-111111111111"
+held = [dict(id="holder%d" % i, pid=81000+i, agent="codex", ready=True, sock="mock", cwd=ROOT, startedAt=10)
+        for i in range(3)]
+def sample_sessions(listed):
+    return [dict(sessionId=sid, pid=pid, cwd=ROOT, startedAt=100, agent="codex", entrypoint=entry, activity="idle",
+                 transcriptPath=context_log, readOnly=True, readOnlyReason="只能查看")
+            for sid, pid, entry in [(editor, None, "codex-vscode"), ("second", 81001, "codex"), ("first", 81000, "codex")]]
+with patch.object(W.HOSTED, "entries", return_value=held), patch.object(W.HOSTED, "bound", {}), \
+        patch.object(W, "codex_fallback_snapshots", sample_sessions), patch.object(W, "codex_goals", return_value={}), \
+        patch.object(W, "term_screen", return_value=""), patch.object(W, "codex_tui_setting", return_value="已切换"), \
+        patch.object(W, "agent_command", return_value="/bin/codex"), patch.object(W, "IS_WINDOWS", False), \
+        patch.object(W, "CODEX_TUNE_FILE", os.path.join(ROOT, "settings.json")):
+    plugin = W.CodexPlugin()
+    snaps = {s["sessionId"]: s for s in plugin.sessions()}
+    check("Codex 同目录的两个终端顺序反过来，按进程各自对应，无队列也能控制",
+          plugin.held == {"first": "holder0", "second": "holder1"} and all(
+              {"model", "mode", "goal", "goal-pause"} <= set(snaps[k]["caps"]) and not snaps[k].get("readOnly")
+              for k in ("first", "second")))
+    check("Codex 扩展不会误认成同目录空闲终端", "hosted" not in snaps[editor] and snaps[editor]["caps"] == ["codex-fork"])
+    argv = plugin.launch(ROOT, launch={"fork": editor, "mode": "full-access"})["argv"]
+    check("Codex 后台副本按原编号分叉，从只读权限开始", argv[-2:] == ["fork", editor] and "read-only" in argv
+          and "model-a" in argv and "model_reasoning_effort=high" in argv)
+    try:
+        plugin.launch(ROOT + "-other", launch={"fork": editor})
+        check("Codex 拒绝跨目录的副本", False)
+    except RuntimeError:
+        check("Codex 拒绝跨目录的副本", True)
+    with patch.object(W, "hosted_call", return_value={"ok": True}) as send:
+        plugin.send("second", "second only", [])
+        check("Codex 消息只投递到选中的终端", send.call_args[0][0]["id"] == "holder1")
+        # 走真实上传和终端发送格式，再从两种 rollout 记录读回，纯图的本地占位靠 images 撤掉。
+        watcher = W.Watcher({"codex": plugin})
+        watcher.agents["second"] = "codex"
+        with patch.object(W, "INBOX_DIR", os.path.join(ROOT, "测试 inbox")):
+            photos = [watcher.handle({"cmd": "put_file", "name": name, "data": data})["path"]
+                      for name, data in [("一.jpg", "YWJj"), ("二.png", "ZGVm")]]
+            for caption, paths in [("", photos[:1]), ("", photos), ("对比\n这两张", photos),
+                                   ("请查看我发来的图片：", photos)]:
+                plugin.send("second", caption, paths)
+                message = send.call_args[0][1]["text"]
+                content = [{"type": "input_text", "text": message}]
+                rows = [rollout_line("response_item", {"type": "message", "role": "user", "content": content}),
+                        rollout_line("event_msg", {"type": "item_completed", "item": {"type": "UserMessage", "content": content}})]
+                for row in rows:
+                    users = W.normalize_codex_line(20, row)
+                    check("Codex 终端回显 %s %s %d 张图" % (row["type"], repr(caption), len(paths)),
+                          len(users) == 1 and users[0]["text"] == caption and
+                          [img["ref"] for img in users[0].get("images", [])] == ["f:" + path for path in paths])
+            check("Codex 终端回显的多张图片可按顺序打开",
+                  [watcher.handle({"cmd": "media", "sessionId": "second", "ref": img["ref"]})["data"]
+                   for img in users[0].get("images", [])] == ["YWJj", "ZGVm"])
+            content[0]["text"] = "旧格式\n[附图] " + "\n[附图] ".join(photos)
+            user = W.normalize_codex_line(21, rows[0])[0]
+            check("Codex 仍能识别独立成行的附图", user["text"] == "旧格式" and
+                  [img["ref"] for img in user.get("images", [])] == ["f:" + path for path in photos])
+            for note in ("示例 [附图] /tmp/demo.jpg", "示例 [附图] " + photos[0] + " 只是示例",
+                         "示例 [附图] " + os.path.join(W.INBOX_DIR, "..", "外部.jpg")):
+                content[0]["text"] = note
+                user = W.normalize_codex_line(21, rows[0])[0]
+                check("Codex 保留正文中的标记和无效路径", user["text"] == note and not user.get("images"))
+    with patch.object(W, "hosted_call", side_effect=RuntimeError("后台会话没有响应")):
+        try:
+            plugin.send("first", "/goal 不应保留", [])
+            check("Codex 目标失败应报错", False)
+        except RuntimeError as exc:
+            check("Codex 目标失败应报错", "没有响应" in str(exc))
+        snap = next(s for s in plugin.sessions() if s["sessionId"] == "first")
+        check("Codex 目标投递失败还原强度，不保存虚假的目标", not snap.get("goal") and snap["agentOptions"]["effort"] == "high"
+              and "goal:first" not in W._codex_overrides_load())
+    with patch.object(W, "hosted_call", return_value={"ok": True}):
+        plugin.send("first", "/goal 原目标", [])
+    with patch.object(W, "hosted_call", return_value={"error": "发送失败"}):
+        try:
+            plugin.send("first", "/goal 新目标", [])
+        except RuntimeError:
+            pass
+        check("Codex 替换目标失败时保留原目标", W._codex_overrides_load()["goal:first"]["text"] == "原目标")
+
+with patch.object(W, "codex_state_db", return_value=fb_db), \
+        patch.object(W, "_codex_processes", return_value={"cli": [(7, 1)], "desktop": False, "vscode": False}), \
+        patch.object(W, "_codex_rollout_owners", return_value={"rollout-live.jsonl": {7}}):
+    check("Codex 关闭后同目录还有别的终端，不把旧会话当成活跃会话", W.codex_fallback_snapshots(set()) == [])
+
+old_sid = "11111111-1111-4111-8111-333333333333"
+old_file = os.path.join(ROOT, "rollout-old-" + old_sid + ".jsonl")
+shutil.copyfile(context_log, old_file)
+with sqlite3.connect(fb_db) as db:
+    db.execute("insert into threads values (?,?,?,?,?,?,?,0,?,'user','old')", (old_sid, old_file, 1, 2, "cli", ROOT, "old", "codex-tui"))
+db.close()
+with patch.object(W, "codex_state_db", return_value=fb_db), \
+        patch.object(W, "_codex_processes", return_value={"cli": [(7, 1)], "desktop": False, "vscode": False}), \
+        patch.object(W, "_codex_rollout_owners", return_value={os.path.basename(old_file): {7}}), patch.object(W, "IS_WINDOWS", False):
+    check("Codex 仍打开的旧终端不受时间窗口限制", [s["sessionId"] for s in W.codex_fallback_snapshots(set())] == [old_sid])
 
 shutil.rmtree(ROOT, ignore_errors=True)
 if os.path.exists("/tmp/kl-agents-%d.sock" % os.getpid()):

@@ -40,7 +40,7 @@ from .store import HOSTED_ISSUES, Store, display_title, hosted_issue
 from . import watcher as watcher_module
 from .watcher import LocalSource, SSHSource
 
-VERSION = "1.0.79"
+VERSION = "1.0.80"
 
 
 class App:
@@ -534,6 +534,20 @@ class App:
         if kind == "hello":
             self.groups.note_hello(source.id, event)
             self.desk.note_hello(source.id, event)
+        if kind == "agent_queue_results" and isinstance(event.get("results"), dict):
+            self.groups.queue_results(event["results"])
+        if kind == "agent_queue_ready" and source.kind != "kiteline":
+            record = self.store.record("%s#%s" % (source.id, event.get("sessionId")))
+            qid = event.get("qid")
+            if record and delivery.via_agent(record.snap) and isinstance(qid, str) and qid.startswith("kq-"):
+                # 读 watcher 事件的线程不能等同一条管道回执。
+                def flush():
+                    if self.relay.superseded(record.key):
+                        return
+                    result = delivery.queue("flush", qid, None, None, record, source)
+                    if not result.ok and not result.get("gone"):
+                        log.write("排队消息未能送达，已暂停自动发送")
+                threading.Thread(target=flush, daemon=True).start()
         if kind == "snapshots":
             self.store.apply_snapshots(source, event.get("sessions") or [])
             # 早先记的 agent 待办没有项目目录、agent：会话还在的趁这时补上（按项目 / 按 Agent 分组用）
@@ -1209,7 +1223,15 @@ class App:
         delivery.note_opened(cwd)   # 扩展接着问「信任此文件夹」的话替用户答（用户自己选的项目）
         text = body.get("text") or ""
         attachments = delivery.attachments_of(body)
-        if not text.strip() and not attachments:
+        fork = None
+        if "codexFork" in body:
+            key = body["codexFork"]
+            record = self.store.record(key) if isinstance(key, str) else None
+            if (not record or body.get("agent") != "codex" or record.source_id != source.id or record.snap.get("cwd") != cwd
+                    or "codex-fork" not in (record.snap.get("caps") or []) or text or attachments or body.get("worktree")):
+                return Response.error("此 Codex 会话暂时无法创建后台副本，请等当前任务结束后重试", 409)
+            fork = {"fork": record.snap["sessionId"]}
+        if not text.strip() and not attachments and not fork:
             return Response.error("请先填写任务内容", 400)
         try:
             check = source.request({"cmd": "is_dir", "path": cwd}, timeout=15)
@@ -1241,7 +1263,8 @@ class App:
         agent = body.get("agent") if isinstance(body.get("agent"), str) and body.get("agent") not in ("", "claude-code") else None
         if agent:
             # 选了别家命令行 agent：在那台电脑上后台运行它（见 r_launchable）
-            result = launch_agent(cwd, prompt, submit, None, source, agent, notify=self._launch_failed)
+            result = launch_agent(cwd, prompt, submit, None, source, agent, notify=self._launch_failed,
+                                  launch=fork or launch_options(body.get("launch"), agent) or None)
             if branch:
                 result["branch"] = branch
             return Response.json(result, 200 if result.get("ok") else 409)
@@ -1737,17 +1760,20 @@ def move_to_background(record, source, siblings):
     return False, "未能转到后台运行：%s" % error
 
 
-def launch_options(raw):
-    """新会话的启动设置（手机新会话页底下那排选的 {mode, model, effort}）：只认四种权限模式、像模型 id 的字、五档思考等级（同 Mac 版 MobileServer.launchOptions）"""
+def launch_options(raw, agent=None):
+    """新会话的启动设置（手机新会话页底下那排选的 {mode, model, effort}）：只认四种权限模式、像模型 id 的字、五档思考等级（同 Mac 版 MobileServer.launchOptions）。
+    agent：别家（Codex）的模式是它自己的四档、强度按它模型列表里的写法（ultra、persistent……），watcher 的 codex_launch_flags 再核一遍"""
     if not isinstance(raw, dict):
         return {}
     out = {}
-    if raw.get("mode") in ("default", "acceptEdits", "plan", "auto"):
+    modes = ("read-only", "workspace", "auto-review", "full-access") if agent else ("default", "acceptEdits", "plan", "auto")
+    if raw.get("mode") in modes:
         out["mode"] = raw["mode"]
     if isinstance(raw.get("model"), str) and re.match(r"^[A-Za-z0-9._\-\[\]]{1,80}$", raw["model"]):
         out["model"] = raw["model"]
-    if raw.get("effort") in ("low", "medium", "high", "xhigh", "max"):
-        out["effort"] = raw["effort"]
+    effort = raw.get("effort")
+    if (effort in ("low", "medium", "high", "xhigh", "max")) or (agent and isinstance(effort, str) and re.match(r"^[a-z]{1,20}$", effort) and effort != "auto"):
+        out["effort"] = effort
     return out
 
 
@@ -1762,6 +1788,9 @@ def launch_hosted(cwd, prompt, submit, session_id, source, agent=None, launch=No
         payload["sessionId"] = session_id
         if launch and not agent:
             payload["launch"] = launch   # 关闭的会话页选的启动设置：恢复时也当启动参数带上（watcher 加在 --resume 后面）
+    elif launch and agent:
+        # 别家（Codex）新建：选的模型、强度、模式当它的启动参数带上（watcher 的 codex_launch_flags）
+        payload["launch"] = launch
     elif launch and new_session_id and not agent:
         # 权限模式、模型、思考等级当 claude 的启动参数带上，会话编号预先定好（watcher 的 hosted_opts）
         payload["launch"] = launch
@@ -1820,7 +1849,7 @@ def agent_failure(reason):
     return reason
 
 
-def launch_agent(cwd, prompt, submit, session_id, source, agent, notify=None, done=None):
+def launch_agent(cwd, prompt, submit, session_id, source, agent, notify=None, done=None, launch=None):
     """在后台运行别家命令行 agent（新任务选了它，或接着它已经结束的会话）：没有 VS Code 那条路，起不来直接报原因。
     同 launch_session：8 秒内没起来先回「正在后台启动」，结果靠 notify / done 交代"""
     if delivery.DRY_RUN:
@@ -1829,7 +1858,7 @@ def launch_agent(cwd, prompt, submit, session_id, source, agent, notify=None, do
             done(bool(submit and prompt))
         return {"ok": True, "submitted": bool(submit and prompt), "openedWindow": False, "message": "dry-run", "error": "", "cwd": cwd}
     box = {}
-    worker = threading.Thread(target=lambda: box.update(zip(("result", "reason"), launch_hosted(cwd, prompt, submit, session_id, source, agent))),
+    worker = threading.Thread(target=lambda: box.update(zip(("result", "reason"), launch_hosted(cwd, prompt, submit, session_id, source, agent, launch=launch))),
                               name="hosted-agent", daemon=True)
     worker.start()
     worker.join(8)

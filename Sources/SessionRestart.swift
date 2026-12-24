@@ -22,7 +22,9 @@ final class SessionRestart {
     func restart(keys: [String], completion: @escaping (Result) -> Void) {
         var result = Result()
         let group = DispatchGroup()
-        for key in keys {
+        var seen = Set<String>()
+        for key in keys.map(Relay.shared.target) {   // 接力过的会话：重启现在接着干的那个
+            guard seen.insert(key).inserted else { continue }   // 同一批里的原会话和接手会话只重启一次
             guard let record = AppState.shared.store.record(withKey: key) else {
                 result.failed.append((key, L("会话不存在或已结束"))); continue
             }

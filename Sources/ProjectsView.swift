@@ -29,6 +29,8 @@ struct ProjectItem: Identifiable, Hashable {
     var today: Int
     var title: String?
     var git: Git?
+    /// 项目目录里 .kiteline/project.json 的 id（watcher 生成）：几台电脑挂载路径不同也认得出是同一个项目
+    var projectId: String?
     var id: String { "\(sourceId)\n\(cwd)" }
 
     init?(_ item: [String: Any]) {
@@ -43,6 +45,7 @@ struct ProjectItem: Identifiable, Hashable {
         sessions = Int(Digest.number(item["sessions"]))
         today = Int(Digest.number(item["today"]))
         title = item["title"] as? String
+        projectId = item["projectId"] as? String
         if let g = item["git"] as? [String: Any] {
             let last = g["last"] as? [String: Any]
             git = Git(branch: g["branch"] as? String, upstream: g["upstream"] as? String,
@@ -284,24 +287,44 @@ final class ProjectsModel: ObservableObject {
     /// /Users/u/Documents/x/app 和 /home/u/mnt/Users/u/Documents/x/app）。只比末尾，两台机器上碰巧都叫 ~/projects/app 的不会被合起来
     /// （「projects/app」只有两级，用户名那一级也得一样）
     static func same(_ a: ProjectItem, _ b: ProjectItem) -> Bool {
-        a.name == b.name && same(sourceA: a.sourceId, a.cwd, sourceB: b.sourceId, b.cwd)
+        // 两边都有项目 id（.kiteline/project.json，12-20 用户）：按 id 认，挂载路径、文件夹名不同也是同一个；id 不同就不是
+        if let x = a.projectId, let y = b.projectId { return x == y }
+        return a.name == b.name && same(sourceA: a.sourceId, a.cwd, sourceB: b.sourceId, b.cwd)
     }
 
     /// 两个项目 id 是不是同一个项目（同上；一个已经不在列表里了也能比，比如那台设备掉线了）
+    func same(_ a: String, _ b: String) -> Bool {
+        if let x = project(a) ?? cached(a), let y = project(b) ?? cached(b), x.projectId != nil, y.projectId != nil { return Self.same(x, y) }
+        return Self.same(a, b)
+    }
+
+    /// 存盘的项目里找（那台设备掉线、列表里已经没有了）
+    private func cached(_ id: String) -> ProjectItem? {
+        rawProjects.lazy.compactMap(ProjectItem.init).first { $0.id == id }
+    }
+
     static func same(_ a: String, _ b: String) -> Bool {
         guard let x = place(a), let y = place(b) else { return false }
         return (x.cwd as NSString).lastPathComponent == (y.cwd as NSString).lastPathComponent && same(sourceA: x.sourceId, x.cwd, sourceB: y.sourceId, y.cwd)
     }
 
     private static func same(sourceA: String, _ cwdA: String, sourceB: String, _ cwdB: String) -> Bool {
-        guard sourceA != sourceB else { return false }
         func parts(_ path: String) -> [Substring] { path.split(whereSeparator: { $0 == "/" || $0 == "\\" }) }
         let x = parts(cwdA), y = parts(cwdB)
         let n = min(x.count, y.count)
         guard n >= 3 else { return false }
         var matched = 0
         while matched < n, x[x.count - 1 - matched] == y[y.count - 1 - matched] { matched += 1 }
-        return matched >= 3
+        guard sourceA == sourceB else { return matched >= 3 }
+        // 同一台设备上两条路径通到同一个文件夹（12-20 反馈：虚拟机上 /run/user/1000/gvfs/sftp:…/ccpulse 和
+        // ~/文档/AMD/run/user/1000/gvfs/sftp:…/ccpulse 各成一项）：短的那条整个是长的末尾、至少四级，才算同一个
+        return x.count != y.count && matched == n && n >= 4
+    }
+
+    /// 合成一项的几个写成「本机 · 虚拟机」：同一台设备上的几条路径只写一次
+    static func deviceNames(_ items: [ProjectItem]) -> String {
+        var seen = Set<String>()
+        return items.map(\.sourceName).filter { seen.insert($0).inserted }.joined(separator: " · ")
     }
 
     /// 合成一项的几个（第一个是这一项的 id：几个里 id 最小的，排序变了也不换）
@@ -311,8 +334,11 @@ final class ProjectsModel: ObservableObject {
         if let cache = groupCache, cache.source == projects { return cache.groups }
         var groups: [[ProjectItem]] = []
         for item in projects {
-            if let at = groups.firstIndex(where: { group in group.contains { Self.same($0, item) } }) { groups[at].append(item) }
-            else { groups.append([item]) }
+            // 和几组都对得上就把这几组并起来（12-20：同一台设备上的两条路径互不相认，原来先到的那条自成一组、后到的合进本机那组，按到达先后分成两项）
+            let hits = groups.indices.filter { at in groups[at].contains { Self.same($0, item) } }
+            guard let first = hits.first else { groups.append([item]); continue }
+            groups[first].append(item)
+            for at in hits.dropFirst().reversed() { groups[first] += groups.remove(at: at) }
         }
         groups = groups.map { $0.sorted { $0.id < $1.id } }
         groupCache = (projects, groups)
@@ -323,7 +349,7 @@ final class ProjectsModel: ObservableObject {
     /// 列表里已经没有它了（那台设备掉线）：找它合进去过的那一项（12-02：不然当前项目的 id 对不上，标签整套换掉）
     func members(_ id: String) -> [ProjectItem] {
         groups.first { $0.contains { $0.id == id } } ?? project(id).map { [$0] }
-            ?? groups.first { $0.contains { Self.same($0.id, id) } } ?? []
+            ?? groups.first { $0.contains { self.same($0.id, id) } } ?? []
     }
 
     /// 某个项目所在那一项的 id

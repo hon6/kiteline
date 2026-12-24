@@ -241,7 +241,7 @@ struct ChatView: KLView {
                 // 页面只能上下滑（10-22 反馈：加载几次更早的消息后能左右拖、松手弹回来）
                 .frame(width: (frozen?.chat ?? chatWidth) > 0 ? (frozen?.chat ?? chatWidth) : nil, alignment: .leading)
                 // 再把底下系统滚动区的横向回弹关掉（见 VerticalOnlyScroll）
-                .background(VerticalOnlyScroll())
+                .background(VerticalOnlyScroll(scroll: scroll))
                 #endif
                 // 对话内容的字号、行高照 VS Code 里的 Claude Code：正文 13、行高 1.5（见 ChatType）
                 .font(ChatType.body)
@@ -460,12 +460,16 @@ struct ChatView: KLView {
             }
             // 输入区：平时在底下；iPhone Duo 半折时挪到折痕另一边（横折痕在下半块、竖折痕在右半块）
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if fold?.horizontal != false {
-                    SessionReader(slot: slot) { foldable(session: $0, chat: chat) }
-                        // 分屏里：输入栏上沿报给分屏，信绳不钉到输入栏上
-                        .klOnGeometryChange(for: CGFloat.self) { $0.frame(in: .named(ChatPanes.space)).minY } action: { top in
-                            if let pane { pane.panes.composerTops[pane.id] = top }
-                        }
+                // 正在接力 / 交接回 / 带着内容新开：输入栏上面一直挂着「正在……」（见 RelayViews）
+                VStack(spacing: 0) {
+                    if let note = model.relayBusy[key] { RelayBusyPill(text: note) }
+                    if fold?.horizontal != false {
+                        SessionReader(slot: slot) { foldable(session: $0, chat: chat) }
+                            // 分屏里：输入栏上沿报给分屏，信绳不钉到输入栏上
+                            .klOnGeometryChange(for: CGFloat.self) { $0.frame(in: .named(ChatPanes.space)).minY } action: { top in
+                                if let pane { pane.panes.composerTops[pane.id] = top }
+                            }
+                    }
                 }
             }
             .safeAreaInset(edge: .trailing, spacing: 0) {
@@ -937,7 +941,10 @@ struct ChatView: KLView {
                 }
                 .padding(24)
             } else if chat.loading {
-                ProgressView().padding(10)
+                // 转圈和「查看更早的消息」占一样的高：再次打开会话时会重读最新一页，这一条在两者之间换一下，
+                // 原来高度差 4 点，贴着底时整页跟着上下抖一下（12-20）
+                Text("查看更早的消息").font(.ui(.footnote)).padding(10).hidden()
+                    .overlay { ProgressView() }
             } else if chat.hasMore && chat.loaded {
                 Button("查看更早的消息") { Task { await loadOlder() } }
                     .font(.ui(.footnote)).padding(10)
@@ -1038,6 +1045,8 @@ final class ScrollState {
     /// 贴着底部：内容变多、键盘弹出时跟着滚到底。只有手指往上翻走才取消
     var stick = true
     var userScrolling = false
+    /// iPhone / iPad：最近一次量到的离底距离（见 ChatScrollFollow），下一轮补滚前再看一眼还用不用滚
+    var gap: CGFloat = 0
     /// 宽度要变时可视区顶上那一行：换完宽度滚回它（见 ChatView 里的 onChange(of: messageWidth)）
     var widthAnchor: String?
     /// 外面给滚动区的大小（Mac 上 chatWidth 最多 880，这个不限）：拖动改大小时按它钉住滚动区（见 ChatView.frozen）
@@ -1066,6 +1075,8 @@ struct ScrollMetrics: Equatable {
     #if DEBUG && os(iOS)
     /// 排查「能左右拖」：内容宽、可视区宽、横向偏移（见 ScrollPerf.noteScrollWidth）
     var contentWidth: CGFloat = 0
+    var topInset: CGFloat = 0
+    var offsetY: CGFloat = 0
     var containerWidth: CGFloat = 0
     var offsetX: CGFloat = 0
     #endif
@@ -1103,7 +1114,7 @@ final class RowWindow {
     #if DEBUG && os(iOS)
     static let flickerProbe = ProcessInfo.processInfo.environment["TARS_FLICKER_PROBE"] == "1"
     private let born = Date()
-    private var probeTime: String { String(format: "%.2fs", Date().timeIntervalSince(born)) }
+    var probeTime: String { String(format: "%.2fs", Date().timeIntervalSince(born)) }
     #endif
     /// 最后多少行不论位置都画出来
     private static let recentLive = 16
@@ -1685,20 +1696,26 @@ private struct ChatScrollFollow: KLViewModifier {
                 #endif
                 .onScrollGeometryChange(for: ScrollMetrics.self) { geo in
                     var metrics = ScrollMetrics(content: geo.contentSize.height, container: geo.containerSize.height,
-                                                distance: geo.contentSize.height - geo.contentOffset.y - geo.containerSize.height,
+                                                // 离底部还有多远（贴到底是 0，越过底部是负数）：按整块可视区（visibleRect，含上下垫的标题栏、输入区）算。
+                                                // 以前用 containerSize，它在新系统上已经扣掉了上下垫的高度，贴到底时这个数等于顶上标题栏的高（iPhone 上 110），
+                                                // 下面「离底部远了才补滚」的判断几乎总成立、「滑回底部附近」的范围也跟着偏了
+                                                distance: geo.contentSize.height + geo.contentInsets.bottom - geo.contentOffset.y - geo.visibleRect.height,
                                                 bottomInset: geo.contentInsets.bottom,
                                                 visibleTop: geo.visibleRect.minY, visibleHeight: geo.visibleRect.height)
                     #if DEBUG && os(iOS)
                     metrics.contentWidth = geo.contentSize.width
+                    metrics.topInset = geo.contentInsets.top
+                    metrics.offsetY = geo.contentOffset.y
                     metrics.containerWidth = geo.containerSize.width
                     metrics.offsetX = geo.contentOffset.x + geo.contentInsets.leading
                     #endif
                     return metrics
                 } action: { old, new in
                     window.scrolled(top: new.visibleTop, height: new.visibleHeight)
+                    scroll.gap = new.distance
                     #if DEBUG && os(iOS)
                     if RowWindow.flickerProbe, !userScrolling, abs(new.content - old.content) > 1 || abs(new.distance - old.distance) > 1 {
-                        print("[闪烁] 滚动区 内容高 \(Int(old.content))→\(Int(new.content)) 离底 \(Int(old.distance))→\(Int(new.distance)) 宽 \(Int(new.contentWidth))")
+                        print("[闪烁] \(window.probeTime) 滚动区 内容高 \(Int(old.content))→\(Int(new.content)) 离底 \(Int(old.distance))→\(Int(new.distance)) 可视高 \(Int(old.container))→\(Int(new.container)) 底部留白 \(Int(old.bottomInset))→\(Int(new.bottomInset)) 贴底 \(scroll.stick) 宽 \(Int(new.contentWidth)) 可视区 \(Int(new.visibleTop))+\(Int(new.visibleHeight)) 顶部留白 \(Int(new.topInset)) 偏移 \(Int(new.offsetY))")
                     }
                     #endif
                     #if DEBUG && os(iOS)
@@ -1706,15 +1723,24 @@ private struct ChatScrollFollow: KLViewModifier {
                     #endif
                     if userScrolling {
                         // 手指在滑：滑回底部附近就继续贴底，往上翻走了就不贴
-                        scroll.stick = new.distance < 160
+                        scroll.stick = new.distance < 60
                         if scroll.stick, newPill { newPill = false }
                         let far = !scroll.stick && new.distance > ChatView.farUpDistance
                         if far != farUp { farUp = far }
-                    } else if scroll.stick, new.distance > 40, new.content != old.content {
-                        // 兜底：贴着底却离底部远了（系统贴底没接住，比如一下子来了很多内容）才手动滚一次；
-                        // 键盘动画里的每一帧交给上面的 .sizeChanges，别在这里逐帧追
-                        DispatchQueue.main.async { proxy.scrollTo("bottom", anchor: .bottom) }
-                    } else if !userScrolling, new.distance < -new.bottomInset - 40 {
+                    } else if scroll.stick, new.distance > 12,
+                              new.content != old.content || new.visibleHeight != old.visibleHeight || new.bottomInset != old.bottomInset {
+                        // 兜底：贴着底却离底部远了（系统贴底没接住）才手动滚一次。内容高度变了的，正常已在 VerticalOnlyScroll.pinBottom 里当场贴好，
+                        // 这里下一轮再补（这时当场 scrollTo 用的是旧排版，白滚，12-20 真机实测）；只是可视区 / 输入区高度变了的当场滚（等一轮就有一帧停在半路）。
+                        // 不只看内容变高：刚进对话页的那零点几秒里输入区、标题栏还在排（输入区垫的高度 123→206→157、可视区 729→874），
+                        // 系统「一打开就在底部」是按排好之前的尺寸算的，差了一百多点，之后尺寸再变它也不跟——
+                        // 以前要等下一次内容变化才被拽回底部，进会话时整页跳一下（12-20 反馈：「一进来就会跳一下」）。
+                        // 键盘动画里的每一帧照样交给上面的 .sizeChanges：它接住了离底就不超过这个数，这里不会逐帧追
+                        if new.content != old.content {
+                            DispatchQueue.main.async { if scroll.stick, scroll.gap > 12 { proxy.scrollTo("bottom", anchor: .bottom) } }
+                        } else {
+                            proxy.scrollTo("bottom", anchor: .bottom)
+                        }
+                    } else if !userScrolling, new.distance < -40 {
                         // 停在了内容外面（内容一下子变矮：宽度变了重新换行、大段步骤折叠）：系统要等手指碰一下才弹回来，这之前整块空白。
                         // 离得最近的有效位置就是底部
                         DispatchQueue.main.async { proxy.scrollTo("bottom", anchor: .bottom) }
@@ -1738,8 +1764,10 @@ private struct ChatScrollFollow: KLViewModifier {
 /// （有的消息行比屏幕宽零点几点，系统按「内容比可视区宽」开着横向回弹）。SwiftUI 没有「横向永不回弹」的写法，
 /// 这里从内容里往上找到所在的 UIScrollView 直接设；SwiftUI 更新滚动区时可能改回去，每次排版都再设一遍
 struct VerticalOnlyScroll: UIViewRepresentable {
+    /// 对话页的贴底状态：给了就在内容变高、变矮的那一轮排版里直接把位置钉到底（见 Probe.pinBottom）
+    var scroll: ScrollState?
     func makeUIView(context: Context) -> Probe { Probe() }
-    func updateUIView(_ view: Probe, context: Context) { view.lock() }
+    func updateUIView(_ view: Probe, context: Context) { view.state = scroll; view.lock() }
 
     final class Probe: UIView {
         override init(frame: CGRect) {
@@ -1772,15 +1800,44 @@ struct VerticalOnlyScroll: UIViewRepresentable {
             if !scroll.isDirectionalLockEnabled { scroll.isDirectionalLockEnabled = true }
             if watched !== scroll {
                 watched = scroll
-                offsetWatch = scroll.observe(\.contentOffset) { scroll, _ in
-                    MainActor.assumeIsolated { Probe.pinLeft(scroll) }
+                offsetWatch = scroll.observe(\.contentOffset) { [weak self] scroll, _ in
+                    MainActor.assumeIsolated {
+                        Probe.pinLeft(scroll)
+                        // 内容尺寸刚变过：SwiftUI 随后会把位置改回它记着的旧值（真机实测，等于没贴底），当场再钉回去
+                        if let self, CACurrentMediaTime() - self.sizeChangedAt < 0.1 { self.pinBottom(scroll) }
+                    }
+                }
+                sizeWatch = scroll.observe(\.contentSize) { [weak self] scroll, _ in
+                    MainActor.assumeIsolated {
+                        self?.sizeChangedAt = CACurrentMediaTime()
+                        self?.pinBottom(scroll)
+                    }
                 }
             }
             Probe.pinLeft(scroll)
         }
 
+        weak var state: ScrollState?
         private weak var watched: UIScrollView?
         private var offsetWatch: NSKeyValueObservation?
+        private var sizeWatch: NSKeyValueObservation?
+        private var sizeChangedAt: CFTimeInterval = 0
+
+        /// 贴着底、手指没在滑时，内容高度一变（刚打开时在上面补画更早的行、来了新消息、步骤折叠变矮）就在同一轮排版里把位置设到底。
+        /// 系统的「尺寸变化时贴底」（.sizeChanges）在上面插行时不保底部：12-20 用户 iPhone 上刚打开只画 12 行、随即在上面补 3 行，
+        /// 内容高 1551→1894，位置没动，一下子离底 343 点；在 SwiftUI 的尺寸回调里补滚要么晚一帧（先看到停在半路再跳到底，就是「进来跳一下」），
+        /// 要么当场滚却用的还是旧排版、白滚（停在离底 343 点不动，「每次进来都停在上一条消息那里」）。这里是 UIKit 设好新内容尺寸的那一刻，画出来之前
+        @MainActor func pinBottom(_ scroll: UIScrollView) {
+            guard let state, state.stick, !state.userScrolling, !scroll.isTracking, !scroll.isDecelerating else { return }
+            let inset = scroll.adjustedContentInset
+            let bottom = max(-inset.top, scroll.contentSize.height + inset.bottom - scroll.bounds.height)
+            // 离底不到 bottomSlack 的不动：「bottom」那格下面还有 4 点内边距，系统和 scrollTo 停的位置差这几点，都算贴着底，别来回拉
+            guard bottom - scroll.contentOffset.y > ChatView.bottomSlack else { return }
+            #if DEBUG
+            if RowWindow.flickerProbe { print("[闪烁] 贴底 内容高 \(Int(scroll.contentSize.height)) 偏移 \(Int(scroll.contentOffset.y))→\(Int(bottom))") }
+            #endif
+            scroll.contentOffset = CGPoint(x: scroll.contentOffset.x, y: bottom)
+        }
 
         /// 内容不比可视区宽时，横向只能停在最左。10-27 实测的 iPhone（iOS 18）横屏分屏时，最左一块的消息整体往右挪了一个刘海宽、
         /// 右边被裁掉（输入框位置是对的）：转屏时系统临时给滚动区加了左边的安全区、把内容往右推，之后安全区撤了却没推回来——

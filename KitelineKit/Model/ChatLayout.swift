@@ -105,7 +105,7 @@ enum ChatLayout {
     }
 
     static func build(items: [String: ChatItem], results: [String: ChatItem], pending: [PendingSend],
-                      activity: String?, expanded: Set<String>, newSince: Double?) -> [ChatRow] {
+                      activity: String?, expanded: Set<String>, newSince: Double?, baseOffset: [String: Int] = [:]) -> [ChatRow] {
         let toolIds = Set(items.values.compactMap { $0.t == "tool" ? $0.toolId : nil })
         let list = items.values.filter { item in
             if item.t == "result", let toolId = item.toolId, toolIds.contains(toolId) { return false }   // 并进工具那一步
@@ -129,7 +129,21 @@ enum ChatLayout {
             steps = []
         }
 
+        // 记录可能比进度晚到。已发出的占位按发送时的记录位置插入，工具组在这里断开。
+        // 真正排队的消息只在 QueueStrip 里。失败、离线、未确认等需要操作的行留在末尾。
+        let shown = pending.filter { !$0.inQueueStrip }
+        var waiting = shown.filter { $0.state == .sent || $0.state == .sending }[...]
+        var placed: Set<String> = []
         for item in list {
+            while let p = waiting.first {
+                let base = baseOffset[p.id] ?? 0
+                let follows = base > 0 && item.offset > 0 ? item.offset > base : (item.ts ?? 0) > p.at
+                guard follows else { break }
+                flushSteps(live: false)
+                rows.append(.pending(p, first: prevSide != "me"))
+                prevSide = "me"
+                placed.insert(waiting.removeFirst().id)
+            }
             if let ts = item.ts, prevTs == nil || ts - prevTs! > 5 * 60 * 1000 {
                 flushSteps(live: false)
                 rows.append(.separator(id: item.id, text: Format.separator(ts)))
@@ -167,9 +181,9 @@ enum ChatLayout {
         }
         // 最后一组步骤：Claude 还在忙就别折叠
         flushSteps(live: activity.map { $0 != "idle" } ?? false)
-        // 排队的（later）不在对话里画，在输入框上方的排队列表里（QueueStrip）
-        for (index, p) in pending.filter({ !$0.inQueueStrip }).enumerated() {
-            rows.append(.pending(p, first: index == 0 && prevSide != "me"))
+        for p in shown where !placed.contains(p.id) {
+            rows.append(.pending(p, first: prevSide != "me"))
+            prevSide = "me"
         }
         return rows
     }

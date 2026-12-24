@@ -2,6 +2,48 @@
 import AppKit
 import SwiftUI
 
+/// 只在同一来源、同一工作目录复用 Codex 权限。草稿打开后固定当时的值，后台会话变化不能改正在写的草稿。
+@MainActor
+public struct CodexDraftMode: Equatable {
+    public static var defaults = UserDefaults.standard
+    private let sourceId: String
+    private let cwd: String
+    private var chosen = false
+    public var value: String { didSet { chosen = true } }
+
+    public init(sourceId: String, cwd: String) {
+        self.sourceId = sourceId
+        self.cwd = cwd
+        value = ""
+        guard !sourceId.isEmpty, !cwd.isEmpty, cwd != "~" else { return }
+        if let saved = Self.defaults.string(forKey: key) {
+            // 空串表示明确选了「默认模式」，不再从仍开着的旧会话取值。
+            value = CodexMode.all.contains(saved) ? saved : ""
+        } else if let recent = KitelineKit.model?.sessions
+            .filter({ $0.sourceId == sourceId && $0.cwd == cwd && $0.agent == "codex" })
+            .max(by: { ($0.updatedAt ?? 0) < ($1.updatedAt ?? 0) }),
+            recent.canReply, recent.readOnly != true, let mode = recent.agentOptions?.mode, CodexMode.all.contains(mode) {
+            value = mode
+        }
+    }
+
+    private var key: String { "codexDraftMode.\(sourceId.utf8.count).\(sourceId)\(cwd)" }
+
+    public func matches(_ source: String, _ directory: String) -> Bool {
+        source == sourceId && directory == cwd
+    }
+
+    public func allowed(_ modes: [String]?) -> String? {
+        CodexMode.all.contains(value) && (modes ?? CodexMode.all).contains(value) ? value : nil
+    }
+
+    /// 只在用户的选择生效后记住，失败或取消的草稿不改下次默认值。
+    public func remember() {
+        guard chosen, !sourceId.isEmpty, !cwd.isEmpty, cwd != "~", value.isEmpty || CodexMode.all.contains(value) else { return }
+        Self.defaults.set(value, forKey: key)
+    }
+}
+
 // 新会话标签（Mac 主程序 Sources/NewSessionDraft.swift）底部的输入区：和普通对话页的输入区（MacComposer）一样的输入框、
 // ⌘V 粘贴截图（缩略图排在输入框上面）、绿色「发送」，下面一排权限模式、模型和思考等级、目标、终端（11-22 反馈：新建会话要和普通会话交互一样）。
 // 还没有会话，所以选的这些先记在草稿上，发第一句时带过去（后台运行的 Claude Code 当启动参数，见 watcher hosted_launch_flags；
@@ -19,6 +61,8 @@ final class DraftSettings: KLObservable {
         var model: String?
         var effort: String?
         var goal: String?
+        /// Codex 的权限模式（read-only / workspace / auto-review / full-access）；Claude 的在 mode
+        var agentMode: CodexDraftMode?
     }
 
     @Tracked var options: [String: Options] = [:]
@@ -45,14 +89,17 @@ extension KitelineKit {
         let sourceId: String
         let cwd: String
         let agent: String
+        /// 别家 agent 新建时能选的模型、强度、模式（watcher 的 launchable 那一行的 options，JSON）；nil = 只能用默认的
+        let agentOptions: Data?
         let placeholder: String
         let busy: Bool
         let terminal: Bool
         let available: CGFloat
         let onSend: (DraftLaunch) -> Void
 
-        public init(draftKey: String, futureKey: String, sourceId: String, cwd: String, agent: String, placeholder: String,
+        public init(draftKey: String, futureKey: String, sourceId: String, cwd: String, agent: String, agentOptions: Data? = nil, placeholder: String,
                     busy: Bool, terminal: Bool, available: CGFloat, onSend: @escaping (DraftLaunch) -> Void) {
+            self.agentOptions = agentOptions
             self.draftKey = draftKey
             self.futureKey = futureKey
             self.sourceId = sourceId
@@ -68,6 +115,7 @@ extension KitelineKit {
         public var klBody: some View {
             if let model = KitelineKit.model {
                 DraftComposerBody(draftKey: draftKey, futureKey: futureKey, sourceId: sourceId, cwd: cwd, agent: agent,
+                                  agentOptions: agentOptions.flatMap { try? JSONDecoder().decode(AgentOptions.self, from: $0) },
                                   placeholder: placeholder, busy: busy, terminal: terminal, available: available, onSend: onSend)
                     .font(.ui(.body))
                     .tint(Theme.claude)
@@ -76,12 +124,23 @@ extension KitelineKit {
         }
     }
 
+    /// 换了 agent：清掉草稿上选的模式、模型、强度（字和图留着）
+    public static func clearDraftOptions(_ draftKey: String) {
+        DraftSettings.shared.options[draftKey] = nil
+    }
+
     /// 发出去了：清掉草稿上的字、图、选的设置
     public static func clearDraft(_ draftKey: String) {
         guard let model else { return }
         model.setDraft(draftKey, "")
         model.chat(draftKey).attachments = []
         DraftSettings.shared.options[draftKey] = nil
+    }
+
+    public static func rememberDraftMode(_ draftKey: String, sourceId: String, cwd: String, sent: String?) {
+        guard let mode = DraftSettings.shared.options[draftKey]?.agentMode,
+              mode.matches(sourceId, cwd), mode.value == (sent ?? "") else { return }
+        mode.remember()
     }
 
     // 自测用（SelfTest 的 draftfill / draftattach / draftopt / draftsend）：往草稿里写字、加图、选设置，再按草稿现在的样子发
@@ -94,7 +153,9 @@ extension KitelineKit {
             let name = String(option[..<eq]), value = String(option[option.index(after: eq)...])
             var next = DraftSettings.shared.options[draftKey] ?? DraftSettings.Options()
             switch name {
-            case "mode": next.mode = PermissionMode(rawValue: value)
+            case "mode":
+                if next.agentMode != nil { next.agentMode?.value = value }
+                else { next.mode = PermissionMode(rawValue: value) }
             case "model": next.model = value.isEmpty ? nil : value
             case "effort": next.effort = value.isEmpty || value == "auto" ? nil : value
             case "goal": next.goal = value.isEmpty ? nil : value
@@ -114,7 +175,7 @@ extension KitelineKit {
         let options = DraftSettings.shared.options[draftKey] ?? DraftSettings.Options()
         return DraftLaunch(text: (model.drafts[draftKey] ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
                            images: model.chat(draftKey).attachments.map { ($0.name, $0.data) },
-                           mode: options.mode?.rawValue, model: options.model, effort: options.effort, goal: options.goal)
+                           mode: options.agentMode?.allowed(nil) ?? options.mode?.rawValue, model: options.model, effort: options.effort, goal: options.goal)
     }
 
     /// 新会话出来以后：启动时没带上的设置在会话里切（在 VS Code 里开的、老版本电脑端），再发第一句以外要接着发的话（设了目标时，
@@ -152,6 +213,7 @@ private struct DraftComposerBody: KLView {
     let sourceId: String
     let cwd: String
     let agent: String
+    let agentOptions: AgentOptions?
     let placeholder: String
     let busy: Bool
     let terminal: Bool
@@ -201,6 +263,7 @@ private struct DraftComposerBody: KLView {
         }
         .klOnChange(of: futureKey) { _, key in if terminal { model.terminals.pendingCwd[key] = cwd } }
         .klOnChange(of: cwd) { _, value in if terminal { model.terminals.pendingCwd[futureKey] = value } }
+        .klOnChange(of: [agent, sourceId, cwd, draftKey]) { _, _ in seedCodexMode() }
     }
 
     private var composer: some View {
@@ -242,6 +305,9 @@ private struct DraftComposerBody: KLView {
                     modeChip
                     modelChip
                     goalChip
+                } else if let agentOptions {
+                    agentModeChip(agentOptions)
+                    agentModelChip(agentOptions)
                 } else {
                     HStack(spacing: 5) {
                         AgentGlyph(agent, size: 12)
@@ -285,6 +351,79 @@ private struct DraftComposerBody: KLView {
         }
         .klMenuButtonStyle().buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
         .help(mode?.detail ?? L("权限模式：新会话开出来时用的模式"))
+    }
+
+    /// Codex 的权限模式四档（同它的 /permissions）
+    private func agentModeChip(_ choices: AgentOptions) -> some View {
+        let mode = selectedMode(choices)
+        return Menu {
+            ForEach(choices.modes ?? CodexMode.all, id: \.self) { item in
+                Button { update { $0.agentMode?.value = item } } label: {
+                    if item == mode { Label(CodexMode.title(item), systemImage: "checkmark") } else { Text(CodexMode.title(item)) }
+                }
+                .help(CodexMode.detail(item))
+            }
+            Divider()
+            Button { update { $0.agentMode?.value = "" } } label: {
+                if mode == nil { Label(L("照 Codex 的默认设置"), systemImage: "checkmark") } else { Text(L("照 Codex 的默认设置")) }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: CodexMode.symbol(mode)).font(.app(size: 11, weight: .semibold))
+                Text(mode.map { CodexMode.title($0) } ?? L("默认模式")).font(.chip).lineLimit(1)
+            }
+            .foregroundStyle(.primary.opacity(0.75))
+            .chipFace(height: chipHeight)
+        }
+        .klMenuButtonStyle().buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+        .help(mode.map { CodexMode.detail($0) } ?? L("权限模式：新会话开出来时用的模式"))
+    }
+
+    /// Codex 的模型（它缓存的列表）和所选模型支持的思考强度
+    private func agentModelChip(_ choices: AgentOptions) -> some View {
+        // 只认这家的模型、它支持的强度：别家选过的（同一个草稿先选了 Claude 再换 Codex）不显示
+        let current = agentModel(choices)
+        let levels = choices.efforts(of: current ?? choices.models?.first?.id)
+        let effort = options.effort.flatMap { levels.contains($0) ? $0 : nil }
+        return Menu {
+            Section(L("模型")) {
+                ForEach(choices.models ?? []) { item in
+                    Button {
+                        update {
+                            $0.model = item.id
+                            if let level = $0.effort, !choices.efforts(of: item.id).contains(level) { $0.effort = nil }
+                        }
+                    } label: {
+                        if item.id == current { Label(item.name, systemImage: "checkmark") } else { Text(item.name) }
+                    }
+                }
+                Button { update { $0.model = nil } } label: {
+                    if current == nil { Label(L("默认模型"), systemImage: "checkmark") } else { Text(L("默认模型")) }
+                }
+            }
+            Section(L("思考强度")) {
+                ForEach([nil] + levels.map { Optional($0) }, id: \.self) { level in
+                    let name = level.map { EffortLevel.name($0) } ?? L("默认")
+                    Button { update { $0.effort = level } } label: {
+                        if effort == level { Label(name, systemImage: "checkmark") } else { Text(name) }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(current.map { choices.name(of: $0) } ?? L("默认模型")).foregroundStyle(.primary.opacity(0.75))
+                if let effort { Text(EffortLevel.name(effort)).foregroundStyle(.secondary) }
+            }
+            .font(.chip).lineLimit(1)
+            .chipFace(height: chipHeight)
+        }
+        .klMenuButtonStyle().buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+        .help(L("模型和思考强度：新会话开出来时用的"))
+    }
+
+    /// 选的模型在这家的列表里才算
+    private func agentModel(_ choices: AgentOptions) -> String? {
+        options.model.flatMap { id in choices.models?.contains { $0.id == id } == true ? id : nil }
     }
 
     private var modelChip: some View {
@@ -420,8 +559,19 @@ private struct DraftComposerBody: KLView {
         settings.options[draftKey] = next
     }
 
+    private func seedCodexMode() {
+        guard agent == "codex", options.agentMode?.matches(sourceId, cwd) != true else { return }
+        update { $0.agentMode = CodexDraftMode(sourceId: sourceId, cwd: cwd) }
+    }
+
+    private func selectedMode(_ choices: AgentOptions) -> String? {
+        guard agent == "codex", let mode = options.agentMode, mode.matches(sourceId, cwd) else { return nil }
+        return mode.allowed(choices.modes)
+    }
+
     /// 第一次打开：照这个项目（没有就这台电脑）最近一个 Claude Code 会话的模式、模型、思考等级，和接着在那边开一个一样
     private func seed() {
+        seedCodexMode()
         guard settings.options[draftKey] == nil, isClaude else { return }
         let claude = model.sessions.filter { $0.sourceId == sourceId && $0.agent == Agents.defaultID }
             .sorted { ($0.updatedAt ?? 0) > ($1.updatedAt ?? 0) }
@@ -436,6 +586,14 @@ private struct DraftComposerBody: KLView {
         guard !busy else { return }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !chat.attachments.isEmpty || options.goal != nil else { return }
+        if !isClaude, agentOptions != nil {
+            // Codex：模式是它自己的四档，模型、强度照选的，没有目标
+            onSend(DraftLaunch(text: text, images: chat.attachments.map { ($0.name, $0.data) },
+                               mode: agentOptions.flatMap { selectedMode($0) }, model: agentOptions.flatMap { agentModel($0) },
+                               effort: agentOptions.flatMap { choices in options.effort.flatMap { choices.efforts(of: agentModel(choices) ?? choices.models?.first?.id).contains($0) ? $0 : nil } },
+                               goal: nil))
+            return
+        }
         let opts = isClaude ? options : DraftSettings.Options()
         onSend(DraftLaunch(text: text, images: chat.attachments.map { ($0.name, $0.data) },
                            mode: opts.mode?.rawValue, model: opts.model, effort: opts.effort, goal: opts.goal))

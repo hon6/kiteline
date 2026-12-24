@@ -2844,7 +2844,7 @@ final class MobileServer {
                 // 别家 agent 已经结束的会话：用它插件的启动配方在后台接着这段对话（没有 VS Code 那条路）
                 if let agent = meta["agent"] as? String, !agent.isEmpty, agent != "claude-code" {
                     MobileServer.startAgent(sourceConfig, cwd: cwd, prompt: prompt, submit: submit, sessionId: target.sessionId,
-                                            agent: agent, accepted: reply.accepted,
+                                            agent: agent, launch: options.isEmpty ? nil : options, accepted: reply.accepted,
                                             completion: { outcome in release(); reply.finished(outcome) })
                     return
                 }
@@ -2862,9 +2862,11 @@ final class MobileServer {
     static func launchOptions(_ raw: Any?) -> [String: String] {
         guard let raw = raw as? [String: Any] else { return [:] }
         var out: [String: String] = [:]
-        if let mode = raw["mode"] as? String, ["default", "acceptEdits", "plan", "auto"].contains(mode) { out["mode"] = mode }
+        // 模式：Claude 的四档 + Codex 的四档（read-only / workspace / auto-review / full-access）；强度各家写法不一，只核对字样，
+        // 认不认由 watcher 按 agent 定（hosted_launch_flags 只收 Claude 的，codex_launch_flags 收 Codex 的）
+        if let mode = raw["mode"] as? String, ["default", "acceptEdits", "plan", "auto", "read-only", "workspace", "auto-review", "full-access"].contains(mode) { out["mode"] = mode }
         if let model = raw["model"] as? String, model.range(of: #"^[A-Za-z0-9._\-\[\]]{1,80}$"#, options: .regularExpression) != nil { out["model"] = model }
-        if let effort = raw["effort"] as? String, ["low", "medium", "high", "xhigh", "max"].contains(effort) { out["effort"] = effort }
+        if let effort = raw["effort"] as? String, effort.range(of: #"^[a-z]{1,20}$"#, options: .regularExpression) != nil, effort != "auto" { out["effort"] = effort }
         return out
     }
 
@@ -2905,7 +2907,7 @@ final class MobileServer {
 
     /// 在后台运行别家命令行 agent（新任务选了它，或接着它已经结束的会话）：起不来直接报原因
     static func startAgent(_ source: SourceConfig, cwd: String, prompt: String, submit: Bool, sessionId: String?, agent: String,
-                           accepted: @escaping (NewSession.Outcome) -> Void, completion: @escaping (NewSession.Outcome) -> Void) {
+                           launch: [String: String]? = nil, accepted: @escaping (NewSession.Outcome) -> Void, completion: @escaping (NewSession.Outcome) -> Void) {
         // 「插件 id:变体」= 桌面应用经界面新建（如 codebuddy:workbuddy）：插件回动作单（打开它自己的深链接、按回车），这台 Mac 执行
         if agent.contains(":") {
             guard let connection = AppState.shared.source(withId: source.id), connection.state.isLive else {
@@ -2932,7 +2934,7 @@ final class MobileServer {
             return
         }
         Hosted.start(source: source, cwd: cwd, prompt: prompt, submit: submit, sessionId: sessionId, agent: agent,
-                     accepted: accepted) { result in
+                     launch: launch, accepted: accepted) { result in
             switch result {
             case .success(let outcome):
                 completion(outcome)
@@ -3006,7 +3008,17 @@ final class MobileServer {
         }
         let text = body["text"] as? String ?? ""
         let attachments = MobileServer.attachments(in: body)
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty else {
+        var forkId: String?
+        if let key = body["codexFork"] as? String {
+            guard body["agent"] as? String == "codex", let record = AppState.shared.store.record(withKey: key),
+                  record.sourceId == sourceId, record.snapshot.cwd == cwd, record.snapshot.capsPayload.contains("codex-fork"),
+                  text.isEmpty, attachments.isEmpty, body["worktree"] as? Bool != true else {
+                respond(.error("此 Codex 会话暂时无法创建后台副本，请等当前任务结束后重试", status: 409)); return
+            }
+            forkId = record.snapshot.sessionId
+        }
+        let fork = forkId
+        guard fork != nil || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty else {
             respond(.error("请先填写任务内容", status: 400)); return
         }
         let submit = body["submit"] as? Bool ?? config.submitOnSend
@@ -3025,7 +3037,7 @@ final class MobileServer {
                 let agent = (body["agent"] as? String).flatMap { $0.isEmpty || $0 == "claude-code" ? nil : $0 }
                 // launch：手机新会话页选好的权限模式、模型、思考等级（{mode, model, effort}）。后台运行时当 claude 的启动参数带上，
                 // 并预先定好会话编号回给手机（sessionId）：新会话是这个编号 = 已经带上了；不是（改在 VS Code 里开了）手机等会话出来再切
-                let options = MobileServer.launchOptions(body["launch"])
+                let options = fork.map { ["fork": $0] } ?? MobileServer.launchOptions(body["launch"])
                 let preId: String? = agent == nil && !options.isEmpty && Hosted.wanted(sourceConfig)
                     && connection.hostFeatures.contains("hosted_opts") ? UUID().uuidString.lowercased() : nil
                 func launch(_ cwd: String, _ prompt: String, _ branch: String?) {
@@ -3044,7 +3056,7 @@ final class MobileServer {
                         return
                     }
                     MobileServer.startAgent(sourceConfig, cwd: cwd, prompt: prompt, submit: submit, sessionId: nil, agent: agent,
-                                            accepted: reply.accepted, completion: reply.finished)
+                                            launch: options.isEmpty ? nil : options, accepted: reply.accepted, completion: reply.finished)
                 }
                 guard body["worktree"] as? Bool == true else { launch(cwd, prompt, nil); return }
                 Worktree.prepare(connection, cwd: cwd, prompt: prompt) { prepared in

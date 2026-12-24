@@ -58,6 +58,7 @@ enum NewDraftKey {
     /// 装到分屏上（启动时一次）
     @MainActor
     static func install() {
+        CodexDraftMode.defaults = AppConfig.defaults
         KitelineKit.newSessionDraft = { previous in context(previous: previous).map(make) }
         KitelineKit.newSessionDraftLabel = { key in parse(key).map(label) ?? L("新会话") }
         KitelineKit.newSessionDraftView = { key in AnyView(NewSessionDraftView(key: key)) }
@@ -114,7 +115,8 @@ final class NewDrafts: ObservableObject {
                               (placed ? "已接到草稿标签上" : "没找到草稿标签（关掉了？），没显示"))
                     drafts.waiting.remove(key)
                     if KitelineKit.panes.focused == fresh.id { model.selection = fresh.id }
-                    let carried = fresh.id == expected
+                    // 别家 agent（Codex）的模型、强度、模式已经当启动参数带上了，不用再在会话里切
+                    let carried = fresh.id == expected || place.agent != Agents.defaultID
                     KitelineKit.afterDraftStart(key: fresh.id, carried: carried, mode: draft.mode, modelId: draft.model,
                                             effort: draft.effort, followUp: followUp)
                     return
@@ -145,7 +147,7 @@ struct NewSessionDraftView: KLView {
     var inline: AnyView? = nil
     @ObservedObject private var model = KitelineModel.shared
     @ObservedObject private var projects = ProjectsModel.shared
-    @State private var place: NewDraftKey.Place?
+    @State private var selection: NewDraftKey.Place?
     /// 整页多高（终端面板最高占到它的八成五，同会话页）
     @State private var height: CGFloat = 600
     @ObservedObject private var drafts = NewDrafts.shared
@@ -234,11 +236,37 @@ struct NewSessionDraftView: KLView {
         }
     }
 
+    /// 旧挂载上还有会话时，项目列表会保留它。新建只列存在的目录，每台电脑优先保留当前目录。
+    static func destinations(_ group: [ProjectItem], current: String) -> [ProjectItem] {
+        var result: [ProjectItem] = []
+        for item in group where item.exists {
+            if let index = result.firstIndex(where: { $0.sourceId == item.sourceId }) {
+                if item.cwd == current { result[index] = item }
+            } else {
+                result.append(item)
+            }
+        }
+        return result
+    }
+
+    private var place: NewDraftKey.Place? {
+        get {
+            guard var current = selection else { return nil }
+            let id = current.sourceId + "\n" + current.cwd
+            if projects.project(id)?.exists == false,
+               let replacement = projects.members(id).first(where: { $0.sourceId == current.sourceId && $0.exists }) {
+                current.cwd = replacement.cwd
+            }
+            return current
+        }
+        nonmutating set { selection = newValue }
+    }
+
     @ViewBuilder
     private func pickerMenus(_ place: NewDraftKey.Place, fixed: Bool) -> some View {
-        let groups = projects.groupedShown
+        let groups = projects.groupedShown.map { Self.destinations($0, current: place.cwd) }.filter { !$0.isEmpty }
         let current = projects.groups.first { group in group.contains { $0.sourceId == place.sourceId && $0.cwd == place.cwd } }
-        let devices = current ?? []
+        let devices = Self.destinations(current ?? [], current: place.cwd)
         let sourceName = model.sources.first { $0.id == place.sourceId }?.name ?? place.sourceId
         Menu {
             ForEach(groups, id: \.first!.id) { group in
@@ -252,7 +280,7 @@ struct NewSessionDraftView: KLView {
         .klMenuButtonStyle().buttonStyle(.plain).menuIndicator(.hidden).fixedSize(horizontal: fixed, vertical: true)
         .help(place.cwd)
         Menu {
-            if devices.count > 1 {
+            if devices.count > 1 || devices.first?.sourceId != place.sourceId {
                 ForEach(devices) { member in
                     Button(member.sourceName) { self.place = .init(sourceId: member.sourceId, cwd: member.cwd, agent: place.agent) }
                 }
@@ -267,6 +295,10 @@ struct NewSessionDraftView: KLView {
                 Button(agent.label) {
                     if let reason = agent.reason { message = reason; return }
                     message = nil
+                    if agent.id != place.agent {
+                        // 换了 agent：之前选的模式、模型、强度是上一家的（Claude 的模型名带到 Codex 上，12-22 用户），清掉
+                        KitelineKit.clearDraftOptions(key)
+                    }
                     self.place = .init(sourceId: place.sourceId, cwd: place.cwd, agent: agent.id)
                 }
             }
@@ -340,7 +372,7 @@ struct NewSessionDraftView: KLView {
     /// 输入区和普通会话页一样（KitelineKit.DraftComposer，同 MacComposer）：⌘V 粘贴截图、回车发送，下面一排权限模式、模型和思考等级、目标、终端
     private func composer(_ place: NewDraftKey.Place, available: CGFloat) -> some View {
         KitelineKit.DraftComposer(draftKey: key, futureKey: place.sourceId + "#" + futureSessionId, sourceId: place.sourceId, cwd: place.cwd,
-                              agent: place.agent,
+                              agent: place.agent, agentOptions: agents(place.sourceId).first { $0.id == place.agent }?.options,
                               placeholder: L("请描述需要 %@ 在「%@」中完成的任务", Agents.info(place.agent).name, (place.cwd as NSString).lastPathComponent),
                               busy: sending || waiting, terminal: preassigned(place), available: available, onSend: send)
     }
@@ -382,18 +414,23 @@ struct NewSessionDraftView: KLView {
         let finish: (NewSession.Outcome) -> Void = { outcome in
             sending = false
             guard outcome.ok else { message = outcome.message; return }
+            if place.agent == "codex" {
+                KitelineKit.rememberDraftMode(key, sourceId: place.sourceId, cwd: place.cwd, sent: draft.mode)
+            }
             KitelineKit.clearDraft(key)
             NewDrafts.shared.waiting.insert(key)
             NewDrafts.adopt(key: key, place: place, before: before, sentAt: sentAt, preId: preId, followUp: followUp, draft: draft)
         }
+        var options: [String: String] = [:]
+        if let mode = draft.mode { options["mode"] = mode }
+        if let model = draft.model { options["model"] = model }
+        if let effort = draft.effort { options["effort"] = effort }
         if place.agent == Agents.defaultID {
-            var options: [String: String] = [:]
-            if let mode = draft.mode { options["mode"] = mode }
-            if let model = draft.model { options["model"] = model }
-            if let effort = draft.effort { options["effort"] = effort }
             NewSession.start(source: source, cwd: place.cwd, prompt: prompt, submit: true, launch: options, newSessionId: preId, completion: finish)
         } else {
-            MobileServer.startAgent(source, cwd: place.cwd, prompt: prompt, submit: true, sessionId: nil, agent: place.agent, accepted: { _ in }) { outcome in
+            // Codex 这类：新会话页选的模型、强度、模式当它的启动参数带上（watcher 的 codex_launch_flags；不认的 agent 不带）
+            MobileServer.startAgent(source, cwd: place.cwd, prompt: prompt, submit: true, sessionId: nil, agent: place.agent,
+                                    launch: options.isEmpty ? nil : options, accepted: { _ in }) { outcome in
                 DispatchQueue.main.async { finish(outcome) }
             }
         }

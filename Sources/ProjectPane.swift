@@ -168,7 +168,7 @@ struct SidebarProjectRow: KLView {
                 HStack(spacing: 4) {
                     Image(systemName: kind == .ssh ? "server.rack" : (kind == .kiteline ? "desktopcomputer" : "laptopcomputer"))
                     // 几台设备上都有：写设备名（「本机 · 虚拟机」），路径各不相同就不写了；只有一台：设备 · 路径
-                    Text(all.count > 1 ? all.map(\.sourceName).joined(separator: " · ") : "\(project.sourceName) · \(Format.shortPath(project.cwd))")
+                    Text(all.count > 1 ? ProjectsModel.deviceNames(all) : "\(project.sourceName) · \(Format.shortPath(project.cwd))")
                         .lineLimit(1).truncationMode(.middle)
                 }
                 .font(.app(size: SideMetric.Text.meta))
@@ -375,7 +375,7 @@ struct ProjectPaneView: KLView {
         let project = projects.project(id)
         let members = projects.members(id)
         let name = project?.name ?? (place.cwd as NSString).lastPathComponent
-        let source = members.count > 1 ? members.map(\.sourceName).joined(separator: " · ")
+        let source = members.count > 1 ? ProjectsModel.deviceNames(members)
             : project?.sourceName ?? model.sources.first { $0.id == place.sourceId }?.name ?? ""
         let state: Activity = live.contains { $0.activity == .waiting } ? .waiting
             : live.contains { $0.activity == .busy } ? .busy : live.isEmpty ? .unknown : .idle
@@ -682,6 +682,7 @@ struct OpenProjectSheet: KLView {
                             .textSelection(.enabled)
                         Spacer(minLength: 6)
                         Button(path.isEmpty ? L("选择…") : L("更换…")) { browse() }.tarsButton()
+                            .disabled(opening || source == nil || browsing != nil)
                     }
                 }
                 KLGridRow(alignment: .top) {
@@ -737,8 +738,6 @@ struct OpenProjectSheet: KLView {
             let live = targets
             sourceId = (live.first { $0.id == listSource } ?? live.first { $0.kind == .local } ?? live.first)?.id ?? ""
             askAgents()
-            // 少点一下：面板一开就让你选文件夹（测试实例不自动弹，系统的选文件夹框会出现在用户屏幕上）
-            if !AppConfig.isolated { DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { if path.isEmpty, browsing == nil { browse() } } }
         }
         .klOnChange(of: sourceId) { old, _ in
             if !old.isEmpty { path = "" }   // 换了电脑：原来选的文件夹不在这台上

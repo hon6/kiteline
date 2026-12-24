@@ -67,6 +67,12 @@ public enum KitelineKit {
         let next = AppModel(mac: PairedMac(name: L("本机"), addresses: [baseURL], token: token, caCertificate: nil, remote: nil), embedded: true)
         model = next
         next.start()
+        // 菜单「带着内容新开会话」要列各台电脑上的 agent：先取一次，不然头一回打开菜单时没有这一项（打开菜单时会再更新）。
+        // 等几秒：刚连上时远端来源还没接好
+        Task {
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            await next.groups.loadAgents(next.api)
+        }
     }
 
     /// 标题栏上的按钮
