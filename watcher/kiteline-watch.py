@@ -129,7 +129,7 @@ from urllib.request import pathname2url
 
 PROTOCOL = 2
 WATCHER_VERSION = "2.38.23"
-FEATURES = ["agent_setup", "rpc", "entries", "history", "media", "put_file", "tmux", "outbox", "git", "tests", "usage", "digest", "projects", "history_any", "search", "usage_report", "files", "worktree", "project_overview", "agents", "sys", "peers", "plugins", "skills", "machine_info", "todos", "todo_asks", "get_file", "fs", "repo", "limits", "term", "stage", "groups", "goal", "dirs", "brag", "bridge_bid", "term_run", "live", "bridge_wait", "landed", "file_cards", "finds", "folder", "git_enable", "snapdelta"]
+FEATURES = ["mode_prompt", "agent_setup", "rpc", "entries", "history", "media", "put_file", "tmux", "outbox", "git", "tests", "usage", "digest", "projects", "history_any", "search", "usage_report", "files", "worktree", "project_overview", "agents", "sys", "peers", "plugins", "skills", "machine_info", "todos", "todo_asks", "get_file", "fs", "repo", "limits", "term", "stage", "groups", "goal", "dirs", "brag", "bridge_bid", "term_run", "live", "bridge_wait", "landed", "file_cards", "finds", "folder", "git_enable", "snapdelta"]
 TICK_SECONDS = 1.0
 TAIL_TICK = 0.2   # 一轮之间多久看一次对话记录有没有新行（见 Watcher.pump_tails）
 HEARTBEAT_SECONDS = 10.0
@@ -15848,13 +15848,14 @@ def codex_tool(name, args):
         return "TodoWrite", {"todos": todos}
     if name == "view_image":
         return "Read", {"file_path": args.get("path") or ""}
-    if name == "request_user_input":
+    if name in ("request_user_input", "request_user_input_async"):
         questions = []
         for item in args.get("questions") or []:
             if isinstance(item, dict):
-                questions.append({"question": item.get("question") or "", "header": item.get("header") or "",
-                                  "options": [{"label": o.get("label") or "", "description": o.get("description") or ""}
-                                              for o in (item.get("options") or []) if isinstance(o, dict)],
+                questions.append({"question": item.get("question") or item.get("title") or "", "header": item.get("header") or "",
+                                  "options": [{"label": o, "description": ""} if isinstance(o, str) else
+                                              {"label": o.get("label") or "", "description": o.get("description") or ""}
+                                              for o in (item.get("options") or []) if isinstance(o, (str, dict))],
                                   "multiSelect": False})
         return "AskUserQuestion", {"questions": questions}
     if name in ("web_search", "web_search_preview"):
@@ -15963,10 +15964,10 @@ def codex_goal_event(text):
     return None
 
 
-def _codex_texts(value):
+def _codex_texts(value, user=False):
     """item_completed 里各种写法的文字（字符串 / [{"type": "text"|"Text", "text"}] / [字符串]）→ 一段"""
     if isinstance(value, str):
-        return value
+        return _codex_question_reply(value.strip()) if user else value
     if isinstance(value, list):
         parts = []
         for part in value:
@@ -15974,8 +15975,27 @@ def _codex_texts(value):
                 parts.append(part)
             elif isinstance(part, dict) and isinstance(part.get("text"), str):
                 parts.append(part["text"])
-        return "\n\n".join(p for p in parts if p)
+        return "\n\n".join(_codex_question_reply(p.strip()) if user else p for p in parts if p)
     return ""
+
+
+def _codex_question_reply(text):
+    """只展开完整的异步问答信封。引用标签的普通消息或格式未知的记录保留原文。"""
+    start, end = "<send_user_message_question_reply>", "</send_user_message_question_reply>"
+    if not text.startswith(start) or not text.endswith(end):
+        return text
+    try:
+        rows = json.loads(text[len(start):-len(end)])
+    except (ValueError, RecursionError):
+        return text
+    if not isinstance(rows, list) or not rows:
+        return text
+    pairs = []
+    for row in rows:
+        if not isinstance(row, dict) or not all(isinstance(row.get(k), str) for k in ("question", "answer")):
+            return text
+        pairs.append("%d. %s\n→ %s" % (len(pairs) + 1, row["question"].strip(), row["answer"].strip()))
+    return "\n\n".join(pairs)
 
 
 def _codex_attachments(text):
@@ -16005,7 +16025,7 @@ def codex_completed_items(item, base, items):
     和 response_item 重复的那份由 codex_dedup_normalizer 按「文件里先出现的为准」去掉"""
     kind = item.get("type")
     if kind == "UserMessage":
-        text, attached = _codex_attachments(_codex_texts(item.get("content")).strip())
+        text, attached = _codex_attachments(_codex_texts(item.get("content"), user=True).strip())
         if not text and not attached:
             return []
         text, truncated = clip(text, USER_TEXT_MAX)
@@ -16285,7 +16305,7 @@ def normalize_codex_line(offset, entry):
                         continue   # 给模型看的中断说明；同一次中断还有 turn_aborted 事件，那条记成「已中断」
                     if text.startswith("# AGENTS.md instructions"):
                         continue
-                    texts.append(text)
+                    texts.append(_codex_question_reply(text))
                 elif block.get("type") == "input_image":
                     url = block.get("image_url") if isinstance(block.get("image_url"), str) else ""
                     mime = url[5:url.find(";")] if url.startswith("data:") and ";" in url else "image/png"
@@ -16501,7 +16521,7 @@ class CodexLink:
 
     def setup(self):
         self.call("initialize", {"clientInfo": {"name": "kiteline", "title": "Kiteline", "version": WATCHER_VERSION},
-                                 "capabilities": {"optOutNotificationMethods": CODEX_QUIET}}, timeout=10)
+                                 "capabilities": {"experimentalApi": True, "optOutNotificationMethods": CODEX_QUIET}}, timeout=10)
         self.notify("initialized")
         cursor = None
         while True:
@@ -17382,7 +17402,14 @@ def _codex_marks(data):
     return started, ended
 
 
-def _codex_scan_back(path, size):
+def codex_turn_mark(path):
+    try:
+        return _codex_scan_back(path, os.path.getsize(path), mark=True)
+    except OSError:
+        return None
+
+
+def _codex_scan_back(path, size, mark=False):
     """从尾部往前一块块找最后一个开始 / 结束记号：跨块保留重叠，区分还没结束、被中断和正常结束"""
     step, end = 4 * 1024 * 1024, size
     try:
@@ -17392,6 +17419,8 @@ def _codex_scan_back(path, size):
                 handle.seek(begin)
                 data = handle.read(end - begin + 64)
                 started, ended = _codex_marks(data)
+                if mark and (started >= 0 or ended >= 0):
+                    return (begin + started, os.fstat(handle.fileno()).st_ino) if started > ended else None
                 if started > ended:
                     return "open"
                 if ended >= 0:
@@ -17399,7 +17428,7 @@ def _codex_scan_back(path, size):
                 end = begin
     except OSError:
         return None
-    return "done"
+    return None if mark else "done"
 
 
 # 只读兜底的会话没有审批请求可看（请求只在 Codex 进程的内存里），但「在等你批准」很要紧：不标出来手机只显示「正在工作」、
@@ -22017,9 +22046,75 @@ class CodexPlugin(AgentPlugin):
                 return "hosted:%s" % entry["id"]
         return None
 
-    def tune(self, sid, kind, value):
+    def mode_turn(self, snap):
+        """记住用户点开的这一轮，旧卡片不能中断下一轮。"""
+        sid = snap["sessionId"]
+        pane = self._terminal(sid)
+        if pane:
+            path = snap.get("transcriptPath")
+            return pane, codex_turn_mark(path) if path else None
+        with self.daemon.lock:
+            if sid not in self.daemon.threads:
+                raise RuntimeError("这个会话请在 Codex 中切换权限模式")
+        self.daemon.ensure_subscribed(sid)
+        return None, self.daemon.active_turn(sid)
+
+    def switch_now(self, snap, mode, original):
+        """Codex 的设置只影响下一轮。确认中断的是同一轮、且已经中断，才能继续。"""
+        sid = snap["sessionId"]
+        self._writable(sid, True)
+        pane, turn = self.mode_turn(snap)
+        if (pane, turn) != original or not turn:
+            raise RuntimeError("当前轮次已变化，请重新选择权限模式")
+        if pane:
+            path = snap["transcriptPath"]
+            screen = term_screen(pane, fresh=True)
+            if not screen or codex_console_approval(screen) or "esc to cancel" in screen.lower():
+                raise RuntimeError("请先在电脑上检查 Codex 当前的提示")
+            term_keys(pane, "Escape")
+        else:
+            with self.daemon.lock:
+                flags = ((self.daemon.threads.get(sid) or {}).get("status") or {}).get("activeFlags") or []
+                if self.daemon.pending.get(sid) or set(flags).intersection(("waitingOnApproval", "waitingOnUserInput")):
+                    raise RuntimeError("请先处理当前确认请求，再切换权限模式")
+            self.daemon.call("turn/interrupt", {"threadId": sid, "turnId": turn}, timeout=5)
+        deadline = time.monotonic() + 8
+        while True:
+            if pane:
+                state = codex_rollout_turn_state(path)
+                if state != "open":
+                    interrupted = state == "aborted"
+                    break
+            else:
+                page = self.daemon.call("thread/turns/list", {"threadId": sid, "limit": 1, "sortDirection": "desc"}, timeout=3)
+                last = next(iter(page.get("data") or []), {})
+                if last.get("id") != turn or last.get("status") != "inProgress":
+                    interrupted = last.get("id") == turn and last.get("status") == "interrupted"
+                    break
+            if time.monotonic() >= deadline:
+                raise RuntimeError("未确认本轮已中断，未切换权限模式")
+            time.sleep(0.2)
+        if not interrupted or self._terminal(sid) != pane:
+            raise RuntimeError("当前轮次已变化，未切换权限模式")
+        self.tune(sid, "mode", mode, restarting=True)
+        if pane:
+            if self._terminal(sid) != pane or codex_rollout_turn_state(path) != "aborted":
+                raise RuntimeError("权限模式已切换，会话已变化，请检查后手动继续")
+            screen = term_screen(pane, fresh=True)
+            if not screen or codex_console_approval(screen) or "esc to cancel" in screen.lower():
+                raise RuntimeError("权限模式已切换，请在电脑上检查后继续")
+            _codex_type(pane, "继续")
+        else:
+            extra = self.overrides[sid]
+            self.daemon.call("turn/start", dict(codex_turn_overrides(extra), threadId=sid,
+                                               input=[{"type": "text", "text": "继续"}]), timeout=6)
+            extra.pop("_turn", None)
+            _codex_overrides_save(self.overrides)
+        return "已切换权限模式并继续"
+
+    def tune(self, sid, kind, value, restarting=False):
         """切模型（/model）、思考强度（/effort）、权限模式（/permissions）。Kiteline 终端里的替用户打 Codex 的命令；
-        共享后台服务里的记下来，下一条从 Kiteline 发的消息带上"""
+        共享后台服务的权限模式直接更新，旧版等下一条从 Kiteline 发的消息带上"""
         current = dict(self.tuning.get(sid) or {})
         current.update({k: v for k, v in (self.overrides.get(sid) or {}).items() if k in ("model", "effort", "mode")})
         pane = self._terminal(sid)
@@ -22028,11 +22123,22 @@ class CodexPlugin(AgentPlugin):
         if not pane and (not in_daemon or self.ipc.owns(sid)):
             raise RuntimeError("这个 Codex 会话不能从 Kiteline 切换模型、思考强度和模式，请在 Codex 中操作")
         message = codex_tui_setting(pane, kind, value, current) if pane else "已记下，下一条消息起生效"
+        applied = False
+        if not pane and kind == "mode" and not restarting:
+            # 0.162 的 thread/settings/update 要求初始化时声明 experimentalApi。
+            # 直接改会话，下一轮即使从电脑发起也用新权限。只有旧服务缺接口时才回退。
+            try:
+                self.daemon.ensure_subscribed(sid)
+                self.daemon.call("thread/settings/update", dict(CODEX_MODE_TURN[value], threadId=sid), timeout=5)
+                message, applied = "已切换", True
+            except RuntimeError as exc:
+                if not any(tag in str(exc).lower() for tag in ("method not found", "unknown method", "experimentalapi", "unsupported method")):
+                    raise
         pending = self.overrides.get(sid)
         if not pending or (pending.get("_base") != self.tuning.get(sid) and not pending.get("_turn")):
             pending = self.overrides[sid] = {"_base": dict(self.tuning.get(sid) or {})}
         pending["_at"] = time.time()
-        if not pane:
+        if not pane and not applied:
             pending["_turn"] = True
         if kind == "model":
             pending["model"] = value
@@ -34761,9 +34867,116 @@ class AgentQueue:
         return reply
 
 
+# 模式选择使用旧客户端的 pendingOptions。只在发给客户端的副本上显示 waiting；
+# 实际会话仍在运行，排队、目标、审批判定都看真实快照。
+_MODE_LABELS = {"read-only": "只读", "workspace": "需要批准", "auto-review": "自动批准", "full-access": "完全访问",
+                "default": "手动", "acceptEdits": "自动接受编辑", "plan": "计划", "auto": "自动"}
+_CLAUDE_MODES = ("default", "acceptEdits", "plan", "auto")
+_MODE_KEY = "kl-mode-"
+
+
+class ModeSwitches:
+    def __init__(self, watcher):
+        self.watcher = watcher
+        self.pending = {}
+
+    @staticmethod
+    def identity(snap):
+        return tuple(snap.get(k) for k in ("agent", "cwd", "startedAt", "pid", "hosted", "transcriptPath"))
+
+    @staticmethod
+    def current(snap):
+        if (snap.get("agent") or "claude-code") == "claude-code":
+            return (snap.get("effort") or {}).get("mode") or "default"
+        return (snap.get("agentOptions") or {}).get("mode")
+
+    def request(self, snap, target):
+        sid = snap["sessionId"]
+        if snap.get("readOnly") or snap.get("activity") == "waiting":
+            raise RuntimeError("请先处理当前确认请求，再切换权限模式")
+        self.pending.pop(sid, None)
+        if snap.get("activity") != "busy" or self.current(snap) == target:
+            return None
+        turn = self.watcher.plugins.get("codex").mode_turn(snap) if snap.get("agent") == "codex" else None
+        self.pending[sid] = {"turn": turn, "id": _MODE_KEY + uuid.uuid4().hex, "target": target, "identity": self.identity(snap),
+                             "from": self.current(snap), "expires": time.monotonic() + 180}
+        # /api/send 和 /api/key 一旦成功旧客户端就显示已切换，尚未选择时让它撤回本地预选。
+        return {"ok": False, "error": "请在会话中选择权限模式的切换时间"}
+
+    def apply(self, snap, choice, now):
+        sid, mode = snap["sessionId"], choice["target"]
+        agent = snap.get("agent") or "claude-code"
+        if agent == "claude-code":
+            return {"times": (_CLAUDE_MODES.index(mode) - _CLAUDE_MODES.index(choice["from"])) % 4}
+        if "mode" not in (snap.get("caps") or []):
+            raise RuntimeError("此会话不支持切换权限模式")
+        if now and agent == "codex" and snap.get("activity") == "busy":
+            plugin = self.watcher.plugins.get(agent)
+            return {"message": plugin.switch_now(snap, mode, choice["turn"])}
+        return self.watcher.plugins.handle(agent, {"cmd": "agent_send", "sessionId": sid,
+                                                  "text": "/permissions " + mode, "images": []})
+
+    def valid(self, snap, choice):
+        return (not snap.get("readOnly") and self.identity(snap) == choice["identity"]
+                and self.current(snap) == choice["from"] and time.monotonic() < choice["expires"])
+
+    def pick(self, sid, key):
+        snap = self.watcher.sessions.get(sid)
+        choice = self.pending.get(sid)
+        prefix, _, action = key.rpartition(":")
+        if (sid not in self.watcher.live or not choice or prefix != choice["id"] or not self.valid(snap, choice)
+                or action not in ("now", "later", "cancel") or choice.get("later") or snap.get("activity") == "waiting"):
+            raise RuntimeError("切换请求已失效，请重新选择权限模式")
+        self.pending.pop(sid)
+        if action == "cancel":
+            return {"message": "已取消"}
+        if action == "later" and snap.get("activity") != "idle":
+            # Claude Code 的 ⇧Tab 由电脑端执行（VS Code 等前台会话无法从 watcher 按键）。
+            if (snap.get("agent") or "claude-code") == "claude-code":
+                return dict(self.apply(snap, choice, False), afterTurn=True)
+            choice.update(later=True, expires=float("inf"))
+            self.pending[sid] = choice
+            return {"message": "本轮结束后切换"}
+        return self.apply(snap, choice, action == "now")
+
+    def tick(self):
+        for sid, choice in list(self.pending.items()):
+            snap = self.watcher.sessions.get(sid)
+            if sid not in self.watcher.live or not self.valid(snap, choice):
+                self.pending.pop(sid)
+                continue
+            if not choice.get("later"):
+                # 真正的审批、提问优先，绝不让旧卡片替用户按键。
+                if snap.get("activity") == "waiting":
+                    self.pending.pop(sid)
+                continue
+            if snap.get("activity") != "idle":
+                continue
+            self.pending.pop(sid)
+            try:
+                self.apply(snap, choice, False)
+            except Exception as exc:
+                log("切换权限模式失败：%r" % exc)
+                snap["error"] = {"kind": "api", "text": "切换权限模式失败：%s" % exc}
+
+    def display(self, snap):
+        choice = self.pending.get(snap["sessionId"])
+        if not choice or choice.get("later") or snap.get("activity") == "waiting":
+            return snap
+        prefix = choice["id"]
+        title = "何时切换至「%s」？" % _MODE_LABELS.get(choice["target"], choice["target"])
+        if snap.get("agent") == "codex" and snap.get("activity") == "busy":
+            title += "立即切换会中断本轮，再以新权限发送「继续」。"
+        buttons = [{"key": prefix + ":" + k, "label": label, "style": style} for k, label, style in
+                   (("later", "本轮结束后切换", "primary"), ("now", "立即切换", "normal"), ("cancel", "取消", "destructive"))]
+        return dict(snap, activity="waiting", reason=title, waitingFor=title, activityText=None,
+                    pendingId=prefix, pendingTool="Permissions", pendingOptions=buttons)
+
+
 class Watcher:
     def __init__(self, plugins=None):
         self.agent_queue = AgentQueue()
+        self.modes = ModeSwitches(self)
         self.sessions = {}     # sessionId -> 最近一次快照（含已退出的，便于历史请求）
         self.tailers = {}      # sessionId -> Tailer（transcript；Codex 是 rollout）
         self.outboxes = {}     # sessionId -> Tailer（outbox）
@@ -34800,6 +35013,7 @@ class Watcher:
             if sid not in self.outboxes:
                 self.outboxes[sid] = Tailer(outbox_path(sid))
         self.live = live
+        self.modes.tick()
         try:
             self.agent_queue.annotate(snapshots)
         except (OSError, sqlite3.Error, ValueError) as exc:
@@ -35065,6 +35279,27 @@ class Watcher:
                 return {"ok": False, "error": "缺少 owner"}
             return {"ok": True, "count": save_host_groups(request.get("items"), request.get("owner"))}
         agent = self.agents.get(request.get("sessionId"), "claude-code")
+        sid = request.get("sessionId")
+        snap = self.sessions.get(sid) if sid in self.live else None
+        if cmd == "mode_prompt":
+            if not snap or agent != "claude-code" or self.modes.current(snap) not in _CLAUDE_MODES:
+                raise RuntimeError("会话或权限模式已更改，请重新选择")
+            times = int(request.get("times") or 0)
+            if not 1 <= times <= 3:
+                raise RuntimeError("无效的权限模式")
+            target = _CLAUDE_MODES[(_CLAUDE_MODES.index(self.modes.current(snap)) + times) % 4]
+            return self.modes.request(snap, target) or {"times": times}
+        if cmd == "agent_key" and str(request.get("key")).startswith(_MODE_KEY):
+            return self.modes.pick(sid, request["key"])
+        if cmd == "agent_key" and sid in self.modes.pending and not self.modes.pending[sid].get("later"):
+            raise RuntimeError("请在会话中选择权限模式的切换时间")
+        if cmd == "agent_send" and snap and not request.get("images") and "mode" in (snap.get("caps") or []):
+            match = re.fullmatch(r"/permissions\s+([a-zA-Z0-9._-]{1,80})", (request.get("text") or "").strip())
+            modes = CODEX_MODES if agent == "codex" else (snap.get("agentOptions") or {}).get("modes") or []
+            if match and match.group(1) in modes:
+                prompt = self.modes.request(snap, match.group(1))
+                if prompt:
+                    return prompt
         if cmd == "agent_close":
             # 在后台伪终端里跑的别家 agent：关闭会话 = 结束后台这一份（各家自己的退出命令不一定有，进程收掉最干净）
             held = (self.sessions.get(request.get("sessionId")) or {}).get("hosted")
@@ -36765,6 +37000,7 @@ def main():
             watcher.track(snapshots)
             GOALS.annotate(snapshots)
             write_live_sessions(snapshots)
+            snapshots = [watcher.modes.display(s) for s in snapshots]
             if time.time() - last_sweep > WORKTREE_SWEEP_SECONDS:
                 last_sweep = time.time()
                 threading.Thread(target=_sweep_quiet, args=([snap.get("cwd") for snap in snapshots],),

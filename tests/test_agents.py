@@ -178,6 +178,20 @@ check("item_completed 的用户话 / 回复 / 推理 / MCP 工具",
       [(i["t"], i.get("text") or i.get("name")) for i in got]
       == [("user", "你好"), ("text", "收到"), ("thinking", "想一想"), ("tool", "mcp__fs__read"), ("result", "内容")], str(got))
 
+qa_rows = [{"questionItemId": json.dumps(["request_user_input_async", "call_temp", n]),
+            "question": "问题 %s" % n, "answer": a} for n, a in enumerate(["先跳过", "合并并推送", "从 master 创建"])]
+qa_body = "<send_user_message_question_reply>\n%s\n</send_user_message_question_reply>" % json.dumps(qa_rows)
+qa_expected = "1. 问题 0\n→ 先跳过\n\n2. 问题 1\n→ 合并并推送\n\n3. 问题 2\n→ 从 master 创建"
+for entry in [done({"type": "UserMessage", "content": [{"type": "text", "text": qa_body}]}),
+              rollout_line("response_item", {"type": "message", "role": "user", "content": [{"type":"input_text", "text":qa_body}]})]:
+    msg = W.normalize_codex_line(1, entry)
+    check("Codex 异步问答只显示问题与答案 " + entry["type"], len(msg) == 1 and msg[0]["text"] == qa_expected)
+for other in ("示例 " + qa_body, qa_body[:-1], qa_body.replace("answer", "unknown"), qa_body.replace("[{", "[x{")):
+    check("普通文字、结构不符和不完整的问答保留原文", W._codex_question_reply(other) == other)
+tool, args = W.codex_tool("request_user_input_async", {"questions": [{"title":"哪一项？","options":["A","B"]}]})
+check("Codex 异步提问标题和字符串选项", tool == "AskUserQuestion" and args["questions"][0]["question"] == "哪一项？"
+      and args["questions"][0]["options"][1]["label"] == "B")
+
 dup_path = os.path.join(ROOT, "rollout-dup.jsonl")
 lines = [rollout_line("response_item", {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "建文件"}],
                                         "internal_chat_message_metadata_passthrough": {"turn_id": "t1"}}),

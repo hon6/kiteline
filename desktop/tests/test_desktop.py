@@ -926,6 +926,30 @@ class _UhApp:
 
 
 _uh_app = _UhApp()
+
+# 客户端和控制台的「重试」都请求 /start，失败时还没有可供下载的版本。
+_uh_retry = _uh.Updater(_uh_app)
+_uh_retry.supported = True
+_uh_retry.auto = lambda: False
+_uh_retry._check_phones = lambda: None
+_uh_retry._fetch_history = lambda version: None
+_uh_saved = _uh_files.pop("/download/latest.json")
+check("版本服务不可用时检查失败", _uh_retry.check()["phase"] == "error" and not _uh_retry.release)
+_uh_files["/download/latest.json"] = _uh_saved
+_uh_recovered = _uh_retry.begin()
+check("检查失败后点重试会重新查询，关闭自动更新时等用户确认",
+      _uh_recovered.get("phase") == "available" and _uh_recovered.get("version") == "1.0.21"
+      and not _uh_recovered.get("error") and _uh_retry._worker is None)
+_uh_retry._set("error", error="下载失败")
+_uh_started = _uh_threading.Event()
+_uh_retry._download_and_install = _uh_started.set
+check("已有版本时重试下载", _uh_retry.begin()["ok"] and _uh_started.wait(2))
+_uh_busy = {}
+_uh_poll = _uh_threading.Thread(target=lambda: _uh_busy.update(_uh_retry.check()), daemon=True)
+_uh_poll.start()
+_uh_poll.join(2)
+check("下载时重复检查不会卡住或打断下载", _uh_busy.get("phase") == "downloading")
+
 _uh_u = _uh.Updater(_uh_app)
 
 

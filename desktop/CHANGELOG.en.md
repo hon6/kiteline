@@ -1,5 +1,17 @@
 # Kiteline for Windows and Linux — Release Notes
 
+## 1.0.81（2026-12-24）
+
+### Improvements
+
+- When a session is busy, you can switch permissions now or after the current turn. In Codex, switching now interrupts the turn and resumes work with the new permissions.
+- Codex replies to multiple questions now show each question with its answer.
+
+### Bug Fixes
+
+- Fixed an issue where clicking a dropdown in New Task and other dialogs could drag the window instead of opening the list.
+- Retry now checks for updates again after a failed check. Checking again while an update is in progress no longer causes the window to stop responding.
+
 ## 1.0.80（2026-12-24）
 
 ### Improvements

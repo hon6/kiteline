@@ -1,5 +1,12 @@
 # Kiteline Release Notes
 
+## 3.49.78（2026-12-24）
+
+### Improvements
+
+- When a session is busy, you can switch permissions now or after the current turn. In Codex, switching now interrupts the turn and resumes work with the new permissions.
+- Codex replies to multiple questions now show each question with its answer.
+
 ## 3.49.77（2026-12-24）
 
 ### Improvements

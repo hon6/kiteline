@@ -454,6 +454,36 @@ def send(text, attachments, record, source, submit, siblings, allow_waiting=Fals
     return Outcome(False, False, "终端中的 CLI 会话需在 tmux 中运行才能远程发送：在项目目录里用 %s 启动 Claude Code" % TMUX_COMMAND)
 
 
+_DEFERRED_MODES = {}
+_MODE_LOCK = threading.Lock()
+
+
+def _wait_for_mode(record, source, times, siblings, token):
+    """等 Claude 真正空闲才按键。换了进程、模式或用户重新选择后丢弃旧操作。"""
+    try:
+        while LOOKUP:
+            time.sleep(0.5)
+            current = LOOKUP(record.key)
+            if not current or any(current.snap.get(k) != record.snap.get(k) for k in ("pid", "startedAt")):
+                return
+            if (current.snap.get("effort") or {}).get("mode") != (record.snap.get("effort") or {}).get("mode"):
+                return
+            with _MODE_LOCK:
+                if _DEFERRED_MODES.get(record.key) is not token:
+                    return
+                if current.snap.get("activity") != "idle":
+                    continue
+                del _DEFERRED_MODES[record.key]
+            outcome = press("shift+tab", times, current, source, siblings, in_front=True)
+            if not outcome.ok:
+                log.write("切换权限模式失败：%s" % outcome["message"])
+            return
+    finally:
+        with _MODE_LOCK:
+            if _DEFERRED_MODES.get(record.key) is token:
+                del _DEFERRED_MODES[record.key]
+
+
 def press(key, times, record, source, siblings, in_front=False):
     """确认框选项 / 中断：enter / esc / 1 / 2 / 3 / shift+tab；times = 连按几次。in_front：不走后台送达"""
     global last_delivered
@@ -467,6 +497,29 @@ def press(key, times, record, source, siblings, in_front=False):
     if via_agent(snap) and not DRY_RUN:
         # 1 允许 / 2 本会话都允许 / Esc 拒绝（不在等确认时 Esc = 中断）：watcher 换成 Codex、OpenCode 的说法
         return _agent_request({"cmd": "agent_key", "key": key}, record, source, False)
+    if (not in_front and not DRY_RUN and "mode_prompt" in getattr(source, "features", ())
+            and (key == "shift+tab" or key.startswith("kl-mode-"))):
+        picking = key.startswith("kl-mode-")
+        if not picking:
+            with _MODE_LOCK:
+                _DEFERRED_MODES.pop(record.key, None)
+        try:
+            result = source.request({"cmd": "agent_key" if picking else "mode_prompt", "sessionId": snap["sessionId"],
+                                     "key": key, "times": times}, timeout=10)
+        except Exception as exc:
+            return Outcome(False, False, str(exc))
+        if result.get("ok") is False:
+            return Outcome(False, False, result["error"])
+        count = result.get("times")
+        if count not in (1, 2, 3):
+            return Outcome(True, False, "已取消")
+        if result.get("afterTurn"):
+            token = object()
+            with _MODE_LOCK:
+                _DEFERRED_MODES[record.key] = token
+            threading.Thread(target=_wait_for_mode, args=(record, source, count, siblings, token), daemon=True).start()
+            return Outcome(True, False, "本轮结束后切换")
+        return press("shift+tab", count, record, source, siblings, in_front=True)
     if key not in KEYS:
         return Outcome(False, False, "不支持的按键：%s" % key)
     if DRY_RUN:

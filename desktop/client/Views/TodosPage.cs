@@ -9,6 +9,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform.Storage;
+using Avalonia.VisualTree;
 using Kiteline.Model;
 using Kiteline.UI;
 using static Kiteline.Lang;
@@ -589,7 +590,12 @@ public static class Dialog
         else return;
         window.PointerPressed += (_, e) =>
         {
-            if (e.GetCurrentPoint(window).Properties.IsLeftButtonPressed && e.Source is not TextBox) window.BeginMoveDrag(e);
+            if (!e.GetCurrentPoint(window).Properties.IsLeftButtonPressed) return;
+            // 下拉框在松开鼠标时展开。按下时命中的常是模板里的边框或文字，
+            // 此时让系统拖动窗口会抢走松开事件。输入框内部也要保留原有的选字操作。
+            for (var hit = e.Source as Visual; hit is not null; hit = hit.GetVisualParent())
+                if (hit is ComboBox or TextBox) return;
+            window.BeginMoveDrag(e);
         };
     }
 

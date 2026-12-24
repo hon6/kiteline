@@ -284,10 +284,12 @@ class Updater:
     def check(self):
         """查一次；正在下载、装好待重启时不打断"""
         with self._lock:
-            if self.phase in ("checking", "downloading", "installing", "ready", "restarting"):
-                return self.state()
             previous = self.phase
-            self.phase = "checking"
+            busy = previous in ("checking", "downloading", "installing", "ready", "restarting")
+            if not busy:
+                self.phase = "checking"
+        if busy:
+            return self.state()  # state() 也要拿锁
         try:
             request = urllib.request.Request(self.url(), headers={"User-Agent": "Kiteline/%s (%s)" % (self.app.version, self.platform),
                                                                   "Cache-Control": "no-cache"})
@@ -419,6 +421,12 @@ class Updater:
 
     def begin(self, auto=False):
         """后台下载 + 静默安装，进度看 state()。auto：自动更新开始的（装好了不弹窗、等空闲自动重启）"""
+        # 电脑端的「重试」统一走 /start。检查失败还没有下载地址，先重新查版本，
+        # 查到后仍按自动更新设置决定是否下载。下载或安装失败则保留原来的重试路径。
+        with self._lock:
+            retry_check = not auto and self.phase == "error" and not self.release
+        if retry_check:
+            return self.check()
         with self._lock:
             if not self.supported:
                 return {"ok": False, "error": self.reason}

@@ -52,6 +52,172 @@ class AgentQueueTest(unittest.TestCase):
         self.w.agent_queue.annotate([self.snap])
         return [q["text"] for q in self.snap.get("queue", [])]
 
+    def mode_card(self, mode="full-access"):
+        self.snap.update(caps=["mode", "reply"], agentOptions={"mode": "workspace"})
+        result = self.w.handle(dict(cmd="agent_send", sessionId="s1", kitelineQueue=True, text="/permissions " + mode))
+        self.assertFalse(result["ok"])
+        card = self.w.modes.display(self.snap)
+        self.assertEqual(card["activity"], "waiting")
+        self.assertEqual(self.snap["activity"], "busy")
+        self.assertEqual(len(card["pendingOptions"]), 3)
+        return {item["key"].split(":")[-1]: item["key"] for item in card["pendingOptions"]}
+
+    def choose(self, key):
+        return self.w.handle(dict(cmd="agent_key", sessionId="s1", key=key))
+
+    def test_mode_defer_and_idle(self):
+        card = self.mode_card()
+        self.plugins.handle.assert_not_called()
+        self.choose(card["later"])
+        self.assertIs(self.w.modes.display(self.snap), self.snap)
+        for state in ["busy", "waiting", "busy"]:
+            self.snap.update(activity=state)
+            self.w.modes.tick()
+            self.plugins.handle.assert_not_called()
+        self.snap.update(activity="idle")
+        self.w.modes.tick()
+        self.w.modes.tick()
+        self.plugins.handle.assert_called_once()
+        self.assertEqual(self.plugins.handle.call_args[0][1]["text"], "/permissions full-access")
+        self.assertTrue(self.send("/permissions read-only").ok)
+        self.assertEqual(self.plugins.handle.call_count, 2)
+
+    def test_mode_cancel_replace_and_real_approval(self):
+        first = self.mode_card()
+        second = self.mode_card("auto-review")
+        with self.assertRaises(RuntimeError):
+            self.choose(first["now"])
+        self.choose(second["cancel"])
+        third = self.mode_card()
+        self.snap.update(activity="waiting", pendingOptions=[{"key": "1", "label": "允许"}])
+        self.w.modes.tick()
+        self.assertIs(self.w.modes.display(self.snap), self.snap)
+        with self.assertRaises(RuntimeError):
+            self.choose(third["now"])
+        self.plugins.handle.assert_not_called()
+        self.plugins.get.return_value.switch_now.assert_not_called()
+
+    def test_plugin_declared_mode(self):
+        self.snap.update(agent="other", caps=["reply", "mode"], agentOptions={"mode":"ask", "modes":["ask", "auto"]})
+        self.restart()
+        req = dict(cmd="agent_send", sessionId="s1", text="/permissions auto")
+        self.assertFalse(self.w.handle(req)["ok"])
+        card = self.w.modes.display(self.snap)
+        self.plugins.handle.assert_not_called()
+        self.choose(next(o["key"] for o in card["pendingOptions"] if o["key"].endswith(":now")))
+        self.assertEqual(self.plugins.handle.call_args[0][1]["text"], req["text"])
+        self.w.handle(dict(req, text="/permissions unknown"))
+        self.assertEqual(self.plugins.handle.call_count, 2)
+
+    def test_mode_changed_session(self):
+        card = self.mode_card()
+        self.choose(card["later"])
+        self.snap.update(pid=999, activity="idle")
+        self.w.modes.tick()
+        self.plugins.handle.assert_not_called()
+        self.assertFalse(self.w.modes.pending)
+
+    def test_mode_immediate_codex_daemon(self):
+        plugin = W.CodexPlugin()
+        plugin.overrides = {}
+        plugin._terminal = Mock(return_value=None)
+        plugin.ipc.owns = Mock(return_value=False)
+        plugin.daemon.threads["s1"] = {"status": {"type": "active"}}
+        plugin.daemon.ensure_subscribed = Mock()
+        plugin.daemon.active_turn = Mock(return_value="turn1")
+        plugin.daemon.call = Mock(side_effect=[{}, {"data": [{"id": "turn1", "status": "interrupted"}]}, {}])
+        self.plugins.get.return_value = plugin
+        with patch.object(W, "_codex_overrides_save"):
+            card = self.mode_card()
+            self.choose(card["now"])
+            calls = [c[0] for c in plugin.daemon.call.call_args_list]
+            self.assertEqual([a[0] for a in calls], ["turn/interrupt", "thread/turns/list", "turn/start"])
+            self.assertEqual(calls[-1][1]["sandboxPolicy"], {"type": "dangerFullAccess"})
+            self.assertEqual(calls[-1][1]["input"][0]["text"], "继续")
+            with self.assertRaises(RuntimeError):
+                self.choose(card["now"])
+            card = self.mode_card()
+            plugin.daemon.active_turn.return_value = "turn2"
+            with self.assertRaises(RuntimeError):
+                self.choose(card["now"])
+            self.assertEqual(plugin.daemon.call.call_count, 3)
+
+    def test_mode_deferred_codex_updates_daemon(self):
+        plugin = W.CodexPlugin()
+        plugin.overrides = {}
+        plugin.ipc.owns = Mock(return_value=False)
+        plugin._terminal = Mock(return_value=None)
+        plugin.daemon.threads["s1"] = {"status": {"type": "active"}}
+        plugin.daemon.ensure_subscribed = Mock()
+        plugin.daemon.active_turn = Mock(return_value="turn1")
+        plugin.daemon.call = Mock()
+        self.plugins = W.AgentPlugins(plugins=[plugin], off=[])
+        self.restart()
+        with patch.object(W, "_codex_overrides_save"):
+            card = self.mode_card("read-only")
+            with self.assertRaises(RuntimeError):
+                self.choose("1")
+            self.choose(card["later"])
+            plugin.daemon.call.assert_not_called()
+            self.snap.update(activity="idle")
+            self.w.modes.tick()
+            plugin.daemon.call.assert_called_once_with("thread/settings/update",
+                                                      dict(W.CODEX_MODE_TURN["read-only"], threadId="s1"), timeout=5)
+            self.assertFalse(plugin.overrides["s1"].get("_turn"))
+            plugin.daemon.call.side_effect = RuntimeError("Method not found")
+            plugin.tune("s1", "mode", "workspace")
+            self.assertTrue(plugin.overrides["s1"]["_turn"])
+
+    def test_mode_immediate_codex_terminal(self):
+        path = Path(self.snap["cwd"]) / "rollout.jsonl"
+        path.write_text('{"type":"event_msg","payload":{"type":"task_started"}}\n')
+        self.snap.update(transcriptPath=str(path))
+        plugin = W.CodexPlugin()
+        self.plugins.get.return_value = plugin
+        plugin._terminal = Mock(return_value="hosted:test")
+        plugin.tune = Mock()
+        def interrupt(pane, key):
+            self.assertEqual((pane, key), ("hosted:test", "Escape"))
+            with path.open("a") as out:
+                out.write('{"type":"event_msg","payload":{"type":"turn_aborted"}}\n')
+        with patch.object(W, "term_screen", return_value="prompt"), patch.object(W, "term_keys", interrupt), \
+             patch.object(W, "_codex_type") as send:
+            self.choose(self.mode_card()["now"])
+            plugin.tune.assert_called_once_with("s1", "mode", "full-access", restarting=True)
+            send.assert_called_once_with("hosted:test", "继续")
+
+    def test_mode_claude_host(self):
+        self.snap.update(agent="claude-code", hosted="h", pid=456, effort={"mode":"default"})
+        self.restart()
+        self.source.features = {"mode_prompt"}
+        requests = []
+        def request(req, timeout):
+            if req["cmd"] == "tmux_send":
+                requests.append(req["keys"])
+                return {}
+            return self.w.handle(req)
+        self.source.request = request
+        def pick(action):
+            result = delivery.press("shift+tab", 3, self.record, self.source, 0)
+            self.assertFalse(result.ok)
+            card = self.w.modes.display(self.snap)
+            self.assertIn("自动", card["waitingFor"])
+            key = next(o["key"] for o in card["pendingOptions"] if o["key"].endswith(":" + action))
+            self.assertTrue(delivery.press(key, 1, self.record, self.source, 0).ok)
+        with patch.object(delivery, "LOOKUP", return_value=self.record):
+            pick("cancel")
+            self.assertFalse(requests)
+            pick("now")
+            self.assertEqual(requests, [["shift+tab"] * 3])
+            pick("later")
+            self.assertEqual(len(requests), 1)
+            self.snap.update(activity="idle")
+            for _ in range(40):
+                if len(requests) == 2:
+                    break
+                time.sleep(0.05)
+            self.assertEqual(requests, [["shift+tab"] * 3] * 2)
+
     def test_vscode_priority_then_idle(self):
         a, b = self.send("first"), self.send("second")
         self.assertTrue(a["later"] and a["qid"] != b["qid"])

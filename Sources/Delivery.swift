@@ -293,6 +293,29 @@ enum Delivery {
 
     // MARK: - 按键（确认框选项 / 中断）
 
+    // 旧版手机只发送 ⇧Tab 次数，借用 watcher 的确认卡片选择时机。先前选的延后切换由下一次选择替代。
+    private static var deferredModes: [String: UUID] = [:]
+
+    private static func waitForIdle(_ record: SessionRecord, _ source: SourceConnection, _ times: Int, _ id: UUID) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            guard deferredModes[record.key] == id else { return }
+            guard source.state.isLive, let current = AppState.shared.store.record(withKey: record.key),
+                  current.snapshot.pid == record.snapshot.pid, current.snapshot.startedAt == record.snapshot.startedAt,
+                  current.snapshot.effort?.mode == record.snapshot.effort?.mode else {
+                deferredModes[record.key] = nil
+                return
+            }
+            guard current.snapshot.act == .idle else {
+                waitForIdle(record, source, times, id)
+                return
+            }
+            deferredModes[record.key] = nil
+            press(key: "shift+tab", times: times, record: current, source: source, inFront: true) {
+                if !$0.ok { Log.write("切换权限模式失败：\($0.message)") }
+            }
+        }
+    }
+
     /// key: enter / esc / 1 / 2 / 3 / shift+tab；times = 连按几次（切权限模式要按到目标那一档）。inFront：不走后台送达
     static func press(key: String, times: Int = 1, record: SessionRecord, source: SourceConnection?, inFront: Bool = false,
                       completion: @escaping (Outcome) -> Void) {
@@ -306,6 +329,32 @@ enum Delivery {
         if viaAgent(record), !dryRun {
             // 1 允许 / 2 本会话都允许 / Esc 拒绝（不在等确认时 Esc = 中断）：watcher 换成 Codex、OpenCode 的说法
             agentRequest(["cmd": "agent_key", "key": key.lowercased()], record: record, source: source, submitted: false, completion: completion)
+            return
+        }
+        if !inFront, !dryRun, let source, source.hostFeatures.contains("mode_prompt"),
+           key == "shift+tab" || key.hasPrefix("kl-mode-") {
+            let picking = key.hasPrefix("kl-mode-")
+            if !picking { deferredModes[record.key] = nil }
+            source.request(["cmd": picking ? "agent_key" : "mode_prompt", "sessionId": record.snapshot.sessionId,
+                            "key": key, "times": times], timeout: 10) { result in
+                switch result {
+                case .failure(let error):
+                    completion(Outcome(ok: false, submitted: false, message: error.description))
+                case .success(let reply):
+                    guard let count = reply["times"] as? Int, (1...3).contains(count) else {
+                        completion(Outcome(ok: true, submitted: false, message: "已取消"))
+                        return
+                    }
+                    if reply["afterTurn"] as? Bool == true {
+                        let id = UUID()
+                        deferredModes[record.key] = id
+                        waitForIdle(record, source, count, id)
+                        completion(Outcome(ok: true, submitted: false, message: "本轮结束后切换"))
+                    } else {
+                        press(key: "shift+tab", times: count, record: record, source: source, inFront: true, completion: completion)
+                    }
+                }
+            }
             return
         }
         guard let (code, flags) = keyCode(key) else {
