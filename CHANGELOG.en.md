@@ -1,5 +1,13 @@
 # Kiteline Release Notes
 
+## 3.49.80（2026-12-26）
+
+### Bug Fixes
+
+- Fixed an issue where Codex conversations disappeared from history after restarting the computer. You can now find and reopen them from History.
+- Search results now identify replies from Codex by name.
+- Fixed an issue where reconnecting to a remote computer after an interrupted transfer could repeatedly fail with an encoding error.
+
 ## 3.49.79（2026-12-24）
 
 ### Improvements

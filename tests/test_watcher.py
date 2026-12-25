@@ -2252,6 +2252,7 @@ try:
         # 发消息不排在慢查询后面：慢查询（历史列表、用量报表……）在后台线程算，送进会话的请求由读线程直接分出去
         shell = object.__new__(W.Watcher)
         shell.sessions, shell.live, shell.agents = {}, set(), {}
+        shell.plugins = W.AgentPlugins(plugins=[], external=[])
         emitted, real_emit, real_list = [], W.emit, W.list_sessions
         W.emit = lambda obj: emitted.append((time.time(), obj))
         W.list_sessions = lambda *a, **k: (time.sleep(1.5), [])[1]

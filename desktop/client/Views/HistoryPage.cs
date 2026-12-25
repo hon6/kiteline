@@ -26,7 +26,8 @@ public sealed record PastItem(string Key, string SessionId, string SourceId, str
     {
         if (n.Str("key") is not string key || n.Str("sessionId") is not string sid) return null;
         var me = AppModel.Shared.Me?.Name ?? L("我");
-        var hits = n.Arr("hits").Items().Select(h => (h.Str("id") ?? "", h.Num("ts") ?? 0, h.Str("t") == "user" ? me : "Claude", h.Str("snippet") ?? "")).ToList();
+        var assistant = n.Str("agent") == "codex" ? "Codex" : "Claude";
+        var hits = n.Arr("hits").Items().Select(h => (h.Str("id") ?? "", h.Num("ts") ?? 0, h.Str("t") == "user" ? me : assistant, h.Str("snippet") ?? "")).ToList();
         return new PastItem(key, sid, n.Str("sourceId") ?? "", Lang.Machine(n.Str("sourceName") ?? ""), n.Str("cwd") ?? "", n.Str("title"), n.Str("firstPrompt"),
                             n.Num("lastActive") ?? 0, n.Truthy("live"), hits)
         { Match = n.Arr("match").Items().Select(m => m is JsonValue v && v.TryGetValue<string>(out var text) ? text : "").ToList() };

@@ -9812,13 +9812,65 @@ def project_name(cwd):
     return os.path.basename((cwd or "").rstrip("/\\")) or (cwd or "")
 
 
-def list_sessions(limit=80, cwd=None, project=None):
+def codex_past(sid=None, cwd=None, project=None, limit=None):
+    """历史不依赖进程或最近快照。返回 (内部路径, 对外概要)，不注册为在线会话。"""
+    if sid is not None and (not isinstance(sid, str) or not _UUID_RE.fullmatch(sid)):
+        return []
+    state = codex_state_db()
+    if not state:
+        return []
+    out = []
+    try:
+        db = sqlite_ro(state)
+        try:
+            db.row_factory = sqlite3.Row
+            columns = {r[1] for r in db.execute("pragma table_info(threads)")}
+            if not {"id", "cwd", "rollout_path", "updated_at", "archived"} <= columns:
+                return []
+            fields = ("id", "cwd", "rollout_path", "updated_at", "name", "title", "first_user_message",
+                      "source", "originator", "thread_source", "agent_path", "attached_thread_parent_id")
+            sql = "select %s from threads where archived=0" % ", ".join(k for k in fields if k in columns)
+            rows = db.execute(sql + (" and id=?" if sid else " order by updated_at desc"), (sid,) if sid else ())
+            root = strip_long_prefix(os.path.realpath(os.path.join(CODEX_HOME, "sessions")))
+            for row in rows:
+                r = dict(row)
+                tid = r["id"]
+                if (not isinstance(tid, str) or not _UUID_RE.fullmatch(tid) or r.get("agent_path")
+                        or r.get("attached_thread_parent_id") or (r.get("thread_source") or "user") != "user"
+                        or "subagent" in str(r.get("source")).lower() or not _codex_kind(r.get("originator"), r.get("source"))):
+                    continue
+                folder = strip_long_prefix(r["cwd"] if isinstance(r["cwd"], str) else "")
+                if (cwd and cwd != folder) or (project and project != project_name(folder)):
+                    continue
+                try:
+                    path = os.path.realpath(r["rollout_path"])
+                    if not _inside(strip_long_prefix(path), root) or not os.path.basename(path).endswith("-" + tid + ".jsonl"):
+                        continue
+                    size = os.path.getsize(path)
+                    updated = int(r["updated_at"]) * 1000
+                except (OSError, ValueError, TypeError, OverflowError):
+                    continue
+                title = str(r.get("name") or r.get("title") or "").strip()[:160]
+                prompt = str(r.get("first_user_message") or "").strip()[:160]
+                if size and (title or prompt):
+                    out.append((path, dict(sessionId=tid, agent="codex", cwd=folder, title=title,
+                                           firstPrompt=prompt, lastActive=updated, size=size)))
+                    if limit and len(out) >= limit:
+                        break
+        finally:
+            db.close()
+    except (OSError, sqlite3.Error) as exc:
+        log("Codex 历史暂时不可用：%r" % exc)
+    return out
+
+
+def list_sessions(limit=80, cwd=None, project=None, codex=False):
     """所有项目的会话，按最后活动时间倒序；project 给定时只要项目名（目录最后一级）是它的"""
     found = []
     try:
         folders = os.listdir(PROJECTS_DIR)
     except OSError:
-        return []
+        folders = []
     # Claude Code 存记录的目录名 = 工作目录里字母数字以外的字符都换成「-」：按项目筛时先按目录名排除（太长被截短的目录照常细看）
     suffix = "-" + re.sub(r"[^A-Za-z0-9]", "-", project) if project else None
     for entry in folders:
@@ -9851,10 +9903,14 @@ def list_sessions(limit=80, cwd=None, project=None):
         out.append(meta)
         if len(out) >= limit:
             break
+    if codex:
+        out.extend(meta for _, meta in codex_past(cwd=cwd, project=project, limit=limit))
+        out.sort(key=lambda m: m["lastActive"], reverse=True)
+        return out[:limit]
     return out
 
 
-def search_sessions(query, limit=60, per_session=3, budget=12.0, paths=None):
+def search_sessions(query, limit=60, per_session=3, budget=12.0, paths=None, codex=False):
     """全文搜索所有对话记录里你说的话和 Claude 的回复，返回带片段的命中（按时间倒序）。
     搜全部时，项目名（目录最后一级）或标题里有搜索词的会话也算搜到（match 里写着是哪样，可能没有片段）。
     paths 给定时只搜这几份（对话内搜索）"""
@@ -9870,7 +9926,9 @@ def search_sessions(query, limit=60, per_session=3, budget=12.0, paths=None):
     try:
         projects = [] if paths else os.listdir(PROJECTS_DIR)
     except OSError:
-        return [], False
+        projects = []
+    past = dict(codex_past()) if codex and not paths else {}
+    found.extend((m["lastActive"] / 1000, p) for p, m in past.items())
     for path in paths or []:
         found.append((0, path))
     for project in projects:
@@ -9889,10 +9947,21 @@ def search_sessions(query, limit=60, per_session=3, budget=12.0, paths=None):
     results, total, truncated = [], 0, False
     # 先挑项目名对得上的（不读全文、不占时间预算）：记录目录名是工作目录里字母数字以外都换成「-」，按它粗筛再看工作目录
     by_project = {}
-    if not paths and re.search(r"[A-Za-z0-9]", query):
+    if not paths and (past or re.search(r"[A-Za-z0-9]", query)):
         encoded = re.sub(r"[^A-Za-z0-9]", "-", query).lower()
         for _, path in found:
-            if encoded not in os.path.basename(os.path.dirname(path)).lower():
+            if path in past:
+                # Codex 的自定义标题可能只在状态库中，先匹配，避免大文件耗尽全文搜索预算。
+                meta = past[path]
+                matches = [k for k, value in (("project", project_name(meta["cwd"])), ("title", meta["title"]))
+                           if needle in value.lower()]
+                if matches:
+                    by_project[path] = dict(meta, hits=[], match=matches)
+                    if len(by_project) >= 300:
+                        truncated = True
+                        break
+                continue
+            if not encoded.strip("-") or encoded not in os.path.basename(os.path.dirname(path)).lower():
                 continue
             meta = session_meta(path)
             if not meta or not (meta["firstPrompt"] or meta["title"]) or needle not in project_name(meta["cwd"]).lower():
@@ -9919,12 +9988,13 @@ def search_sessions(query, limit=60, per_session=3, budget=12.0, paths=None):
         # 项目名（上面没挑出来的，如中文目录名）、标题里有搜索词：每行都带着工作目录，这种会话行行都命中，少翻几行找正文片段，也不占片段总数
         meta, matched = None, []
         if not paths:
-            meta = session_meta(path) or {}
+            meta = past.get(path) or session_meta(path) or {}
             if needle in project_name(meta.get("cwd")).lower():
                 matched.append("project")
             if needle in (meta.get("title") or "").lower():
                 matched.append("title")
         cap = 60 if matched else max_candidates
+        normalize = codex_dedup_normalizer(path) if path in past else normalize_line
         hits, candidates, pos = [], 0, 0
         # 一行只看一次：看完跳到下一行再找（一行里出现很多次时别每次都往回找行首，长行会很慢）
         while True:
@@ -9943,7 +10013,7 @@ def search_sessions(query, limit=60, per_session=3, budget=12.0, paths=None):
             entry = parse_line(data[start:end])
             if not entry or entry.get("isSidechain") or entry.get("isMeta"):
                 continue
-            for item in normalize_line(start, entry):
+            for item in normalize(start, entry):
                 text = item.get("text") or ""
                 if item["t"] not in ("user", "text") or needle not in text.lower():
                     continue
@@ -35471,6 +35541,16 @@ class Watcher:
         agent = self.agents.get(request.get("sessionId"), "claude-code")
         sid = request.get("sessionId")
         snap = self.sessions.get(sid) if sid in self.live else None
+        # 冷启动后没有旧快照。按请求查记录，不把已退出的线程加入在线状态或投递表。
+        past_path = None
+        if (sid and sid not in self.sessions and cmd in ("history", "session_info", "search", "finds", "media", "trace")
+                and self.plugins.get("codex") and not find_transcript(sid)):
+            records = codex_past(sid=sid)
+            if records:
+                past_path, meta = records[0]
+                if cmd == "session_info":
+                    return {"session": meta}
+                agent = "codex"
         if cmd == "codex_async_answer":
             state = self.codex_questions.get(sid)
             if (not snap or not state or agent != "codex" or snap.get("readOnly")
@@ -35572,13 +35652,13 @@ class Watcher:
             plugin = self.plugins.get(agent) if agent != "claude-code" else None
             if plugin is not None and plugin.normalize is None:
                 return {"unsupported": True, "agents": [], "steps": {}}
-            path = self.path_for(sid)
-            snap = self.sessions.get(sid) or {}
+            path = past_path or self.path_for(sid)
+            snap = meta if past_path else self.sessions.get(sid) or {}
             busy = (snap.get("activity") in ("busy", "waiting")) if snap else None
             expand = request.get("expand")
             if isinstance(expand, str):
                 expand = [x for x in expand.split(",") if x]
-            return session_trace(path, self.normalizer(sid), title=snap.get("title"), busy=busy,
+            return session_trace(path, plugin.normalizer_for(path) if past_path else self.normalizer(sid), title=snap.get("title"), busy=busy,
                                  expand=expand if isinstance(expand, list) else None, subagents=agent == "claude-code",
                                  rev=request.get("rev") or None)
         if cmd == "context":
@@ -35624,9 +35704,9 @@ class Watcher:
                 ts_to = (request.get("beforeTs") or (max(ts_values) + 1 if ts_values else 0)) if request.get("before") is not None else None
                 return {"items": items + read_outbox(sid, ts_from, ts_to), "hasMore": has_more, "end": 0}
             if plugin is not None and cmd == "search" and sid:
-                return {"results": [{"hits": self.search_agent(plugin, sid, request.get("q"))}], "truncated": False}
+                return {"results": [{"hits": self.search_agent(plugin, sid, request.get("q"), past_path)}], "truncated": False}
             if plugin is not None and cmd == "media":
-                got = plugin.media(sid, str(request.get("ref") or ""), (self.sessions.get(sid) or {}).get("transcriptPath"))
+                got = plugin.media(sid, str(request.get("ref") or ""), past_path or (self.sessions.get(sid) or {}).get("transcriptPath"))
                 if got is not None:
                     return got
         if cmd == "agents":
@@ -35643,7 +35723,7 @@ class Watcher:
             return reply
         if cmd == "history":
             session_id = request.get("sessionId")
-            path = self.path_for(session_id)
+            path = past_path or self.path_for(session_id)
             agent_id = str(request.get("agentId") or "")
             if agent_id:
                 # 子 agent 的完整记录（Agent map 里点「打开完整记录」）
@@ -35780,7 +35860,8 @@ class Watcher:
             return usage_report(int(request.get("since") or 0), int(request.get("until") or 0) or None,
                                 int(request.get("tz") or 0), self.plugins, [str(x) for x in request.get("skip") or []])
         if cmd == "sessions_list":
-            return {"sessions": list_sessions(int(request.get("limit") or 80), request.get("cwd"), request.get("project"))}
+            return {"sessions": list_sessions(int(request.get("limit") or 80), request.get("cwd"), request.get("project"),
+                                              codex=bool(self.plugins.get("codex")))}
         if cmd == "session_info":
             path = find_transcript(request.get("sessionId"))
             if not path:
@@ -35797,14 +35878,14 @@ class Watcher:
         if cmd == "finds":
             # 对话页「查找聊天记录」的页签：整段对话里的图片、文件、视频、音频、链接、网页、回复
             snap = self.sessions.get(request.get("sessionId")) or {}
-            return session_finds(self.find_items(request.get("sessionId")), snap.get("cwd"))
+            return session_finds(self.find_items(sid, past_path), meta["cwd"] if past_path else snap.get("cwd"))
         if cmd == "search":
             if request.get("sessionId"):
                 # 对话内搜索：只搜这一份，命中都要
                 path = self.path_for(request.get("sessionId"))
                 results, truncated = search_sessions(request.get("q"), 200, per_session=200, paths=[path])
                 return {"results": results, "truncated": truncated}
-            results, truncated = search_sessions(request.get("q"), int(request.get("limit") or 60))
+            results, truncated = search_sessions(request.get("q"), int(request.get("limit") or 60), codex=bool(self.plugins.get("codex")))
             return {"results": results, "truncated": truncated}
         if cmd == "projects":
             return {"projects": list_projects(int(request.get("limit") or 60))}
@@ -36074,7 +36155,7 @@ class Watcher:
     _FIND_CACHE = {}   # 对话文件 -> (读到的位置, 精简过的对话项)：同一会话再查只读新增的部分
     _FIND_LOCK = threading.Lock()
 
-    def find_items(self, session_id):
+    def find_items(self, session_id, past_path=None):
         """按类别查找用的整段对话项（只留用得着的：你说的、回复、带图的、网页），再并上 agent 发来的图和网页"""
         def slim(item):
             if item.get("t") not in ("user", "text", "agent_page") and not item.get("images"):
@@ -36087,8 +36168,8 @@ class Watcher:
         if plugin is not None and plugin.normalize is None:
             items = [x for x in (slim(i) for i in plugin.items(session_id, 2000)) if x]
         else:
-            path = self.path_for(session_id)
-            normalize = self.normalizer(session_id)
+            path = past_path or self.path_for(session_id)
+            normalize = codex_dedup_normalizer(path) if past_path else self.normalizer(session_id)
             with self._FIND_LOCK:
                 start, items = self._FIND_CACHE.get(path) or (0, [])
             try:
@@ -36115,7 +36196,7 @@ class Watcher:
                     self._FIND_CACHE.pop(next(iter(self._FIND_CACHE)))
         return items + [x for x in (slim(i) for i in read_outbox(session_id)) if x]
 
-    def search_agent(self, plugin, session_id, query):
+    def search_agent(self, plugin, session_id, query, past_path=None):
         """插件的会话里搜：在规整好的对话项里找（结果格式同 search_sessions 的 hits）"""
         needle = (query or "").strip().lower()
         if not needle:
@@ -36124,8 +36205,8 @@ class Watcher:
             items = plugin.items(session_id, 400)
         else:
             items = []
-            normalize = self.normalizer(session_id)
-            with open(self.path_for(session_id), "rb") as handle:
+            normalize = plugin.normalizer_for(past_path) if past_path else self.normalizer(session_id)
+            with open(past_path or self.path_for(session_id), "rb") as handle:
                 offset = 0
                 for raw in handle:
                     entry = parse_line(raw)

@@ -237,6 +237,7 @@ struct PastSession: Decodable, Identifiable, Hashable {
     var lastActive: Double?
     var live: Bool
     var activity: String?
+    var agent: String?
     var hits: [Hit]
     /// 搜到它是因为项目名（project）或标题（title）里有搜索词（可能没有正文片段）
     var match: [String]
@@ -256,6 +257,7 @@ struct PastSession: Decodable, Identifiable, Hashable {
         lastActive = c.one("lastActive")
         live = c.truthy("live")
         activity = c.text("activity")
+        agent = c.text("agent")
         hits = c.list("hits")
         match = c.list("match")
     }

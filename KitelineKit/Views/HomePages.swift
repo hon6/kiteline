@@ -796,7 +796,7 @@ struct PastRow: KLView {
                     .font(.ui(.caption)).foregroundStyle(.secondary).lineLimit(1)
                 if searching {
                     ForEach(Array(session.hits.prefix(2).enumerated()), id: \.offset) { _, hit in
-                        Text((hit.t == "user" ? L("我：") : "Claude：") + hit.snippet).font(.ui(.footnote)).foregroundStyle(.secondary).lineLimit(2)
+                        Text((hit.t == "user" ? L("我：") : (session.agent == "codex" ? "Codex：" : "Claude：")) + hit.snippet).font(.ui(.footnote)).foregroundStyle(.secondary).lineLimit(2)
                     }
                     // 因为项目名、标题搜到的（没有正文片段）：说一声是哪样对上的
                     if session.hits.isEmpty, let note = matchNote {

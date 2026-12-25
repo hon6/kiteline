@@ -39,9 +39,10 @@ struct PastItem: Identifiable, Hashable {
         lastActive = Digest.number(item["lastActive"])
         live = item["live"] as? Bool ?? false
         activity = item["activity"] as? String
+        let assistant = (item["agent"] as? String) == "codex" ? "Codex" : "Claude"
         hits = ((item["hits"] as? [[String: Any]]) ?? []).map {
             Hit(id: $0["id"] as? String ?? "", ts: Digest.number($0["ts"]),
-                who: ($0["t"] as? String) == "user" ? Profile.displayName(AppState.shared.config.mobile) : "Claude", snippet: $0["snippet"] as? String ?? "")
+                who: ($0["t"] as? String) == "user" ? Profile.displayName(AppState.shared.config.mobile) : assistant, snippet: $0["snippet"] as? String ?? "")
         }
         match = item["match"] as? [String] ?? []
     }

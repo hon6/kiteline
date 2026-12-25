@@ -149,23 +149,26 @@ final class RemoteSession: SourceConnection {
             case .failure(let error):
                 completion(.failure(error))
             case .success(let (localScript, localVersion)):
-                let remotePath = self.config.remoteWatcherPath
-                // 版本号之外再比内容指纹（部署时写在旁边的 .sha 文件里）：脚本改了但版本号没变也会更新
-                let check = "(v=$(grep -m1 -o 'WATCHER_VERSION = \"[^\"]*\"' \(self.remotePath(remotePath)) 2>/dev/null | sed 's/.*\"\\(.*\\)\"/\\1/'); echo \"VERSION=$v\"; echo \"SHA=$(cat \(self.remotePath(remotePath + ".sha")) 2>/dev/null)\")"
+                // 上次传输中断时，文件头的版本号和旁边的 .sha 仍可能正确。直接核对脚本本身。
+                let check = self.watcherCommand("""
+                import hashlib, os, sys
+                path = sys.argv[1]
+                if os.path.isfile(path):
+                    with open(path, "rb") as f:
+                        print("SHA=" + hashlib.sha256(f.read()).hexdigest())
+                """)
                 self.runSSH(captureOutput: true, remoteCommand: check, timeout: 20) { probe in
                     switch probe {
                     case .failure(let error):
                         self.delegate?.source(self, didLog: "远端探测失败（\(error)），尝试部署 watcher")
                         self.uploadWatcher(script: localScript, completion: completion)
                     case .success(let output):
-                        let remoteVersion = RemoteSession.parseVersion(from: output)
-                        let remoteSHA = output.split(separator: "\n").first { $0.hasPrefix("SHA=") }?.dropFirst(4)
-                        if remoteVersion == localVersion, localVersion != "unknown",
-                           remoteSHA.map(String.init) == RemoteSession.fingerprint(localScript) {
+                        let expected = "SHA=" + RemoteSession.fingerprint(localScript)
+                        if output.split(separator: "\n").contains(where: { $0 == expected }) {
                             self.delegate?.source(self, didLog: "远端 watcher v\(localVersion) 已就绪")
                             completion(.success(()))
                         } else {
-                            self.delegate?.source(self, didLog: "远端 watcher 版本 \(remoteVersion ?? "缺失") → 更新到 v\(localVersion)")
+                            self.delegate?.source(self, didLog: "远端 watcher 缺失或内容不一致，更新到 v\(localVersion)")
                             self.uploadWatcher(script: localScript, completion: completion)
                         }
                     }
@@ -220,12 +223,36 @@ final class RemoteSession: SourceConnection {
         }
     }
 
+    private func watcherCommand(_ code: String) -> String {
+        "\(config.remotePython) -c \(shellQuote(code)) \(remotePath(config.remoteWatcherPath))"
+    }
+
     private func uploadWatcher(script: String, completion: @escaping (Result<Void, RemoteError>) -> Void) {
         let remotePath = config.remoteWatcherPath
-        let quoted = self.remotePath(remotePath)
-        let sha = self.remotePath(remotePath + ".sha")
-        let command = "mkdir -p \"$(dirname \(quoted))\" && cat > \(quoted) && chmod +x \(quoted) && echo \(RemoteSession.fingerprint(script)) > \(sha) && echo UPLOAD_OK"
-        runSSH(captureOutput: true, stdinText: script, remoteCommand: command, timeout: 40) { result in
+        // SSH 断开也可能只表现为 EOF。先收全并校验，再在同一目录原子替换；.sha 留给旧版 Mac。
+        let command = watcherCommand("""
+        import hashlib, os, sys, tempfile
+        path, expected = sys.argv[1:]
+        data = sys.stdin.buffer.read()
+        if hashlib.sha256(data).hexdigest() != expected:
+            sys.exit("watcher upload checksum mismatch")
+        folder = os.path.dirname(path) or "."
+        os.makedirs(folder, exist_ok=True)
+        def replace(target, content, mode):
+            fd, tmp = tempfile.mkstemp(dir=folder)
+            try:
+                with os.fdopen(fd, "wb") as f:
+                    f.write(content)
+                    os.fchmod(fd, mode)
+                os.replace(tmp, target)
+            except BaseException:
+                os.unlink(tmp)
+                raise
+        replace(path, data, 0o755)
+        replace(path + ".sha", (expected[:16] + "\\n").encode(), 0o644)
+        print("UPLOAD_OK")
+        """) + " " + RemoteSession.fingerprint(script)
+        runSSH(captureOutput: true, stdinText: script, remoteCommand: command, timeout: 120) { result in
             switch result {
             case .success(let output) where output.contains("UPLOAD_OK"):
                 self.delegate?.source(self, didLog: "已部署 watcher 到 \(remotePath)")
@@ -521,6 +548,13 @@ final class RemoteSession: SourceConnection {
             return
         }
 
+        // 慢连接可能在写入管道时就阻塞，超时从传输前开始计。
+        let deadline = DispatchTime.now() + timeout
+        let watchdog = DispatchWorkItem {
+            if process.isRunning { process.terminate() }
+        }
+        DispatchQueue.global().asyncAfter(deadline: deadline, execute: watchdog)
+
         if let text = stdinText, let handle = process.standardInput as? Pipe {
             // 用会抛 Swift 错误的 write(contentsOf:)：ssh 连不上主机会马上退出，旧的 write(_:) 往关掉的管道里写会抛
             // Objective-C 异常，接不住，整个 App 闪退（远端机器关机时 Kiteline 一启动就崩）
@@ -528,11 +562,6 @@ final class RemoteSession: SourceConnection {
             try? handle.fileHandleForWriting.close()
         }
 
-        let deadline = DispatchTime.now() + timeout
-        let watchdog = DispatchWorkItem {
-            if process.isRunning { process.terminate() }
-        }
-        DispatchQueue.global().asyncAfter(deadline: deadline, execute: watchdog)
         process.waitUntilExit()
         watchdog.cancel()
         group.wait()
@@ -571,9 +600,9 @@ final class RemoteSession: SourceConnection {
         }
     }
 
-    /// 脚本内容指纹（SHA-256 前 16 位十六进制）
+    /// 脚本完整内容的 SHA-256
     static func fingerprint(_ script: String) -> String {
-        SHA256.hash(data: Data(script.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+        SHA256.hash(data: Data(script.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
     static func scriptVersion(_ script: String) -> String? {
@@ -582,14 +611,6 @@ final class RemoteSession: SourceConnection {
                 let parts = line.split(separator: "\"")
                 if parts.count >= 2 { return String(parts[1]) }
             }
-        }
-        return nil
-    }
-
-    static func parseVersion(from output: String) -> String? {
-        for line in output.split(separator: "\n") where line.hasPrefix("VERSION=") {
-            let value = line.replacingOccurrences(of: "VERSION=", with: "").trimmingCharacters(in: .whitespaces)
-            return value.isEmpty ? nil : value
         }
         return nil
     }

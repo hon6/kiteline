@@ -38,8 +38,9 @@ final class Store: KLObservable {
     /// 设置里打开「模拟免费版」才按真的订阅状态来。
     /// KL_DEVBUILD：ios/build.sh device 装到手机上的开发版（含 CONFIG=Release 的优化版）都带这个标记，同样放开；App Store / TestFlight 版不带
     #if DEBUG || KL_DEVBUILD
-    @Tracked var simulateFree = UserDefaults.standard.bool(forKey: "simulateFree") {
-        didSet { UserDefaults.standard.set(simulateFree, forKey: "simulateFree"); publish() }
+    // 免费版模拟只在本次运行有效，避免覆盖安装开发版后沿用上次测试的订阅限制。
+    @Tracked var simulateFree = false {
+        didSet { publish() }
     }
     #endif
 

@@ -272,6 +272,57 @@ def check_codex_fork_history():
 check_codex_fork_history()
 
 
+def check_codex_past():
+    home = os.path.join(ROOT, "cold")
+    logs = os.path.join(home, "sessions")
+    os.makedirs(logs)
+    ids = ["01234567-89ab-4def-8123-%012d" % i for i in range(6)]
+    db = sqlite3.connect(os.path.join(home, "state_5.sqlite"))
+    db.execute("CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, cwd TEXT, updated_at INTEGER, "
+               "archived INTEGER, name TEXT, source TEXT)")
+    for n, sid in enumerate(ids):
+        path = os.path.join(home if n == 4 else logs, "rollout-test-" + sid + ".jsonl")
+        if n != 5:
+            with open(path, "w", encoding="utf-8") as handle:
+                for text in ("first message", "unique reply"):
+                    entry = rollout_line("response_item", {"type": "message", "role": "user",
+                                         "content": [{"type": "input_text", "text": text}]})
+                    handle.write(json.dumps(entry) + "\n")
+        db.execute("INSERT INTO threads VALUES (?,?,?,?,?,?,?)",
+                   (sid, path, os.path.join(home, str(n)), 1000 + n, n == 2, "自定义标题" + str(n),
+                    "subagent" if n == 3 else "cli"))
+    db.commit()
+    db.close()
+    with mock.patch.object(W, "CODEX_HOME", home), mock.patch.object(W, "PROJECTS_DIR", os.path.join(home, "absent")):
+        watcher = W.Watcher(W.AgentPlugins(plugins=[W.CodexPlugin()], external=[]))
+
+        def request(cmd, **kwargs):
+            return watcher.handle(dict(cmd=cmd, **kwargs))
+
+        meta = request("session_info", sessionId=ids[0])["session"]
+        check("重启后直接按 ID 找回 Codex，会话不变成在线", meta["agent"] == "codex" and meta["sessionId"] == ids[0]
+              and meta["cwd"] == os.path.join(home, "0") and not watcher.live and not watcher.sessions)
+        rows = request("sessions_list")["sessions"]
+        check("无 Claude 目录也能列出 Codex，排除归档、子任务、越界与缺失记录",
+              [m["sessionId"] for m in rows] == [ids[1], ids[0]] and rows[1] == meta)
+        check("历史先筛项目和路径再截断", request("sessions_list", project="0", limit=1)["sessions"] == [meta]
+              and request("sessions_list", cwd=meta["cwd"])["sessions"] == [meta]
+              and request("sessions_list", limit=1)["sessions"] == rows[:1])
+        page = request("history", sessionId=ids[0], limit=1)
+        check("历史按 Codex 格式读和翻页", page["items"][0]["text"] == "unique reply" and page["hasMore"]
+              and request("history", sessionId=ids[0], before=int(page["items"][0]["id"].split(".")[0]))["items"][0]["text"] == "first message")
+        check("标题只在索引里也搜得到，正文支持全局和会话内搜索",
+              request("search", q="自定义标题0")["results"][0]["sessionId"] == ids[0]
+              and len(request("search", q="unique reply")["results"]) == 2
+              and request("search", q="unique reply", sessionId=ids[0])["results"][0]["hits"][0]["t"] == "user")
+        watcher = W.Watcher(W.AgentPlugins(plugins=[W.CodexPlugin()], external=[], off=["codex"]))
+        check("关闭 Codex 后历史和搜索均不列", not request("sessions_list")["sessions"]
+              and not request("search", q="unique reply")["results"])
+
+
+check_codex_past()
+
+
 # PATH 下的快捷路径也可能指向编辑器扩展精简版；独立安装版仍走后台服务。
 for bundled, target in [(True, "openai.chatgpt-26.1215"), (False, "standalone")]:
     cli = os.path.join(ROOT, "bin", "codex")

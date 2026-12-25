@@ -1,5 +1,12 @@
 # Kiteline for Windows and Linux — Release Notes
 
+## 1.0.83（2026-12-26）
+
+### Bug Fixes
+
+- Fixed an issue where Codex conversations disappeared from history after restarting the computer. You can now find and reopen them from History.
+- Search results now identify replies from Codex by name.
+
 ## 1.0.82（2026-12-24）
 
 ### Improvements
