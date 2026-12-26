@@ -1,5 +1,11 @@
 # Kiteline for Windows and Linux — Release Notes
 
+## 1.0.84（2026-12-26）
+
+### Bug Fixes
+
+- Fixed missing image previews when multiple messages referenced the same image or you switched conversations while images were loading.
+
 ## 1.0.83（2026-12-26）
 
 ### Bug Fixes

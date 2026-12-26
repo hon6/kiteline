@@ -23,7 +23,8 @@ public static class FileCards
     static readonly Dictionary<string, JsonNode> Infos = [];
     static readonly Dictionary<string, Bitmap> Thumbs = [];
     static readonly Dictionary<string, JsonNode> Metas = [];
-    static readonly HashSet<string> InfoAsked = [], ThumbAsked = [];
+    // 请求在 UI 线程上合并，所有引用同一文件的消息（含重建的行）都要等结果再刷新。
+    static readonly Dictionary<string, Task> PendingInfos = [], PendingThumbs = [], PendingPreviews = [];
 
     static string Id(string key, string path) => key + "\n" + path;
     static bool Supported => AppModel.Shared.Features.Contains("fileCards");
@@ -72,10 +73,30 @@ public static class FileCards
 
     static async void LoadInfos(string key, List<string> refs, Action done)
     {
-        var wanted = refs.Where(r => !InfoAsked.Contains(Id(key, r))).ToList();
-        if (!Supported || wanted.Count == 0) { done(); return; }
-        foreach (var r in wanted) InfoAsked.Add(Id(key, r));
-        var query = new Dictionary<string, string> { ["key"] = key, ["paths"] = JsonSerializer.Serialize(wanted) };
+        if (!Supported) { done(); return; }
+        var waiting = new HashSet<Task>();
+        var wanted = new List<string>();
+        foreach (var path in refs.Distinct())
+        {
+            var id = Id(key, path);
+            if (Infos.ContainsKey(id)) continue;
+            if (PendingInfos.TryGetValue(id, out var pending)) waiting.Add(pending);
+            else wanted.Add(path);
+        }
+        foreach (var batch in wanted.Chunk(24))
+        {
+            var task = FetchInfos(key, batch);
+            foreach (var path in batch) PendingInfos[Id(key, path)] = task;
+            waiting.Add(task);
+        }
+        await Task.WhenAll(waiting);
+        foreach (var path in wanted) PendingInfos.Remove(Id(key, path));
+        done();
+    }
+
+    static async Task FetchInfos(string key, string[] paths)
+    {
+        var query = new Dictionary<string, string> { ["key"] = key, ["paths"] = JsonSerializer.Serialize(paths) };
         if (Cwd(key) is string cwd) query["cwd"] = cwd;
         try
         {
@@ -84,18 +105,45 @@ public static class FileCards
                 foreach (var item in files)
                     if (item.Str("ref") is string r) Infos[Id(key, r)] = item!;
         }
-        catch { foreach (var r in wanted) InfoAsked.Remove(Id(key, r)); }
-        done();
+        catch { } // 未取得的条目不入缓存，下次可重试。
     }
 
     static async void LoadThumb(string key, string path, Action done)
     {
         var kind = FileLinks.Kind(path);
-        var info = Infos.GetValueOrDefault(Id(key, path));
+        var id = Id(key, path);
+        var info = Infos.GetValueOrDefault(id);
         if (!Supported || info is null || info.Str("error") is not null || info.Bool("secret") == true) return;
         if (kind is not ("image" or "video" or "audio" or "pdf" or "word" or "sheet" or "slides" or "html")) return;
-        if (!ThumbAsked.Add(Id(key, path))) return;
-        var query = new Dictionary<string, string> { ["key"] = key, ["path"] = path, ["size"] = kind is "image" or "video" ? "640" : "160" };
+        if (Metas.ContainsKey(id)) return;
+        await SharedThumb(key, path, kind is "image" or "video" ? 640 : 160, preview: false);
+        if (Metas.ContainsKey(id)) done();
+    }
+
+    /// 查找聊天记录里的小图：不用先问文件信息，直接要预览图（取过的复用）
+    public static async void Preview(string key, string path, int size, Action<Bitmap> done)
+    {
+        var id = Id(key, path);
+        if (!Thumbs.ContainsKey(id) && Supported) await SharedThumb(key, path, size, preview: true);
+        if (Thumbs.GetValueOrDefault(id) is Bitmap have) done(have);
+    }
+
+    static async Task SharedThumb(string key, string path, int size, bool preview)
+    {
+        // 搜索小图不能替代卡片的大图和媒体信息。
+        var requests = preview ? PendingPreviews : PendingThumbs;
+        var id = Id(key, path);
+        if (requests.TryGetValue(id, out var pending)) { await pending; return; }
+        var task = FetchThumb(key, path, size, preview);
+        requests[id] = task;
+        try { await task; }
+        finally { requests.Remove(id); }
+    }
+
+    static async Task FetchThumb(string key, string path, int size, bool preview)
+    {
+        var id = Id(key, path);
+        var query = new Dictionary<string, string> { ["key"] = key, ["path"] = path, ["size"] = size.ToString() };
         if (Cwd(key) is string cwd) query["cwd"] = cwd;
         try
         {
@@ -103,33 +151,11 @@ public static class FileCards
             if (result.Str("thumb") is string b64)
             {
                 using var stream = new MemoryStream(Convert.FromBase64String(b64));
-                Thumbs[Id(key, path)] = new Bitmap(stream);
+                if (!preview || !Thumbs.ContainsKey(id)) Thumbs[id] = new Bitmap(stream);
             }
-            if (result is not null) Metas[Id(key, path)] = result;
-            done();
+            if (!preview && result is not null) Metas[id] = result;
         }
-        catch { ThumbAsked.Remove(Id(key, path)); }
-    }
-
-    static readonly HashSet<string> PreviewAsked = [];
-
-    /// 查找聊天记录里的小图：不用先问文件信息，直接要预览图（取过的复用）
-    public static async void Preview(string key, string path, int size, Action<Bitmap> done)
-    {
-        if (Thumbs.GetValueOrDefault(Id(key, path)) is Bitmap have) { done(have); return; }
-        if (!Supported || !PreviewAsked.Add(Id(key, path))) return;
-        var query = new Dictionary<string, string> { ["key"] = key, ["path"] = path, ["size"] = size.ToString() };
-        if (Cwd(key) is string cwd) query["cwd"] = cwd;
-        try
-        {
-            var result = await AppModel.Shared.Api.Get("/api/filethumb", query);
-            if (result.Str("thumb") is not string b64) return;
-            using var stream = new MemoryStream(Convert.FromBase64String(b64));
-            var bitmap = new Bitmap(stream);
-            Thumbs.TryAdd(Id(key, path), bitmap);
-            done(bitmap);
-        }
-        catch { PreviewAsked.Remove(Id(key, path)); }
+        catch { } // 网络或解码失败不阻止下次加载。
     }
 
     static Control Card(string key, string path)
