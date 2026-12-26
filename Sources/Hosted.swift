@@ -290,8 +290,13 @@ enum Hosted {
                 if agent == nil { setIssue(source.id, nil) }
                 // 这个项目有会话在后台了：它那个最小化着、里面没有会话的 VS Code 窗口用不着了（见 EditorWindows）
                 EditorWindows.settle(.started, cwd: cwd, sourceId: source.id)
+                // Codex 等自行分配会话编号，watcher 先回空串。不能把它拼成「来源#」。
+                func identifier(_ field: String) -> String? {
+                    guard let value = reply[field] as? String, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+                    return value
+                }
                 completion(.success(NewSession.Outcome(ok: true, submitted: submitted, openedWindow: false, message: shown,
-                                                       sessionId: reply["sessionId"] as? String)))
+                                                       sessionId: identifier("sessionId"), hostedId: identifier("hosted"))))
             case .failure(let error):
                 Log.write(agent == nil ? "新会话：后台启动失败（\(error.description)），改在 VS Code 中打开"
                                        : "新会话：后台启动 \(agent ?? "")失败（\(error.description)）")

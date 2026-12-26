@@ -1,5 +1,12 @@
 # Kiteline Release Notes
 
+## 3.49.81（2026-12-26）
+
+### Bug Fixes
+
+- Fixed an issue where images in new replies sometimes appeared only as links until you switched conversations.
+- Fixed an issue where handing off to Codex could split a conversation in two and incorrectly show the computer as offline. You can now follow progress and reply in the original conversation.
+
 ## 3.49.80（2026-12-26）
 
 ### Bug Fixes

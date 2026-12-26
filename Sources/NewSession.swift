@@ -17,6 +17,8 @@ enum NewSession {
         var message: String
         /// 后台起的会话的编号（会话群拉 agent 进群要用它认成员）
         var sessionId: String? = nil
+        /// 托管进程的编号。Codex 等启动时还没有会话编号，后续快照靠它对上。
+        var hostedId: String? = nil
     }
 
     /// 自检用：最近一次（dry-run）要开的会话

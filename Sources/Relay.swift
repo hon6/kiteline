@@ -22,6 +22,7 @@ final class Relay {
         var prompt: String
         var sourceId: String
         var cwd: String
+        var hostedId: String? = nil   // 尚未拿到会话编号时按托管编号认领
         var base: Int? = nil   // 交接回来的段：发起时它的记录文件写到哪了，这以后的算这一段（前后两段在同一个文件里）
     }
 
@@ -63,16 +64,31 @@ final class Relay {
 
     private let lock = NSLock()
     private var chains: [String: Chain] = [:]
+    // 旧版有时把空编号存成「来源#」。保留原始记录，但不能拿它查历史或让超时扫描删掉它。
+    private var legacyChains: [String: Chain] = [:]
     private var url: URL { AppConfig.directoryURL.appendingPathComponent("relay.json") }
 
     private init() {
         if let data = try? Data(contentsOf: url), let saved = try? JSONDecoder().decode(Store.self, from: data) {
-            chains = saved.chains
+            for (head, var chain) in saved.chains {
+                if let invalid = chain.segs.firstIndex(where: { $0.key == $0.sourceId + "#" }) {
+                    legacyChains[head] = chain
+                    chain.segs.removeSubrange(invalid...)
+                }
+                if !chain.segs.isEmpty { chains[head] = chain }
+            }
         }
     }
 
     private func save() {
-        guard let data = try? JSONEncoder().encode(Store(chains: locked { chains })) else { return }
+        let stored = locked {
+            // 其他会话接力时照原样写回。只有这条链有了新接力，才用新段替换无效段。
+            legacyChains.merging(chains) { old, live in
+                let invalid = old.segs.firstIndex { $0.key == $0.sourceId + "#" } ?? 0
+                return live.segs.count > invalid ? live : old
+            }
+        }
+        guard let data = try? JSONEncoder().encode(Store(chains: stored)) else { return }
         try? FileManager.default.createDirectory(at: AppConfig.directoryURL, withIntermediateDirectories: true)
         try? data.write(to: url, options: .atomic)
         // 接力链可能在两次会话快照之间才认出编号（或交接回），主动刷新群名单。
@@ -224,9 +240,9 @@ final class Relay {
         let at = Date().timeIntervalSince1970 * 1000
         let earlier = Set(keys(head).compactMap { $0 }).count > 1   // 前面已经换过人：前几段也一起带上，不然接手的只看得到最后一段
         let prompt = Self.handoffPrompt(Self.agentName(mine) + (cross ? "，在另一台电脑上，同一份项目在这台电脑上就是当前目录" : ""))
-        let finish = { (newKey: String?, targetCwd: String) in
+        let finish = { (newKey: String?, targetCwd: String, hostedId: String?) in
             let seg = Seg(key: newKey, agent: agent, from: mine, at: at, prompt: prompt,
-                          sourceId: targetId, cwd: targetCwd)
+                          sourceId: targetId, cwd: targetCwd, hostedId: newKey == nil ? hostedId : nil)
             let headRecord = AppState.shared.store.record(withKey: head)
             self.locked {
                 var chain = self.chains[head] ?? Chain(title: nil, name: nil, segs: [])
@@ -239,7 +255,13 @@ final class Relay {
             }
             self.save()
             Log.write("接力：「\(snap.name)」交给 \(target.displayName) 上的 \(agent)（\(newKey ?? "编号待认")）")
-            DispatchQueue.main.async { AppState.shared.mobile.publishState() }
+            DispatchQueue.main.async {
+                // 快照可能早于启动回包，不能只等下一次列表变化。
+                if newKey == nil, hostedId != nil { self.scan(hostedOnly: true) }
+                let state = AppState.shared
+                state.onStoreUpdate?(state.store)
+                state.mobile.publishState()
+            }
             done(200, ["ok": true, "key": head, "to": newKey.map { $0 as Any } ?? NSNull(), "agent": agent])
         }
         if Delivery.dryRun {
@@ -247,13 +269,13 @@ final class Relay {
             guard let testKey, !testKey.isEmpty else {   // 测试没给接手的会话：只记日志
                 done(200, ["ok": true, "key": head, "to": NSNull(), "agent": agent]); return
             }
-            finish(testKey, snap.cwd); return
+            finish(testKey, snap.cwd, nil); return
         }
         let launch = { (cwd: String, extra: [String: Any]) in
             Hosted.start(source: target, cwd: cwd, prompt: prompt, submit: true, sessionId: nil, agent: agent == "claude-code" ? nil : agent,
                          extra: extra, accepted: nil) { result in
                 switch result {
-                case .success(let outcome): finish(outcome.sessionId.map { "\(targetId)#\($0)" }, cwd)
+                case .success(let outcome): finish(outcome.sessionId.map { "\(targetId)#\($0)" }, cwd, outcome.hostedId)
                 case .failure(let error): done(400, ["ok": false, "error": Hosted.agentFailure(error)])
                 }
             }
@@ -518,7 +540,10 @@ final class Relay {
     }
 
     /// 后台启动没回会话编号的段：认领同一项目里新出现的那家 agent 的会话；十分钟还没认出来的从链上去掉
-    func scan() {
+    /// 快照和启动回包一到就按托管编号匹配。没有托管编号的仍等定时扫描，避免快照未齐时抢认同项目会话。
+    func scan(hostedOnly: Bool = false) {
+        guard locked({ chains.values.contains { $0.segs.contains { $0.key == nil && (!hostedOnly || $0.hostedId != nil) } } }) else { return }
+        var adopted = Set<String>()
         let now = Date().timeIntervalSince1970 * 1000
         let records = AppState.shared.store.records
         let changed: Bool = locked {
@@ -531,11 +556,18 @@ final class Relay {
                 if chain.segs.isEmpty { chains[head] = nil; continue }
                 for index in chain.segs.indices where chain.segs[index].key == nil {
                     let seg = chain.segs[index]
-                    if let found = records.first(where: { r in
-                        !used.contains(r.key) && r.sourceId == seg.sourceId && r.snapshot.cwd == seg.cwd
-                            && r.snapshot.agentID == seg.agent && (r.snapshot.startedAt ?? 0) >= seg.at - 5000
-                    }) {
+                    if hostedOnly && seg.hostedId == nil { continue }
+                    let matches = records.filter { r in
+                        guard !used.contains(r.key), !r.snapshot.sessionId.isEmpty, r.sourceId == seg.sourceId,
+                              r.snapshot.agentID == seg.agent else { return false }
+                        // 同项目可能同时开多个 Codex，托管编号已知时只认这一份。
+                        if let id = seg.hostedId { return r.snapshot.hosted == id }
+                        return r.snapshot.cwd == seg.cwd && (r.snapshot.startedAt ?? 0) >= seg.at - 5000
+                    }
+                    if matches.count == 1, let found = matches.first {
                         chain.segs[index].key = found.key
+                        chain.segs[index].hostedId = nil
+                        adopted.insert(head)
                         used.insert(found.key)
                         changed = true
                     }
@@ -546,7 +578,13 @@ final class Relay {
         }
         if changed {
             save()
-            AppState.shared.mobile.publishState()
+            let state = AppState.shared
+            // 快照和启动回包两条路径都会在扫描后刷新列表。
+            if !hostedOnly {
+                state.onStoreUpdate?(state.store)
+                state.mobile.publishState()
+            }
+            for head in adopted { state.mobile.publish(event: "reset", payload: ["key": head]) }
         }
     }
 

@@ -599,6 +599,7 @@ extension AppState {
 
 extension AppState: SessionStoreDelegate {
     func sessionStoreDidUpdate(_ store: SessionStore) {
+        Relay.shared.scan(hostedOnly: true)
         onStoreUpdate?(store)
         IdleClose.shared.storeUpdated(store.records)
         mobile.publishState()

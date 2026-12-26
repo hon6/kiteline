@@ -126,6 +126,16 @@ final class FileCardStore: KLObservable {
 
     static func cwd(_ model: AppModel, _ key: String) -> String? { model.session(key)?.cwd ?? model.pastMeta[key]?.cwd }
 
+    // Mac 主包的 ChatDeck 先把新行挂上量高度，再摘下、正式显示。测量时的 .task 会被取消，
+    // 新行却可能已经因为 infoAsked / thumbAsked 跳过了请求。让共享缓存的请求独立于行的生命周期。
+    private func fetch(_ api: MacAPI, _ path: String, _ query: [String: String]) async throws -> [String: Any] {
+        #if os(macOS) && KL_MODERN
+        return try await Task { try await api.get(path, query) }.value
+        #else
+        return try await api.get(path, query)
+        #endif
+    }
+
     /// 一条消息里的几个文件一起问（电脑端旧版没有这个接口：不问，卡片只按文件名显示）
     func load(_ model: AppModel, key: String, refs: [String]) async {
         guard model.hostFeatures.contains("fileCards") else { return }
@@ -137,7 +147,7 @@ final class FileCardStore: KLObservable {
         guard let json = try? JSONSerialization.data(withJSONObject: wanted), let text = String(data: json, encoding: .utf8) else { return }
         query["paths"] = text
         do {
-            let result = try await model.api.get("/api/fileinfo", query)
+            let result = try await fetch(model.api, "/api/fileinfo", query)
             for item in result["files"] as? [[String: Any]] ?? [] {
                 let info = RemoteFileInfo(json: item)
                 infos[Self.id(key, info.ref)] = info
@@ -156,7 +166,7 @@ final class FileCardStore: KLObservable {
         var query = ["key": key, "path": ref, "size": "\(size)"]
         if let cwd = Self.cwd(model, key) { query["cwd"] = cwd }
         do {
-            let result = try await model.api.get("/api/filethumb", query)
+            let result = try await fetch(model.api, "/api/filethumb", query)
             if let text = result["thumb"] as? String, let data = Data(base64Encoded: text), let image = PlatformImage(data: data) {
                 thumbs[id] = image
             }
