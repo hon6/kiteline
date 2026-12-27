@@ -14,13 +14,19 @@ extension AppModel {
         var body: [String: Any] = ["action": action]
         if let agent { body["agent"] = agent }
         do {
-            _ = try await api.postData("/api/limit-resume", ["key": key], body: body)
+            if action == "handoff" {
+                try await postRelay(key, path: "/api/limit-resume", body: body)
+            } else {
+                _ = try await api.postData("/api/limit-resume", ["key": key], body: body)
+            }
             switch action {
             case "now": flash(L("已发送「继续」"))
             case "handoff": flash(L("已交给 %@，它会先读交接记录、检查项目现状再接着做", agentName ?? agent ?? ""))
             case "cancel": flash(L("已取消自动继续"))
             default: flash(L("额度恢复后会自动继续"))
             }
+        } catch is CancellationError {
+            return
         } catch {
             show(error)
         }

@@ -1,7 +1,7 @@
 {
  "id": "antigravity",
  "name": "Antigravity",
- "version": "1.1.5",
+ "version": "1.1.6",
  "summary": "Google 的 agent 编程工具：查看命令行、桌面版的会话、状态和完整对话；命令行在 tmux 中运行、或由 Kiteline 在后台运行时可回复、确认、回答提问和中断",
  "summaryEn": "Google's agentic coding tool: view sessions, status and full conversations from the CLI and desktop app; reply, confirm, answer questions and interrupt when the CLI runs in tmux or in the background through Kiteline",
  "needs": [
@@ -92,8 +92,8 @@
  ],
  "speaker": "Antigravity",
  "caps": [],
- "notes": "在 macOS 27 上，Antigravity 没有运行时也能读出它的记录。",
- "notesEn": "On macOS 27, Antigravity records can be read even when Antigravity isn't running.",
+ "notes": "修复了在 Antigravity CLI 中带图回复时，消息可能留在输入框里未发送的问题。",
+ "notesEn": "Fixed a problem where replies with images could remain unsent in the Antigravity CLI input box.",
  "gaps": [
   {
    "kind": "unsupported",

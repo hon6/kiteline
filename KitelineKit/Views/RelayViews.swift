@@ -1,4 +1,9 @@
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 // 换个 Agent 接力（电脑端 Sources/Relay.swift、desktop/kiteline/relay.py）：
 // 会话停在出错上（额度用完、登录失效、接口出错……）时，对话里那条红色提示下面一个「换个 Agent 接力」，
@@ -8,13 +13,61 @@ extension AppModel {
     /// 连着的电脑能换个 Agent 接力（/api/relay）
     var supportsRelay: Bool { hostFeatures.contains("relay") }
 
+    /// 第一次请求只允许读取已有编号。缺少编号时由发起端确认，再原样带回主机给出的会话和目录。
+    func postRelay(_ key: String, path: String = "/api/relay", body: [String: Any]) async throws {
+        guard hostFeatures.contains("relayProject") else {
+            throw APIError(message: L("请先更新电脑端，再使用接力"), status: 400)
+        }
+        var request = body
+        request["projectConsent"] = [String: String]()
+        let data = try await api.postData(path, ["key": key], body: request)
+        let result = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        guard let required = result?["projectRequired"] as? [String: String], let cwd = required["cwd"] else { return }
+        hold(nil)
+        guard await confirmRelayProject(cwd) else { throw CancellationError() }
+        request["projectConsent"] = required
+        let reply = try await api.postData(path, ["key": key], body: request)
+        if (try JSONSerialization.jsonObject(with: reply) as? [String: Any])?["projectRequired"] != nil {
+            throw APIError(message: L("会话或项目已变化，请重新接力"), status: 409)
+        }
+    }
+
+    private func confirmRelayProject(_ cwd: String) async -> Bool {
+        let title = L("允许创建项目标识并接力？")
+        let message = L("接力需要在项目目录「%@」下创建 .kiteline 文件夹，并将项目唯一标识写入 .kiteline/project.json。取消后不会创建文件，也不会接力。", cwd)
+        let accept = L("创建并接力")
+        #if os(macOS)
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        alert.addButton(withTitle: L("取消"))
+        alert.addButton(withTitle: accept)
+        guard let window = NSApp.keyWindow ?? NSApp.mainWindow, window.attachedSheet == nil else { return false }
+        return await withCheckedContinuation { continuation in
+            alert.beginSheetModal(for: window) { continuation.resume(returning: $0 == .alertSecondButtonReturn) }
+        }
+        #else
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+            .first(where: { $0.activationState == .foregroundActive && $0.windows.contains(where: { $0.isKeyWindow }) }),
+              var presenter = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController else { return false }
+        while let next = presenter.presentedViewController { presenter = next }
+        guard !presenter.isBeingDismissed, !(presenter is UIAlertController) else { return false }
+        return await withCheckedContinuation { continuation in
+            let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: L("取消"), style: .cancel) { _ in continuation.resume(returning: false) })
+            alert.addAction(UIAlertAction(title: accept, style: .default) { _ in continuation.resume(returning: true) })
+            presenter.present(alert, animated: true)
+        }
+        #endif
+    }
+
     /// 发起接力；成功返回 true（电脑端整理交接记录、在那台电脑上启动，要几秒到几十秒）
     @discardableResult
     func relay(_ key: String, agent: String, agentName: String, sourceId: String? = nil) async -> Bool {
         var body: [String: Any] = ["agent": agent]
         if let sourceId { body["sourceId"] = sourceId }
         return await relayWork(key, L("正在交给 %@，整理交接记录并启动…", agentName)) {
-            _ = try await self.api.postData("/api/relay", ["key": key], body: body)
+            try await self.postRelay(key, body: body)
             return L("已交给 %@ 接着做，它会先读交接记录、检查项目现状", agentName)
         }
     }
@@ -32,6 +85,9 @@ extension AppModel {
         do {
             flash(try await work())
             return true
+        } catch is CancellationError {
+            hold(nil)
+            return false
         } catch {
             show(error)
             return false
@@ -48,7 +104,7 @@ extension AppModel {
     @discardableResult
     func relayBack(_ key: String, to: RelayInfo.Back) async -> Bool {
         await relayWork(key, L("正在交接回 %@，整理中间的内容…", to.label)) {
-            _ = try await self.api.postData("/api/relay", ["key": key], body: ["backTo": to.key])
+            try await self.postRelay(key, body: ["backTo": to.key])
             return L("已交接回 %@，它会先读中间的交接记录再接着做", to.label)
         }
     }

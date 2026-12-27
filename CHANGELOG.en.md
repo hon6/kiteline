@@ -1,5 +1,16 @@
 # Kiteline Release Notes
 
+## 3.49.82（2026-12-26）
+
+### Improvements
+
+- You can now follow recent Codex sessions started by Paseo in read-only mode. Reply and approve requests in Paseo.
+- Browsing projects no longer creates files in your folders. If a handoff needs a new project ID, Kiteline shows the project folder and asks for permission first. Canceling leaves your project unchanged and stops the handoff.
+
+### Bug Fixes
+
+- Screenshots and images viewed by Codex now appear alongside the test steps when the session includes the image data.
+
 ## 3.49.81（2026-12-26）
 
 ### Bug Fixes

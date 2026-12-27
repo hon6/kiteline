@@ -212,9 +212,37 @@ final class Relay {
     // MARK: - 发起
 
     /// 把 key（或它所在链上现在那个会话）交给 agent。sourceId：交给哪台电脑上的（nil = 同一台）。完成回调：(状态码, 回复)
+    /// 只信任当前会话的实际目录。首次缺少项目标识时把确认信息交给发起端。
+    private func ensureProject(current: String, cwd: String, consent: [String: String]?,
+                               done: @escaping (Int, [String: Any]) -> Void, proceed: @escaping () -> Void) {
+        func fail(_ message: String) { done(400, ["ok": false, "error": message]) }
+        guard let link = AppState.shared.source(withId: Self.split(key: current).source), link.hostFeatures.contains("relayProject") else {
+            fail("电脑上的 Kiteline 组件版本较旧，请更新后重试"); return
+        }
+        let expected = ["session": current, "cwd": cwd]
+        if let consent, !consent.isEmpty, consent != expected {
+            done(409, ["ok": false, "error": "会话或项目已变化，请重新接力"]); return
+        }
+        let create = !cwd.isEmpty && consent == expected
+        link.request(["cmd": "relay_project", "cwd": cwd, "create": create], timeout: 20) { result in
+            DispatchQueue.main.async {
+                switch result {
+                case .failure(let error): fail(error.description)
+                case .success(let reply):
+                    if let id = reply["projectId"] as? String, !id.isEmpty { proceed(); return }
+                    guard !cwd.isEmpty, !create, reply["projectId"] is NSNull else {
+                        fail("无法读取或创建项目标识，请检查项目目录及写入权限"); return
+                    }
+                    guard consent?.isEmpty == true else { fail("请更新客户端后确认创建项目标识"); return }
+                    done(200, ["ok": true, "projectRequired": expected])
+                }
+            }
+        }
+    }
+
     /// 跨电脑时：原电脑的 watcher 整理交接内容和目录指纹（handoff_export），目标电脑按挂载点找到同一份文件的目录（locate_dir），
     /// 交接内容随 hosted_start 带过去、存在目标电脑上
-    func start(key: String, agent: String, testKey: String?, sourceId: String? = nil, done: @escaping (Int, [String: Any]) -> Void) {
+    func start(key: String, agent: String, testKey: String?, sourceId: String? = nil, consent: [String: String]? = nil, done: @escaping (Int, [String: Any]) -> Void) {
         let head = head(of: key) ?? key
         let current = current(head)
         guard let record = AppState.shared.store.record(withKey: current) else {
@@ -271,41 +299,44 @@ final class Relay {
             }
             finish(testKey, snap.cwd, nil); return
         }
-        let launch = { (cwd: String, extra: [String: Any]) in
-            Hosted.start(source: target, cwd: cwd, prompt: prompt, submit: true, sessionId: nil, agent: agent == "claude-code" ? nil : agent,
-                         extra: extra, accepted: nil) { result in
-                switch result {
-                case .success(let outcome): finish(outcome.sessionId.map { "\(targetId)#\($0)" }, cwd, outcome.hostedId)
-                case .failure(let error): done(400, ["ok": false, "error": Hosted.agentFailure(error)])
+        ensureProject(current: current, cwd: snap.cwd, consent: consent, done: done, proceed: proceed)
+        func proceed() {
+            let launch = { (cwd: String, extra: [String: Any]) in
+                Hosted.start(source: target, cwd: cwd, prompt: prompt, submit: true, sessionId: nil, agent: agent == "claude-code" ? nil : agent,
+                             extra: extra, accepted: nil) { result in
+                    switch result {
+                    case .success(let outcome): finish(outcome.sessionId.map { "\(targetId)#\($0)" }, cwd, outcome.hostedId)
+                    case .failure(let error): done(400, ["ok": false, "error": Hosted.agentFailure(error)])
+                    }
                 }
             }
-        }
-        guard cross || earlier else {
-            guard AppState.shared.source(withId: source.id)?.hostFeatures.contains("handoff") == true else {
-                done(400, ["ok": false, "error": "该电脑上的 Kiteline 组件版本较旧，请更新后重试"]); return
+            guard cross || earlier else {
+                guard AppState.shared.source(withId: source.id)?.hostFeatures.contains("handoff") == true else {
+                    done(400, ["ok": false, "error": "该电脑上的 Kiteline 组件版本较旧，请更新后重试"]); return
+                }
+                launch(snap.cwd, ["handoffFrom": snap.sessionId, "handoffAgent": mine]); return
             }
-            launch(snap.cwd, ["handoffFrom": snap.sessionId, "handoffAgent": mine]); return
-        }
-        guard let sourceLink = AppState.shared.source(withId: source.id), sourceLink.hostFeatures.contains("handoff2"),
-              targetLink.hostFeatures.contains("handoff2") else {
-            done(400, ["ok": false, "error": "两台电脑上的 Kiteline 组件要更新到最新版才能跨电脑接力"]); return
-        }
-        collect(head, from: 0) { result in
-            guard case .success(let (text, exported)) = result else {
-                if case .failure(let error) = result { done(400, ["ok": false, "error": "整理交接内容失败：\(error.description)"]) }
-                return
+            guard let sourceLink = AppState.shared.source(withId: source.id), sourceLink.hostFeatures.contains("handoff2"),
+                  targetLink.hostFeatures.contains("handoff2") else {
+                done(400, ["ok": false, "error": "两台电脑上的 Kiteline 组件要更新到最新版才能跨电脑接力"]); return
             }
-            guard cross else { DispatchQueue.main.async { launch(snap.cwd, ["handoffText": text]) }; return }
-            targetLink.request(["cmd": "locate_dir", "path": exported["cwd"] as? String ?? snap.cwd,
-                                "fingerprint": exported["fingerprint"] ?? NSNull(),
-                                "projectId": exported["projectId"] ?? NSNull()], timeout: 60) { found in
-                Self.logLocate(found, exported, target.displayName)
-                if case .failure(let error) = found { done(400, ["ok": false, "error": "整理交接内容失败：\(error.description)"]); return }
-                guard case .success(let reply) = found, let cwd = reply["path"] as? String, !cwd.isEmpty else {
-                    done(400, ["ok": false, "error": "在「\(target.displayName)」上找不到这个项目的目录：两台电脑要能看到同一份文件（例如都挂载了同一台电脑的文件夹）"])
+            collect(head, from: 0) { result in
+                guard case .success(let (text, exported)) = result else {
+                    if case .failure(let error) = result { done(400, ["ok": false, "error": "整理交接内容失败：\(error.description)"]) }
                     return
                 }
-                DispatchQueue.main.async { launch(cwd, ["handoffText": text]) }
+                guard cross else { DispatchQueue.main.async { launch(snap.cwd, ["handoffText": text]) }; return }
+                targetLink.request(["cmd": "locate_dir", "path": exported["cwd"] as? String ?? snap.cwd,
+                                    "fingerprint": exported["fingerprint"] ?? NSNull(),
+                                    "projectId": exported["projectId"] ?? NSNull()], timeout: 60) { found in
+                    Self.logLocate(found, exported, target.displayName)
+                    if case .failure(let error) = found { done(400, ["ok": false, "error": "整理交接内容失败：\(error.description)"]); return }
+                    guard case .success(let reply) = found, let cwd = reply["path"] as? String, !cwd.isEmpty else {
+                        done(400, ["ok": false, "error": "在「\(target.displayName)」上找不到这个项目的目录：两台电脑要能看到同一份文件（例如都挂载了同一台电脑的文件夹）"])
+                        return
+                    }
+                    DispatchQueue.main.async { launch(cwd, ["handoffText": text]) }
+                }
             }
         }
     }
@@ -383,6 +414,9 @@ final class Relay {
                 next(n + 1, last)
             }
             guard let link = ask.link, link.state.isLive else { failed(RemoteError("电脑当前离线")); return }
+            guard link.hostFeatures.contains("relayProject") else {
+                failed(RemoteError("电脑上的 Kiteline 组件版本较旧，请更新后重试")); return
+            }
             link.request(ask.body, timeout: 60) { result in
                 switch result {
                 case .success(let reply):
@@ -476,7 +510,7 @@ final class Relay {
     }
 
     /// 交接回前面干过的会话 to：它自己恢复过来接着做（之前的上下文都在），中间别人做的那几段整理成交接文件带给它（主线程调用）
-    func back(key: String, to: String, done: @escaping (Int, [String: Any]) -> Void) {
+    func back(key: String, to: String, consent: [String: String]? = nil, done: @escaping (Int, [String: Any]) -> Void) {
         func fail(_ message: String) { done(400, ["ok": false, "error": message]) }
         guard let head = head(of: key) else { fail("找不到要交接回的会话"); return }
         let keys = keys(head)
@@ -495,42 +529,47 @@ final class Relay {
         guard target.hostFeatures.contains("handoff3"), tailLink?.state.isLive != true || tailLink?.hostFeatures.contains("handoff3") == true else {
             fail("电脑上的 Kiteline 组件版本较旧，请更新后重试"); return
         }
-        var between: [String] = []
-        for n in (k + 1)..<keys.count {
-            guard let key = keys[n] else { continue }
-            let label = Self.label(agent(head, n), Self.split(key: key).source)
-            if !between.contains(label) { between.append(label) }
-        }
-        let agent = self.agent(head, k), from = self.agent(head, keys.count - 1)
-        let cwd = mine?.snapshot.cwd ?? locked { k > 0 ? chains[head]?.segs[k - 1].cwd : nil } ?? ""
-        let broken = { (error: RemoteError) in fail("整理交接内容失败：\(error.description)") }
-        collect(head, from: k + 1) { result in
-            guard case .success(let (text, _)) = result else { if case .failure(let error) = result { broken(error) }; return }
-            target.request(["cmd": "handoff_save", "text": text], timeout: 30) { saved in
-                guard case .success(let file) = saved else { if case .failure(let error) = saved { broken(error) }; return }
-                // 它的记录现在写到哪了：这以后的算交回来以后的一段（前后两段在同一个文件里，按位置分，不靠两台电脑的钟）
-                target.request(["cmd": "history", "sessionId": sid, "limit": 1], timeout: 30) { page in
-                    guard case .success(let page) = page else { if case .failure(let error) = page { broken(error) }; return }
-                    let prompt = Self.backPrompt(between.joined(separator: "、"), file["path"] as? String ?? "")
-                    let seg = Seg(key: to, agent: agent, from: from, at: Date().timeIntervalSince1970 * 1000, prompt: prompt,
-                                  sourceId: sourceId, cwd: cwd, base: (page["end"] as? NSNumber)?.intValue ?? 0)
-                    DispatchQueue.main.async {
-                        self.locked { self.chains[head]?.segs.append(seg) }   // 先记上再发：它一动起来的对话增量就算新的一段
-                        self.save()
-                        AppState.shared.mobile.relayResume(key: to, text: prompt) { response in
-                            let reply = (try? JSONSerialization.jsonObject(with: response.body)) as? [String: Any] ?? [:]
-                            DispatchQueue.main.async {
-                                guard response.status == 200, reply["ok"] as? Bool != false else {
-                                    self.locked { self.chains[head]?.segs.removeAll { $0.key == to && $0.at == seg.at } }
-                                    self.save()
+        let projectCwd = store.record(withKey: tail)?.snapshot.cwd ?? locked { chains[head]?.segs.last?.cwd } ?? ""
+        if Delivery.dryRun { proceed() }
+        else { ensureProject(current: tail, cwd: projectCwd, consent: consent, done: done, proceed: proceed) }
+        func proceed() {
+            var between: [String] = []
+            for n in (k + 1)..<keys.count {
+                guard let key = keys[n] else { continue }
+                let label = Self.label(agent(head, n), Self.split(key: key).source)
+                if !between.contains(label) { between.append(label) }
+            }
+            let agent = self.agent(head, k), from = self.agent(head, keys.count - 1)
+            let cwd = mine?.snapshot.cwd ?? locked { k > 0 ? chains[head]?.segs[k - 1].cwd : nil } ?? ""
+            let broken = { (error: RemoteError) in fail("整理交接内容失败：\(error.description)") }
+            collect(head, from: k + 1) { result in
+                guard case .success(let (text, _)) = result else { if case .failure(let error) = result { broken(error) }; return }
+                target.request(["cmd": "handoff_save", "text": text], timeout: 30) { saved in
+                    guard case .success(let file) = saved else { if case .failure(let error) = saved { broken(error) }; return }
+                    // 它的记录现在写到哪了：这以后的算交回来以后的一段（前后两段在同一个文件里，按位置分，不靠两台电脑的钟）
+                    target.request(["cmd": "history", "sessionId": sid, "limit": 1], timeout: 30) { page in
+                        guard case .success(let page) = page else { if case .failure(let error) = page { broken(error) }; return }
+                        let prompt = Self.backPrompt(between.joined(separator: "、"), file["path"] as? String ?? "")
+                        let seg = Seg(key: to, agent: agent, from: from, at: Date().timeIntervalSince1970 * 1000, prompt: prompt,
+                                      sourceId: sourceId, cwd: cwd, base: (page["end"] as? NSNumber)?.intValue ?? 0)
+                        DispatchQueue.main.async {
+                            self.locked { self.chains[head]?.segs.append(seg) }   // 先记上再发：它一动起来的对话增量就算新的一段
+                            self.save()
+                            AppState.shared.mobile.relayResume(key: to, text: prompt) { response in
+                                let reply = (try? JSONSerialization.jsonObject(with: response.body)) as? [String: Any] ?? [:]
+                                DispatchQueue.main.async {
+                                    guard response.status == 200, reply["ok"] as? Bool != false else {
+                                        self.locked { self.chains[head]?.segs.removeAll { $0.key == to && $0.at == seg.at } }
+                                        self.save()
+                                        AppState.shared.mobile.publishState()
+                                        let reason = [reply["error"], reply["message"]].compactMap { $0 as? String }.first { !$0.isEmpty }
+                                        fail(reason ?? "未能恢复原会话"); return
+                                    }
+                                    Log.write("接力：「\(self.locked { self.chains[head]?.title } ?? head)」交接回 \(to)")
                                     AppState.shared.mobile.publishState()
-                                    let reason = [reply["error"], reply["message"]].compactMap { $0 as? String }.first { !$0.isEmpty }
-                                    fail(reason ?? "未能恢复原会话"); return
+                                    AppState.shared.mobile.publish(event: "reset", payload: ["key": head])   // 各端重新读一次记录：多了一段、一条分隔行
+                                    done(200, ["ok": true, "key": head, "to": to, "agent": agent])
                                 }
-                                Log.write("接力：「\(self.locked { self.chains[head]?.title } ?? head)」交接回 \(to)")
-                                AppState.shared.mobile.publishState()
-                                AppState.shared.mobile.publish(event: "reset", payload: ["key": head])   // 各端重新读一次记录：多了一段、一条分隔行
-                                done(200, ["ok": true, "key": head, "to": to, "agent": agent])
                             }
                         }
                     }
@@ -856,12 +895,12 @@ final class Relay {
             let answer = { (status: Int, reply: [String: Any]) in
                 respond(status == 200 ? .json(reply) : .error(reply["error"] as? String ?? "接力失败", status: status))
             }
-            if let to = body["backTo"] as? String, !to.isEmpty { self.back(key: key, to: to, done: answer); return }
+            if let to = body["backTo"] as? String, !to.isEmpty { self.back(key: key, to: to, consent: body["projectConsent"] as? [String: String], done: answer); return }
             if body["fork"] as? Bool == true {
                 self.fork(key: key, agent: body["agent"] as? String ?? "", sourceId: body["sourceId"] as? String, done: answer); return
             }
             self.start(key: key, agent: body["agent"] as? String ?? "", testKey: Delivery.dryRun ? body["testKey"] as? String : nil,
-                       sourceId: body["sourceId"] as? String, done: answer)
+                       sourceId: body["sourceId"] as? String, consent: body["projectConsent"] as? [String: String], done: answer)
         }
     }
 }

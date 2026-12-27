@@ -702,8 +702,17 @@ try:
           and (g.get("last") or {}).get("subject") == "init" and g.get("ahead") == 0, str(extra_repo)[:300])
     check("额外目录：不存在的标出来、不跑 git，相对路径忽略", listed.get(gone, {}).get("exists") is False
           and "git" not in listed.get(gone, {}) and "相对路径" not in listed, str(listed.get(gone)))
-    # 项目唯一 id：.kiteline/project.json，没有就生成；git 仓库里写进 .git/info/exclude，不算新文件；同一个文件夹换条路径读到同一个 id
-    pid = extra_repo.get("projectId") or ""
+    # 浏览、交接预检都只读。明确批准后才创建，并在后续扫描中复用。
+    marker = os.path.join(repo, ".kiteline")
+    check("项目总览不写项目目录或 Git 排除项", not extra_repo.get("projectId") and not os.path.lexists(marker)
+          and "/.kiteline/" not in open(os.path.join(repo, ".git", "info", "exclude"), encoding="utf-8").read())
+    for consent in (False, "true", 1):
+        res = call({"cmd": "relay_project", "cwd": repo, "create": consent})
+        check("接力未明确同意时只读 " + repr(consent), res.get("ok") and not res.get("projectId") and not os.path.lexists(marker), res)
+    pid = call({"cmd": "relay_project", "cwd": repo, "create": True}).get("projectId") or ""
+    listed_again = call({"cmd": "project_overview", "extra": [repo]})
+    check("项目总览复用已授权编号", pid and any(p.get("projectId") == pid for p in listed_again.get("projects", [])))
+    check("重复同意不会更换编号", pid and call({"cmd": "relay_project", "cwd": repo, "create": True}).get("projectId") == pid)
     link = os.path.join(root, "另一条挂载路径")
     os.symlink(repo, link)
     with open(os.path.join(repo, ".git", "info", "exclude"), encoding="utf-8") as handle:

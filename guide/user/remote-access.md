@@ -15,7 +15,20 @@ Turn on **Remote Access** on the computer, then open the iPhone app once while i
 
 Either way, everything is end-to-end encrypted. The relay can't read the traffic, doesn't store it and doesn't log IP addresses. Moving from Wi-Fi to cellular keeps the connection alive. You don't need a public IP, a server of your own or an open port. You can also run your own relay: see [Self-hosted relay](self-hosted-relay.md).
 
-Remote access requires a **Kiteline Pro** subscription, monthly or annual, priced on the App Store. It pays for the relay servers.
+## What Kiteline Pro covers
+
+The mainland China App Store lists CNY 14/month or CNY 98/year. Your local purchase screen shows the applicable price.
+
+| Use case | Coverage |
+| --- | --- |
+| iPhone, iPad and Apple Watch | Restore purchases on iPhone and iPad with the same purchasing Apple Account. Apple Watch uses the paired iPhone’s subscription. |
+| Connecting from a phone | One subscription covers multiple paired computers with no extra charge per host or simultaneous connection. Servers followed over Remote-SSH carry no separate charge. |
+| Computer-to-computer relay | The initiating computer needs Pro. Connect to it from a subscribed iPhone, iPad or WeChat Mini Program to activate it. Each subscription can bind up to five device codes. A sixth replaces the oldest binding. This limit applies only to device codes. |
+| WeChat Mini Program | Local access is free. Remote access requires a separate purchase in WeChat. |
+| VPN, peer-to-peer or self-hosted relay | Remote phone access requires Pro on all three routes. |
+| Canceling renewal | Pro continues until the paid period ends. After expiry, you keep pairings, local history and same-Wi-Fi access. |
+
+For example, a Windows PC at home, a Mac at work and a Linux machine running Kiteline with `--service` each have their own device code. One subscription covers phone access to all three.
 
 ## Notifications
 

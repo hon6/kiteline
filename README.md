@@ -58,7 +58,7 @@ Your existing agent sessions show up on the phone right away. More in the [insta
 
 - The desktop app is open source (AGPL-3.0) and free, with no limits.
 - The phone app is free, every feature included, whenever your phone is on the same Wi-Fi as your computer.
-- Only remote access, reaching your computer from another network, needs Kiteline Pro: about the price of a cup of bubble tea a month, which pays for the relay servers.
+- Kiteline Pro lets you reach multiple computers from your phone on another network. The mainland China App Store lists CNY 14/month or CNY 98/year. Check your local store for pricing. [Computer-to-computer relay access](guide/user/remote-access.md) has a separate five-device binding limit.
 - No account, no API keys, and no changes to your agents' configuration.
 
 ## Why Kiteline
@@ -570,7 +570,7 @@ Screens are framed by device: iPhone, iPad, Apple Watch and the desktop window. 
 **Use the official build.** If you'd rather not spend time and tokens building and maintaining it yourself, download the official build from the [website](https://tars.betac.cn/download/):
 
 - When your phone and computer are on the same Wi-Fi, every feature is free.
-- To use Kiteline from any network, subscribe to Kiteline Pro in the iPhone app. It costs about as much as a cup of bubble tea a month and pays for server renewal and maintenance.
+- To use Kiteline from any network, subscribe to Kiteline Pro in the iPhone app. Subscriptions cover server and maintenance costs. See [Remote access](guide/user/remote-access.md).
 
 ## Repository layout
 

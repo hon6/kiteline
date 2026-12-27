@@ -48,13 +48,29 @@ public static class RelayViews
     public static IReadOnlyList<RelayBack> Backs(SessionInfo s) =>
         AppModel.Shared.Features.Contains("relayBack") && s.CanReply ? s.Relay?.Back ?? [] : [];
 
+    public static async Task<bool> PostRelay(string key, JsonObject body, string path = "/api/relay")
+    {
+        var model = AppModel.Shared;
+        if (!model.Features.Contains("relayProject")) throw new InvalidOperationException(L("请先更新电脑端，再使用接力"));
+        var query = new Dictionary<string, string> { ["key"] = key };
+        body["projectConsent"] = new JsonObject();
+        var reply = await model.Api.Post(path, body, query);
+        if (reply?["projectRequired"] is not JsonObject required) return true;
+        if (!await Dialogs.Confirm(L("接力需要在项目目录「%@」下创建 .kiteline 文件夹，并将项目唯一标识写入 .kiteline/project.json。取消后不会创建文件，也不会接力。", required.Str("cwd") ?? ""),
+                L("创建并接力"), title: L("允许创建项目标识并接力？"))) return false;
+        body["projectConsent"] = required.DeepClone();
+        var result = await model.Api.Post(path, body, query);
+        if (result?["projectRequired"] != null) throw new InvalidOperationException(L("会话或项目已变化，请重新接力"));
+        return true;
+    }
+
     /// 交接回前面干过的会话：它自己接着做，中间那几段整理好带给它
     public static async Task<bool> HandBack(string key, RelayBack to)
     {
         AppModel.Shared.Flash(L("正在交接回 %@，整理中间的内容…", to.Label));
         try
         {
-            await AppModel.Shared.Api.Post("/api/relay", new JsonObject { ["backTo"] = to.Key }, new Dictionary<string, string> { ["key"] = key });
+            if (!await PostRelay(key, new JsonObject { ["backTo"] = to.Key })) return false;
             AppModel.Shared.Flash(L("已交接回 %@，它会先读中间的交接记录再接着做", to.Label));
             return true;
         }
@@ -140,7 +156,7 @@ public static class RelayViews
         if (target.Device is not null) body["sourceId"] = target.SourceId;
         try
         {
-            await AppModel.Shared.Api.Post("/api/relay", body, new Dictionary<string, string> { ["key"] = key });
+            if (!await PostRelay(key, body)) return false;
             AppModel.Shared.Flash(L("已交给 %@ 接着做，它会先读交接记录、检查项目现状", target.Label));
             return true;
         }

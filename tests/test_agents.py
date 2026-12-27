@@ -140,6 +140,23 @@ check("request_user_input → AskUserQuestion", items and items[0]["name"] == "A
 items = W.normalize_codex_line(100, rollout_line("response_item", {"type": "function_call_output", "call_id": "c1", "output":
     "Chunk ID: 1\nWall time: 0.1 seconds\nProcess exited with code 1\nOriginal token count: 3\nOutput:\nFAIL x\n"}))
 check("工具输出去掉头部，退出码非 0 记失败", items and items[0]["t"] == "result" and items[0]["text"] == "FAIL x" and items[0]["isError"], str(items))
+# Codex 的 exec / view_image 把实际看过的图片放在工具输出，不要求原文件仍存在。
+tool_path = os.path.join(ROOT, "tool-images.jsonl")
+for kind in ("function_call_output", "custom_tool_call_output"):
+    blocks = [{"type": "input_text", "text": "seen"}, {"type": "input_image", "image_url": "data:image/jpeg;base64,QUJD"},
+              {"type": "input_image", "image_url": "https://example.invalid/test.png"}, None,
+              {"type": "input_image", "image_url": "data:image/png;base64,REVG"}]
+    entry = rollout_line("response_item", {"type": kind, "call_id": "shot", "output": blocks})
+    with open(tool_path, "wb") as handle:
+        handle.write(b"{}\n" + json.dumps(entry).encode() + b"\n")
+    row = W.codex_dedup_normalizer(tool_path)(3, entry)[0]
+    check(kind + " → 保留两张图的原下标，正文不含图像数据",
+          row["text"] == "seen" and row.get("images") == [{"ref": "3.1", "mime": "image/jpeg"}, {"ref": "3.4", "mime": "image/png"}]
+          and "base64" not in json.dumps(row))
+    check(kind + " → 按需读取工具图片", W.codex_media(tool_path, "3.4") == {"mime": "image/png", "data": "REVG"})
+    blocks[0]["text"] = "Script running with cell ID 7"
+    frame = W.codex_dedup_normalizer(tool_path)(3, entry)
+    check(kind + " → 运行中保留截图，不提前结束工具", frame and frame[0]["t"] == "agent_image" and len(frame[0]["images"]) == 2)
 check("认不出的行返回空", W.normalize_codex_line(110, rollout_line("token_usage_record", {})) == []
       and W.normalize_codex_line(111, {"type": "turn_context", "payload": {}}) == [])
 aborted = W.normalize_codex_line(120, rollout_line("response_item", {"type": "message", "role": "user", "content": [

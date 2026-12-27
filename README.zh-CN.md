@@ -58,7 +58,7 @@ irm https://tars.betac.cn/install.ps1 | iex
 
 - 电脑端开源（AGPL-3.0），免费，不限功能。
 - 手机和电脑连同一个 Wi-Fi 时，手机 App 全部功能免费。
-- 只有远程访问（在别的网络连回自己的电脑）需要订阅 Kiteline Pro，大约每月一杯奶茶的价格，用来付中继服务器的钱。
+- 手机从其他网络访问电脑需要 Kiteline Pro。中国大陆区 App Store 月付 ¥14、年付 ¥98，价格以购买页为准。一份订阅可从手机访问多台电脑。电脑间经中继连接另有 [5 个设备码的绑定上限](guide/user/remote-access.zh-CN.md)。
 - 不用注册账号，不要 API Key，不改 Agent 的配置。
 
 ## 为什么用 Kiteline
@@ -568,7 +568,7 @@ flowchart LR
 **直接使用**：如果您不希望在构建和维护上投入时间与 token，请直接从[官网](https://tars.betac.cn/download/)下载正式版：
 
 - 手机与电脑连接同一 Wi-Fi 时，全部功能免费使用；
-- 如需在任何网络环境下使用，可在 iPhone App 中订阅 Kiteline Pro。订阅费用约为每月一杯奶茶的价格，用于服务器续费与日常维护。
+- 如需在任何网络环境下使用，可在 iPhone App 中订阅 Kiteline Pro。订阅费用用于服务器续费与日常维护，详见[远程访问](guide/user/remote-access.zh-CN.md)。
 
 ## 目录结构
 

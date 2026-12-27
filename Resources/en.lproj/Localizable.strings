@@ -1438,6 +1438,7 @@
 "会话开始后可继续发送" = "You can keep sending once the session starts";
 "会话开始后第一句发送 /goal，Claude 围绕目标持续工作，确认达成才停；输入框中的内容随后发送。" = "When the session starts, /goal is sent first. Claude keeps working toward the goal and stops only when it is confirmed as met; what you typed in the input box is sent afterwards.";
 "会话或权限模式已更改，请重新选择" = "The session or its permissions changed. Select again.";
+"会话或项目已变化，请重新接力" = "The session or project changed. Start the handoff again.";
 "会话所在的电脑未连接，暂时无法恢复" = "The session's computer is not connected, so it can't be resumed right now";
 "会话所在的电脑没连上" = "The session’s computer isn’t connected";
 "会话所在的设备暂时没有回应，无法确认这条消息是否送达。连接恢复后重新发送时会先核对，不会重复" = "The device running this session is not responding, so delivery could not be confirmed. When you resend after the connection recovers, Kiteline checks the conversation first and will not send a duplicate";
@@ -1595,6 +1596,7 @@
 "像素园区里看各会话" = "Your sessions in a pixel campus";
 "允许" = "Allow";
 "允许使用%@" = "Allow %@";
+"允许创建项目标识并接力？" = "Create a project ID for this handoff?";
 "允许后以你的名义送进会话，开头注明是谁说的；30 分钟没处理自动作废。" = "Approved messages are sent to the session on your behalf, prefixed with who wrote them. Requests expire after 30 minutes.";
 "允许或拒绝" = "allow or deny";
 "允许，且本会话不再询问" = "Allow, and Don’t Ask Again in This Session";
@@ -1894,6 +1896,7 @@
 "创建工单…" = "Create Ticket…";
 "创建并切换" = "Create and Switch";
 "创建并开会话处理" = "Create and start a session";
+"创建并接力" = "Create and Hand Off";
 "创建虚拟屏幕失败" = "Failed to Create Virtual Display";
 "初始化仓库" = "Initialize Repository";
 "删" = "D";
@@ -4024,6 +4027,7 @@
 "接入渠道（直连免费）" = "Connect channel (direct connection, free)";
 "接入的机器人、各自服务的项目" = "Connected bots and the projects they serve";
 "接力失败" = "Handoff failed";
+"接力需要在项目目录「%@」下创建 .kiteline 文件夹，并将项目唯一标识写入 .kiteline/project.json。取消后不会创建文件，也不会接力。" = "To hand off this session, Kiteline needs to create a .kiteline folder in “%@” and save a unique project ID in .kiteline/project.json. Cancel to leave the project untouched and stop the handoff.";
 "接口不可用或连接中断" = "the API was unavailable or the connection dropped";
 "接口不存在" = "Endpoint doesn’t exist.";
 "接口与数据表" = "API and database tables";
@@ -4453,6 +4457,7 @@
 "无法读取「%@」：%@" = "Couldn’t read “%@”: %@";
 "无法读取分享状态：%@" = "Couldn't load sharing status: %@";
 "无法读取剪贴板里的图片" = "Couldn't read the image on the clipboard.";
+"无法读取或创建项目标识，请检查项目目录及写入权限" = "Couldn’t read or create the project ID. Check the project folder and write permissions.";
 "无法读取文件" = "Couldn't read the files";
 "无法读取文件：%@" = "Couldn't read the file: %@";
 "无法读取此截图" = "Can’t read this screenshot.";
@@ -5227,6 +5232,7 @@
 "正常" = "Normal";
 "正文" = "Body";
 "此 Apple 账户暂无有效的 Kiteline Pro 订阅" = "This Apple Account has no active Kiteline Pro subscription.";
+"此 Codex 会话只能查看，请在 Paseo 中回复或批准" = "This Codex session is view-only. Reply or approve in Paseo.";
 "此 Codex 会话暂时无法创建后台副本，请等当前任务结束后重试" = "A background copy of this Codex session is unavailable. Try again after the current task finishes.";
 "此仓库暂无运行中的会话" = "No running sessions in this repository";
 "此会话不支持切换权限模式" = "You can’t switch permissions in this session.";
@@ -6485,6 +6491,7 @@
 "请你接管" = "Take over requested";
 "请使用 iPhone 上的 Kiteline App 连接。" = "Connect with the Kiteline app on your iPhone.";
 "请先切到 VS Code 再发送" = "Switch to VS Code first, then send";
+"请先在 Antigravity 中处理当前确认或提问" = "Respond to the current approval request or question in Antigravity first.";
 "请先在 VS Code 中切到该会话的标签页（名称为「Claude Code」）后再发送" = "Switch to this session’s tab in VS Code (named “Claude Code”) before sending.";
 "请先在 VS Code 中发送第一条消息；如不再使用，关闭该空白标签页即可" = "Send the first message in VS Code first. If you no longer need this, just close the empty tab.";
 "请先在 VS Code 中打开该会话的标签页后再发送" = "Open this session’s tab in VS Code before sending.";
@@ -6497,12 +6504,14 @@
 "请先填写提交信息" = "Enter a commit message first";
 "请先处理当前确认请求，再切换权限模式" = "Resolve the current request before switching permissions.";
 "请先开启 HTTPS 服务" = "Turn on the HTTPS service first.";
+"请先更新电脑端，再使用接力" = "Update Kiteline on the computer before handing off this session.";
 "请先运行一次 Kiteline（会在托盘里常驻），再打开主窗口。配置目录：%@" = "Run Kiteline once first (it stays in the system tray), then open the main window. Configuration folder: %@";
 "请先选择要连接的电脑" = "Choose a computer to connect to first.";
 "请先选择项目" = "Choose a project first";
 "请先选择项目。确定后，Kiteline 会在这台电脑的这个项目里后台开一个会话加入群。" = "Choose a project first. After you confirm, Kiteline starts a background session in that project on this computer and adds it to the group.";
 "请前往：系统设置 → 隐私与安全性 → 语音识别。" = "Go to System Settings → Privacy & Security → Speech Recognition.";
 "请回到这台电脑，在系统弹出的提示中允许 Kiteline 访问该文件夹（或在系统设置 → 隐私与安全性 → 文件与文件夹中打开），再点「重试」。" = "On this computer, allow Kiteline to access the folder in the system prompt (or turn it on in System Settings → Privacy & Security → Files and Folders), then tap Retry.";
+"请在 Antigravity 中核对图片后发送" = "Check the selected image in Antigravity before sending.";
 "请在 VS Code 中打开一次 Claude Code 后再点「重试」，或在设置 → 来源中重新检测出口。" = "Open Claude Code in VS Code once, then tap Retry, or check the outbound IP again in Settings → Sources.";
 "请在 VS Code 的扩展中搜索「Remote - SSH」安装" = "Search for “Remote - SSH” in VS Code Extensions and install it.";
 "请在%@中更改权限、模型和思考强度或设置目标。" = "Change permissions, model, and reasoning effort or set a goal in %@.";
@@ -6546,6 +6555,7 @@
 "请描述需要 %@ 在此项目中完成的任务" = "Describe the task you want %@ to complete in this project.";
 "请描述需要 Claude 在「%@」中完成的任务" = "Describe the task you want Claude to complete in “%@”.";
 "请描述需要 Claude 在此项目中完成的任务" = "Describe the task you want Claude to complete in this project";
+"请更新客户端后确认创建项目标识" = "Update your app to confirm creation of the project ID.";
 "请查看我发来的图片和文件：" = "Please look at the images and files I sent:";
 "请查看我发来的图片：" = "Please take a look at the image I sent:";
 "请查看我发来的文件：" = "Please look at the files I sent:";

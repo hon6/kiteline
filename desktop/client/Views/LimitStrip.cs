@@ -82,7 +82,11 @@ public sealed class LimitStrip : Panel
         if (agent is not null) body["agent"] = agent.Id;
         try
         {
-            await AppModel.Shared.Api.Post("/api/limit-resume", body, new Dictionary<string, string> { ["key"] = key });
+            if (action == "handoff")
+            {
+                if (!await RelayViews.PostRelay(key, body, "/api/limit-resume")) return;
+            }
+            else await AppModel.Shared.Api.Post("/api/limit-resume", body, new Dictionary<string, string> { ["key"] = key });
             AppModel.Shared.Flash(action switch
             {
                 "now" => L("已发送「继续」"),

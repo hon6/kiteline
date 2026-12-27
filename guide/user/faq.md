@@ -12,7 +12,11 @@ No. Your agents keep using their own login.
 
 ### Is Kiteline free?
 
-The desktop app is free and open source. On the phone, everything is free when it's on the same Wi-Fi as your computer. Only remote access from another network needs Kiteline Pro. See [Remote access](remote-access.md).
+The desktop app is free and open source. Phone access is free on the same Wi-Fi. One Kiteline Pro subscription covers remote access from your phone to multiple computers. Computer-to-computer relay access allows five device codes per subscription. The mainland China App Store lists CNY 14/month or CNY 98/year. See your local store for pricing and [Remote access](remote-access.md) for details.
+
+### Why does a handoff ask to create a project ID?
+
+Kiteline uses `.kiteline/project.json` to identify the same folder mounted at different paths. Browsing projects only reads existing IDs. If a handoff needs a new ID, Kiteline shows the folder and asks first. Canceling stops the handoff without writing anything. A valid ID is reused. For Git repositories, Kiteline also adds `/.kiteline/` to the local Git exclude file. Update all connected computers to prevent older versions from recreating the file during a scan.
 
 ### Does my code go through your servers?
 

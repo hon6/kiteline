@@ -128,7 +128,7 @@ from urllib.parse import quote as url_quote
 from urllib.request import pathname2url
 
 PROTOCOL = 2
-WATCHER_VERSION = "2.38.24"
+WATCHER_VERSION = "2.38.25"
 FEATURES = ["mode_prompt", "agent_setup", "rpc", "entries", "history", "media", "put_file", "tmux", "outbox", "git", "tests", "usage", "digest", "projects", "history_any", "search", "usage_report", "files", "worktree", "project_overview", "agents", "sys", "peers", "plugins", "skills", "machine_info", "todos", "todo_asks", "get_file", "fs", "repo", "limits", "term", "stage", "groups", "goal", "dirs", "brag", "bridge_bid", "term_run", "live", "bridge_wait", "landed", "file_cards", "finds", "folder", "git_enable", "snapdelta"]
 TICK_SECONDS = 1.0
 TAIL_TICK = 0.2   # 一轮之间多久看一次对话记录有没有新行（见 Watcher.pump_tails）
@@ -11715,8 +11715,8 @@ def project_overview(limit=40, since=None, extra=None):
 PROJECT_ID_FILE = os.path.join(".kiteline", "project.json")
 
 
-def project_id(cwd, create=True):
-    """项目的唯一 id：项目目录下 .kiteline/project.json 里的 id，没有就生成一个写进去（12-20）。
+def project_id(cwd, create=False):
+    """项目的唯一 id：项目目录下 .kiteline/project.json 里的 id，默认只读，只有接力获得本次授权后才能创建。
     同一个文件夹经 sshfs / gvfs / 网络盘挂到几台电脑、挂载路径各不相同时，各台电脑读到的是同一个文件、同一个 id，
     电脑端据此把它们合成一个项目（不再只靠比路径末尾）。是 git 仓库的，把 .kiteline/ 写进 .git/info/exclude，git status 里不冒出来；
     各自 clone 的两份各生成各的 id，不会被认成同一份。home、根目录不写；写不进去（只读、没权限）就不报 id"""
@@ -11726,6 +11726,8 @@ def project_id(cwd, create=True):
     if root in ("/", HOME.rstrip("/\\")) or re.fullmatch(r"[A-Za-z]:", root):
         return None
     path = os.path.join(root, PROJECT_ID_FILE)
+    if os.path.islink(os.path.dirname(path)) or os.path.islink(path):
+        return None
     # 隔着两层网络挂载（sshfs 里再套 gvfs）读，偶尔会冒一次「Operation not permitted」，马上再读就好（12-21 实测）：
     # 一次读不到就当没有 id，接力会找不到目录。文件不存在是确定的，不重试
     for attempt in range(4):
@@ -16480,6 +16482,8 @@ def codex_dedup_normalizer(path):
         if ptype in ("custom_tool_call_output", "function_call_output"):
             raw, _ = _codex_raw_text(payload.get("output"))
             if raw.startswith("Script running with cell ID"):
+                if items[0].get("images"):  # 中间帧独立展示，最终 wait 仍负责结束这一步
+                    return [dict(t="agent_image", id=items[0]["id"], ts=items[0]["ts"], images=items[0]["images"])]
                 return []   # 还在跑：脚本那一行照旧显示在跑，等 wait 拿到结果
             owner = dedup.cell_owner(payload.get("call_id"), offset)
             if owner:
@@ -16499,6 +16503,19 @@ def codex_dedup_normalizer(path):
             items = [it for it in items if not ((it["t"] == "tool" and dup_tool) or (it["t"] == "result" and dup_result))]
         return items
     return normalize
+
+
+def _codex_tool_image(block):
+    """只展示工具实际返回的内嵌图片，不根据命令、日志路径或远程链接读文件。"""
+    if not isinstance(block, dict) or block.get("type") not in ("input_image", "output_image", "image"):
+        return None
+    url = block.get("image_url")
+    if not isinstance(url, str):
+        return None
+    match = re.match(r"data:(image/[a-zA-Z0-9.+-]+);base64,", url)
+    if match and match.end() < len(url):
+        return match.group(1)
+    return None
 
 
 def normalize_codex_line(offset, entry):
@@ -16604,6 +16621,12 @@ def normalize_codex_line(offset, entry):
         full = len(text)
         text, truncated = clip(text, TOOL_RESULT_MAX)
         item = dict(base(), t="result", toolId=payload.get("call_id"), text=text, isError=failed)
+        blocks = payload.get("output")
+        if isinstance(blocks, list):
+            for index, block in enumerate(blocks):
+                mime = _codex_tool_image(block)
+                if mime:
+                    item.setdefault("images", []).append({"ref": "%d.%d" % (offset, index), "mime": mime})
         if truncated:
             item["truncated"] = True
             item["fullLength"] = full
@@ -16618,7 +16641,7 @@ def normalize_codex_line(offset, entry):
 
 
 def codex_media(path, ref):
-    """rollout 里用户发的图（data URL）→ {"mime", "data"}"""
+    """rollout 里用户或工具返回的图（data URL）→ {"mime", "data"}"""
     offset_text, _, index_text = ref.partition(".")
     offset = int(offset_text)
     if offset < 0:
@@ -16629,8 +16652,13 @@ def codex_media(path, ref):
         else:
             raise RuntimeError("图片不存在：%s" % ref)
     entry = parse_line(read_line_at(path, offset) or b"") or {}
-    blocks = ((entry.get("payload") or {}).get("content")) or []
-    block = blocks[int(index_text)] if int(index_text) < len(blocks) else {}
+    payload = entry.get("payload") or {}
+    tool = payload.get("type") in ("function_call_output", "custom_tool_call_output")
+    blocks = payload.get("output" if tool else "content")
+    index = int(index_text)
+    block = blocks[index] if isinstance(blocks, list) and 0 <= index < len(blocks) else {}
+    if tool and not _codex_tool_image(block):
+        raise RuntimeError("图片不存在：%s" % ref)
     url = block.get("image_url") if isinstance(block, dict) else None
     if not isinstance(url, str) or not url.startswith("data:") or "," not in url:
         raise RuntimeError("图片不存在：%s" % ref)
@@ -17519,6 +17547,8 @@ def codex_state_db():
 # 这里从 Codex 自己的状态库 + rollout 记录把它们按只读列出：对应的程序开着、6 小时内动过、还没被列出的。
 CODEX_FALLBACK_HOURS = 6
 CODEX_READ_ONLY = {
+    "paseo": ("此 Codex 会话只能查看，请在 Paseo 中回复或批准",
+              "This Codex session is view-only. Reply or approve in Paseo."),
     "desktop": ("新版 Codex 桌面版不再向其他应用开放会话操作，只能查看；请在 Codex 中回复",
                 "The new Codex desktop app no longer lets other apps operate its sessions, so it's view-only. Reply in Codex."),
     "vscode": ("这一版 VS Code 中的 Codex 不再向其他应用开放会话操作，只能查看；请在 VS Code 中回复",
@@ -17541,11 +17571,24 @@ def _codex_kind(originator, source):
 
 
 def _codex_processes():
-    """开着的 Codex 程序：{"desktop": bool, "vscode": bool, "cli": [(pid, 启动时间)]}"""
-    found = {"desktop": False, "vscode": False, "cli": []}
+    """开着的 Codex 程序。Paseo 只记最早启动时间，不当成能投递的终端。"""
+    found = {"desktop": False, "vscode": False, "cli": [], "paseo": None}
     for proc in process_list():
         cmd = proc["cmd"]
         low = cmd.lower().replace("\\", "/")
+        if "paseo_agent_id=" in low and "app-server" in low:
+            # Windows 的 node、脚本路径可能分别带引号。只认 Paseo 注入的配置，不认任意 app-server。
+            argv = [arg.strip('"') for arg in re.findall(r'"[^"]*"|\S+', low)]
+            exe = argv[0].rsplit("/", 1)[-1]
+            if exe in ("node", "node.exe") and len(argv) > 1 and argv[1].endswith("/bin/codex.js"):
+                argv = argv[1:]
+                exe = "codex"
+            if (exe in ("codex", "codex.exe") and argv[1:2] == ["app-server"]
+                    and any(a.startswith("shell_environment_policy.set.paseo_agent_id=") for a in argv[2:])):
+                start = proc.get("start") or 0
+                if found["paseo"] is None or start < found["paseo"]:
+                    found["paseo"] = start
+                continue
         # 商店版包里 app/resources/codex.exe 是自带的命令行（Kiteline 拿它新建会话，见 BUNDLED_CLIS），不是桌面版本身
         if ("chatgpt.app/contents/macos/" in low or ("openai.codex_" in low and "/app/resources/" not in low)
                 or "/codex.app/contents/macos/" in low) and "--type=" not in low:
@@ -17888,7 +17931,8 @@ def codex_fallback_snapshots(listed):
     if not path:
         return []
     procs = _codex_processes()
-    if not (procs["desktop"] or procs["vscode"] or procs["cli"]):
+    paseo = procs.get("paseo")
+    if not (procs["desktop"] or procs["vscode"] or procs["cli"] or paseo is not None):
         return []
     since = int(time.time()) - CODEX_FALLBACK_HOURS * 3600
     queueable = bool(codex_queue_db())
@@ -17943,11 +17987,19 @@ def codex_fallback_snapshots(listed):
         if not kind or not rollout or not os.path.isfile(rollout):
             continue
         opened = owners.get(os.path.basename(rollout))
+        # Paseo 也把 source 记成 vscode。状态库和记录文件都要在进程启动后动过。
+        if (not opened and paseo is not None and row.get("source") == "vscode"
+                and row.get("originator") == "codex_cli_rs" and row["updated_at"] >= paseo - 5):
+            try:
+                if os.path.getmtime(rollout) >= max(since, paseo - 5):
+                    kind = "paseo"
+            except OSError:
+                continue
         if kind == "cli" and not opened:
             # 有独立终端的打开记录时，不能把所有近期的历史会话当成还在运行。读不到时兼容旧版。
             if owners or not any(not start or start - 5 <= (row.get("updated_at") or 0) for _, start in procs["cli"]):
                 continue
-        elif not opened and not procs[kind]:
+        elif not opened and kind != "paseo" and not procs[kind]:
             continue
         activity = codex_rollout_activity(rollout)
         pending = codex_rollout_pending_approval(rollout) if activity == "busy" else None
@@ -17960,7 +18012,7 @@ def codex_fallback_snapshots(listed):
         requests = []
         if pending:
             # 在等批准：手机上显示待确认（会推提醒），但只能在 Codex 里点——卡片不给按钮（pendingOptions 空），说明写清楚
-            where = {"desktop": "Codex", "vscode": "VS Code", "cli": "终端里的 Codex"}.get(kind, "Codex")
+            where = {"desktop": "Codex", "vscode": "VS Code", "cli": "终端里的 Codex", "paseo": "Paseo"}.get(kind, "Codex")
             ask = pending["justification"] or ("修改文件" if pending["kind"] == "patch" else "运行：%s" % pending["command"][:80])
             requests = [{"id": pending["callId"], "params": {"command": pending["command"], "reason": "请在电脑上的 %s 中批准：%s" % (where, ask)},
                          "method": "applyPatchApproval" if pending["kind"] == "patch" else "execCommandApproval"}]
@@ -17998,7 +18050,7 @@ def codex_fallback_snapshots(listed):
         if pending:
             # 只有一个按钮写明去电脑上批准（各端把空列表当「没给」，会画默认的允许 / 拒绝）；点了照常回「请在 Codex 中操作」
             snap["pendingOptions"] = [{"key": "1", "label": "请在电脑上批准", "style": "normal"}]
-        snap["entrypoint"] = {"desktop": "codex-desktop", "vscode": "codex-vscode"}.get(kind, "codex")
+        snap["entrypoint"] = {"desktop": "codex-desktop", "vscode": "codex-vscode", "paseo": "codex-paseo"}.get(kind, "codex")
         if kind in CODEX_QUEUE_KINDS and queueable:
             # 能经排队消息发过去（见 codex_queue_send）：可以回复，确认、中断仍要在 Codex 里
             snap["queueSend"] = True
@@ -28452,6 +28504,7 @@ if not IS_WINDOWS:
     FEATURES.append("hosted_opts")     # hosted_start 认 launch {mode, model, effort} 和 newSessionId（电脑端新会话标签带着设置开、预先定好会话编号）
     FEATURES.append("hosted_files")    # hosted_start 认 attachFiles [{name, data}]：先存到这台电脑上，提示词里的 {attachments} 换成路径（工单带的提问人截图）
 # 接力几项不分系统（Windows 也是在新控制台里起接手的 agent，交接内容的整理、存放和找目录都是纯 Python）：12-20 发版前 Win11 接口测试发现原来只在 POSIX 上报，Windows 上「换个 Agent 接力」一律被拒
+FEATURES.append("relayProject")    # relay_project 单独授权创建项目标识，普通扫描和导出只读
 FEATURES.append("handoff")         # hosted_start 认 handoffFrom：额度用完移交给另一家 agent 前，先把原会话写成交接文件（write_handoff）
 FEATURES.append("handoff3")        # 交接回原会话：handoff_export 认 after（只要这个位置之后的）、limit、git，handoff_save（把交接内容存到这台电脑上）
 FEATURES.append("handoff2")        # 跨电脑接力：handoff_export（整理交接内容、目录指纹）、locate_dir（按挂载点找对应目录）、hosted_start 认 handoffText
@@ -35912,6 +35965,14 @@ class Watcher:
             return {"landed": bool(where), "where": where}
         if cmd == "bridge":
             return self.bridge(request)
+        if cmd == "relay_project":
+            cwd = str(request.get("cwd") or "")
+            create = request.get("create") is True
+            pid = project_id(cwd, create=create)
+            if not pid and (create or not os.path.isdir(cwd) or os.path.lexists(os.path.join(cwd, PROJECT_ID_FILE))
+                            or os.path.islink(os.path.join(cwd, ".kiteline"))):
+                raise RuntimeError("无法读取或创建项目标识，请检查项目目录及写入权限")
+            return {"projectId": pid}
         if cmd == "handoff_export":
             # 跨电脑接力：整理好交接内容交给电脑端（转给接手的那台），再给出项目目录和它的指纹（那台按指纹认是不是同一份文件）
             sid = str(request.get("sessionId") or "")
@@ -36812,7 +36873,7 @@ SLOW_CMDS = HEAVY_CMDS | frozenset((
     # 插件的界面步骤（如核对 WorkBuddy 收到没有，最多等十几秒）、经界面新建任务：不能在主循环里等
     "agent_ui", "agent_new",
     # 接力：整理交接内容要读整段对话记录、跑 git status / diff；按挂载点找对应目录要逐个探测（每个最多 1.5 秒）
-    "handoff_export", "locate_dir"))
+    "handoff_export", "relay_project", "locate_dir"))
 _HEAVY_GATE = threading.BoundedSemaphore(1)
 _SLOW_GATE = threading.BoundedSemaphore(2)
 _OVERVIEW_GATE = threading.BoundedSemaphore(1)

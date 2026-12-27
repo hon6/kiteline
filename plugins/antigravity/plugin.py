@@ -483,10 +483,25 @@ def create(kl):
             return pid, pane
 
         def send(self, sid, text, images):
-            pid, _ = self._pane(sid)
-            if images:
-                text = (text + "\n" + "\n".join("@" + p for p in images)).strip()
-            kl.tmux_send(pid, text, [], True)
+            pid, pane = self._pane(sid)
+            if not images:
+                kl.tmux_send(pid, text, [], True)
+                return "已发送"
+            # agy 1.6 的 @ 文件菜单会吃掉提交用的回车。逐个选中匹配的文件，整条消息只提交一次。
+            for index, path in enumerate(images):
+                prefix = text if not index else ""
+                kl.tmux_send(pid, prefix + ("\n" if prefix or index else "") + "@" + path, [], False)
+                time.sleep(0.35)
+                view = screen(pane) or ""
+                if APPROVAL_MARK in view or QUESTION_MARK.search(view):
+                    raise RuntimeError("请先在 Antigravity 中处理当前确认或提问")
+                if re.search(r"enter\s+Select.*tab\s+Complete", view, re.I | re.S):
+                    selected = next((line for line in reversed(view.splitlines()) if line.lstrip().startswith(">")), "")
+                    if not re.search(r"(?:^|[/\\\s])" + re.escape(os.path.basename(path)) + r"(?=\s|$)", selected):
+                        raise RuntimeError("请在 Antigravity 中核对图片后发送")
+                    term_keys(pane, "Tab")
+                    time.sleep(0.15)
+            kl.tmux_send(pid, "", [], True)
             return "已发送"
 
         def key(self, sid, key):

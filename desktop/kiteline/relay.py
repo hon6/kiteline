@@ -216,7 +216,27 @@ class Relay:
 
     # MARK: 发起
 
-    def start(self, key, agent, test_key=None, source_id=None):
+    def _project(self, source, current, cwd, consent):
+        """只使用主机查到的当前目录。首次缺少 id 时返回确认信息，不启动接力。"""
+        if not source or "relayProject" not in (getattr(source, "features", None) or ()):
+            return 400, {"ok": False, "error": "电脑上的 Kiteline 组件版本较旧，请更新后重试"}
+        expected = {"session": current, "cwd": cwd}
+        if consent and consent != expected:
+            return 409, {"ok": False, "error": "会话或项目已变化，请重新接力"}
+        create = bool(cwd) and consent == expected
+        try:
+            result = source.request({"cmd": "relay_project", "cwd": cwd, "create": create}, timeout=20)
+        except Exception as exc:  # noqa: BLE001
+            return 400, {"ok": False, "error": str(exc)}
+        if result.get("projectId"):
+            return None
+        if not cwd or create or "projectId" not in result:
+            return 400, {"ok": False, "error": "无法读取或创建项目标识，请检查项目目录及写入权限"}
+        if consent != {}:
+            return 400, {"ok": False, "error": "请更新客户端后确认创建项目标识"}
+        return 200, {"ok": True, "projectRequired": expected}
+
+    def start(self, key, agent, test_key=None, source_id=None, consent=None):
         """把 key（或它所在链上现在那个会话）交给 agent。source_id：交给哪台电脑上的（不给 = 同一台）。返回 (状态码, 回复)
         跨电脑时：原电脑的 watcher 整理交接内容和目录指纹（handoff_export），目标电脑按挂载点找到同一份文件的目录（locate_dir），
         交接内容随 hosted_start 带过去、存在目标电脑上"""
@@ -253,6 +273,9 @@ class Relay:
             new_key = test_key
         else:
             from .app import agent_failure, launch_hosted
+            pending = self._project(source, current, cwd, consent)
+            if pending:
+                return pending
             if cross or earlier:
                 if "handoff2" not in (getattr(source, "features", None) or ()) or "handoff2" not in (getattr(target, "features", None) or ()):
                     return 400, {"ok": False, "error": "两台电脑上的 Kiteline 组件要更新到最新版才能跨电脑接力"}
@@ -335,6 +358,8 @@ class Relay:
             try:
                 if not source or not source.live:
                     raise RuntimeError("「%s」当前离线" % (getattr(source, "name", "") or source_id))
+                if "relayProject" not in (getattr(source, "features", None) or ()):
+                    raise RuntimeError("电脑上的 Kiteline 组件版本较旧，请更新后重试")
                 reply = source.request(ask, timeout=60)
             except Exception as exc:  # noqa: BLE001
                 if final:
@@ -411,7 +436,7 @@ class Relay:
             out.append({"key": key, "agent": agent, "sourceId": source.id, "label": self._label(agent, source.id)})
         return out
 
-    def back(self, key, to):
+    def back(self, key, to, consent=None):
         """交接回前面干过的会话 to：它自己恢复过来接着做（之前的上下文都在），中间别人做的那几段整理成交接文件带给它"""
         head = self.head_of(key)
         keys = self.keys(head) if head else []
@@ -433,6 +458,12 @@ class Relay:
         tail_source = self.app.store.source(keys[-1].split("#", 1)[0])
         if any("handoff3" not in (getattr(s, "features", None) or ()) for s in (target, tail_source) if s and s.live):
             return 400, {"ok": False, "error": "电脑上的 Kiteline 组件版本较旧，请更新后重试"}
+        if not delivery.DRY_RUN:
+            with self._lock:
+                cwd = (record.snap.get("cwd") if record else None) or self.chains[head]["segs"][-1].get("cwd") or ""
+            pending = self._project(tail_source, keys[-1], cwd, consent)
+            if pending:
+                return pending
         k = last_index(keys, to)
         try:
             text, _ = self._collect(head, k + 1)
@@ -692,8 +723,8 @@ class Relay:
             return 200, {"ok": True, "key": head, "chain": chain, "current": self.current(head) if head else key}
         body = body or {}
         if body.get("backTo"):
-            return self.back(key, str(body["backTo"]))
+            return self.back(key, str(body["backTo"]), body.get("projectConsent"))
         if body.get("fork") is True:
             return self.fork(key, str(body.get("agent") or ""), str(body.get("sourceId") or "") or None)
         return self.start(key, str(body.get("agent") or ""), body.get("testKey") if delivery.DRY_RUN else None,
-                          str(body.get("sourceId") or "") or None)
+                          str(body.get("sourceId") or "") or None, body.get("projectConsent"))

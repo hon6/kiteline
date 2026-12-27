@@ -148,8 +148,9 @@ class LimitResume:
         if action == "handoff":
             # 交给别家 agent：走接力（relay.py），对话接在原会话里往下走
             agent = str(body.get("agent") or "")
-            status, result = self.app.relay.start(key, agent, body.get("testKey") if delivery.DRY_RUN else None)
-            if status != 200:
+            status, result = self.app.relay.start(key, agent, body.get("testKey") if delivery.DRY_RUN else None,
+                                                  consent=body.get("projectConsent"))
+            if status != 200 or result.get("projectRequired"):
                 return status, result
             with self._lock:
                 item["state"], item["to"] = "handoff", agent

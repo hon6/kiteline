@@ -146,9 +146,11 @@ final class LimitResume {
         case "handoff":
             // 交给别家 agent：走接力（Relay），对话接在原会话里往下走
             let agent = body["agent"] as? String ?? ""
-            Relay.shared.start(key: key, agent: agent, testKey: Delivery.dryRun ? body["testKey"] as? String : nil) { status, result in
+            Relay.shared.start(key: key, agent: agent, testKey: Delivery.dryRun ? body["testKey"] as? String : nil,
+                               consent: body["projectConsent"] as? [String: String]) { status, result in
                 DispatchQueue.main.async {
                     guard status == 200 else { respond(.error(result["error"] as? String ?? "接力失败", status: status)); return }
+                    if result["projectRequired"] != nil { respond(.json(result)); return }
                     self.items[key]?.state = "handoff"
                     self.items[key]?.to = agent
                     reply(self.items[key])
