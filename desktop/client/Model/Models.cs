@@ -662,7 +662,7 @@ public sealed record NotifyEvent(string? Title, string? Body, string? Key, strin
 }
 
 /// 已经结束的会话（历史会话、打开它时标题栏用）
-public sealed record PastSession(string Key, string Title, string? Cwd, string SourceName, string? FirstPrompt, double? LastActive, bool Live, string? Activity)
+public sealed record PastSession(string Key, string Title, string? Cwd, string SourceName, string? FirstPrompt, double? LastActive, bool Live, string? Activity, string? Agent = null)
 {
     public static PastSession? Parse(JsonNode? n)
     {
@@ -672,7 +672,7 @@ public sealed record PastSession(string Key, string Title, string? Cwd, string S
         var cwd = n.Str("cwd");
         var first = n.Str("firstPrompt");
         return new PastSession(key, n.Str("title") ?? first ?? (cwd is null ? L("会话") : Path.GetFileName(cwd.TrimEnd('/'))),
-                               cwd, Lang.Machine(n.Str("sourceName") ?? ""), first, n.Num("lastActive"), n.Truthy("live"), n.Str("activity"));
+                               cwd, Lang.Machine(n.Str("sourceName") ?? ""), first, n.Num("lastActive"), n.Truthy("live"), n.Str("activity"), n.Str("agent"));
     }
 
     public string DisplayTitle => Title;

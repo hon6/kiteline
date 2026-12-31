@@ -1680,7 +1680,9 @@ struct PaneButtons: KLView {
             TarsPaneButton("arrow.up.forward.app", help: L("在 VS Code 中打开：切换到此会话所在的 VS Code 窗口")) { model.jump(item.id) }
         } else if let past = HistoryModel.shared.past(key) {
             TarsPaneButton("folder", help: L("文件：浏览此项目的文件（只读）")) { KitelineKit.perform(.files, key: past.key) }
-            TarsPaneButton("arrow.uturn.forward.circle", help: L("在 VS Code 中恢复此对话并继续（也可直接在下方输入框发送消息）")) { HistoryModel.shared.resume(past) }
+            if past.agent == "claude-code" {
+                TarsPaneButton("arrow.uturn.forward.circle", help: L("在 VS Code 中恢复此对话并继续（也可直接在下方输入框发送消息）")) { HistoryModel.shared.resume(past) }
+            }
         }
     }
 }
@@ -1746,7 +1748,9 @@ struct PaneMenu: KLView {
             SessionMenu(model: model, item: item)
         } else if let past = HistoryModel.shared.past(key) {
             if folded { Button("文件") { KitelineKit.perform(.files, key: past.key) } }
-            Button("在 VS Code 中恢复") { HistoryModel.shared.resume(past) }
+            if past.agent == "claude-code" {
+                Button("在 VS Code 中恢复") { HistoryModel.shared.resume(past) }
+            }
             Button("历史会话") { model.selection = KitelineModel.historyID }
             Divider()
             Button("复制工作目录") {

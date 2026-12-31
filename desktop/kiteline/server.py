@@ -1226,6 +1226,8 @@ def r_hosted_move(s, request, *_):
     record, source = s.resolve(request)
     if not record or not source:
         return Response.error("会话不存在或已结束", 404)
+    if isinstance(request.json, dict) and request.json.get("codexTerminal") is True:
+        return s.forward_any(request, {"cmd": "codex_terminal"}, timeout=65)
     if not store_hostable(record, source):
         return Response.json({"ok": False, "message": "此会话无法转到后台运行"}, 409)
     ok, message = s.app.move_to_background(record, source, s.siblings(record))

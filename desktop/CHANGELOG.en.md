@@ -1,5 +1,18 @@
 # Kiteline for Windows and Linux — Release Notes
 
+## 1.0.86（2026-12-31）
+
+### New Features
+
+- Move an idle Codex conversation from VS Code to a terminal on the same computer with its history intact.
+
+### Fixes
+
+- Fixed an issue where skipped Codex questions could reappear after restarting Kiteline.
+- Fixed pasting screenshots that include a file path on the clipboard.
+- Fixed an issue that could interrupt updates or prevent text and images from reaching Codex when you continued a terminal conversation in VS Code.
+- Restored Codex model choices when resuming a session and reduced loading time and memory use for long conversations.
+
 ## 1.0.85（2026-12-26）
 
 ### Improvements

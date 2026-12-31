@@ -40,7 +40,7 @@ from .store import HOSTED_ISSUES, Store, display_title, hosted_issue
 from . import watcher as watcher_module
 from .watcher import LocalSource, SSHSource
 
-VERSION = "1.0.85"
+VERSION = "1.0.86"
 
 
 class App:
@@ -1406,8 +1406,8 @@ class App:
             info = source.request({"cmd": "session_info", "sessionId": session_id}, timeout=20)
             cwd = (info.get("session") or {}).get("cwd")
             agent = (info.get("session") or {}).get("agent")
-        except Exception:  # noqa: BLE001
-            cwd = agent = None
+        except Exception as exc:  # noqa: BLE001
+            return Response.error(str(exc), 502)
         if not cwd:
             return Response.error("未找到该会话的工作目录", 404)
         attachments = delivery.attachments_of(body)
@@ -1421,7 +1421,9 @@ class App:
         if agent and agent != "claude-code":
             # 别家 agent 已经结束的会话：用它插件的启动配方在后台接着这段对话
             state["async"] = True
-            result = launch_agent(cwd, prompt, submit, session_id, source, agent, notify=self._launch_failed, done=done)
+            launch = launch_options(body.get("launch"), agent) if agent == "codex" else None
+            result = launch_agent(cwd, prompt, submit, session_id, source, agent, notify=self._launch_failed, done=done,
+                                  launch=launch or None)
             return Response.json(result, 200 if result.get("ok") else 409)
         # editor：客户端「在 VS Code 中恢复」按钮，远端项目也开 VS Code（不走后台托管）
         # launch：关闭的会话页输入框下面那排选的权限模式、模型、思考等级；后台恢复时当启动参数带上（回 launched），VS Code 里恢复的手机接上后再切
@@ -1786,8 +1788,8 @@ def launch_hosted(cwd, prompt, submit, session_id, source, agent=None, launch=No
         payload.update(extra)   # handoffFrom：额度用完移交时，watcher 先写交接文件（见 limit_resume.py）
     if session_id:
         payload["sessionId"] = session_id
-        if launch and not agent:
-            payload["launch"] = launch   # 关闭的会话页选的启动设置：恢复时也当启动参数带上（watcher 加在 --resume 后面）
+        if launch:
+            payload["launch"] = launch   # Claude 和 Codex 恢复时都带上选中的设置
     elif launch and agent:
         # 别家（Codex）新建：选的模型、强度、模式当它的启动参数带上（watcher 的 codex_launch_flags）
         payload["launch"] = launch

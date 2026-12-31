@@ -85,6 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         VirtualScreen.shared.restoreOnLaunch()
         // 显示器关掉再打开后，对话气泡里的字会上下颠倒：屏幕变化后重画一遍
         ScreenRedraw.start()
+        SkippedAsyncQuestions.defaults = AppConfig.defaults
         // 右边怎么分的屏、每块开着哪些标签：关掉再打开、重装后还在。
         // 测试实例不记（几个会话的截图会互相带上），要测这个功能时另加 CCPULSE_KEEP_PANES=1
         if !AppConfig.isolated || ProcessInfo.processInfo.environment["CCPULSE_KEEP_PANES"] == "1" {

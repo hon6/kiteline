@@ -77,13 +77,14 @@ public sealed class Api
     readonly HttpClient client;
     /// 图片：单独一组连接，十几张图一起下时不占普通请求
     readonly HttpClient media;
+    readonly HttpClient history = Make(TimeSpan.FromSeconds(45)); // 后台历史查询最多等 30 秒，独立于动作和普通查询
     /// 实时事件流：不设总超时，靠保活判断断线
     readonly HttpClient stream;
     /// 要等后台把一件事做完才回应的请求（见 ActionPaths）：等得久一些
     readonly HttpClient action;
     /// 发消息、恢复会话、语音转写后发送、按键、回答提问、调整排队、关闭会话：后台要把这件事做完才回应，
     /// 后台通道卡一下、恢复会话、转写长录音都可能要十几秒；原来 12 秒就报「连接本机 Kiteline 超时」，其实那头还在送
-    static readonly HashSet<string> ActionPaths = new() { "/api/send", "/api/resume", "/api/voice", "/api/key", "/api/answer", "/api/queue", "/api/close" };
+    static readonly HashSet<string> ActionPaths = new() { "/api/send", "/api/resume", "/api/voice", "/api/key", "/api/answer", "/api/queue", "/api/close", "/api/hosted/move" };
 
     public Api(LocalHost host)
     {
@@ -146,7 +147,7 @@ public sealed class Api
     }
 
     public async Task<byte[]> Data(string path, IDictionary<string, string>? query = null, CancellationToken cancel = default) =>
-        await Send(client, Request(HttpMethod.Get, Url(path, query)), cancel);
+        await Send(path == "/api/history" ? history : client, Request(HttpMethod.Get, Url(path, query)), cancel);
 
     public async Task<byte[]> MediaData(string path, IDictionary<string, string>? query = null, CancellationToken cancel = default) =>
         await Send(media, Request(HttpMethod.Get, Url(path, query)), cancel);

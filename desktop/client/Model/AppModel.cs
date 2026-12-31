@@ -207,15 +207,20 @@ public sealed partial class AppModel : ObservableObject
         return MachineStats.TryGetValue(sourceId, out var stats) ? stats : null;
     }
 
-    public void RememberPast(PastSession session) => pastMeta[session.Key] = session;
+    public void RememberPast(PastSession session)
+    {
+        pastMeta[session.Key] = session;
+        var chat = Chat(session.Key);
+        chat.ResumeAgent = session.Agent ?? chat.ResumeAgent ?? Agents.DefaultId;
+    }
 
     public async Task LoadPastMeta(string key)
     {
         if (Session(key) is not null || pastMeta.ContainsKey(key)) return;
         try
         {
-            var reply = await Api.Get("/api/session-meta", new Dictionary<string, string> { ["key"] = key });
-            if (PastSession.Parse(reply.Get("session")) is PastSession past) { pastMeta[key] = past; OnPropertyChanged(nameof(PastMeta)); }
+            var reply = await Api.GetSlow("/api/session-meta", new Dictionary<string, string> { ["key"] = key });
+            if (PastSession.Parse(reply.Get("session")) is PastSession past) { RememberPast(past); OnPropertyChanged(nameof(PastMeta)); }
         }
         catch (Exception) { }
     }
@@ -1013,7 +1018,7 @@ public sealed partial class AppModel : ObservableObject
             }
             queuedAttempts.Remove(id);
             // 恢复时选的启动设置：后台恢复时已当启动参数带上的（launched）不用再切；没带上的等会话接上后再切，Ultracode 一律接上后再发
-            if (p.Tune is { IsSet: true } tune) _ = ApplyResumeTune(key, tune, !live && reply.Bool("launched") == true);
+            if (chat.ResumeAgent != "codex" && p.Tune is { IsSet: true } tune) _ = ApplyResumeTune(key, tune, !live && reply.Bool("launched") == true);
             // 重新发送时电脑核对出这条早已在对话里（没有再投递）：占位撤掉，说一声（同 iOS）
             if (reply.Bool("landed") == true)
             {

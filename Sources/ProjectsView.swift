@@ -268,9 +268,8 @@ final class ProjectsModel: ObservableObject {
                 got.append(raw.compactMap(PastItem.init))
                 guard let self, got.count == list.count else { return }
                 let merged = got.flatMap { $0 }.sorted { $0.lastActive > $1.lastActive }
-                // 一台电脑都没连上时读回来是空的：已有缓存就先留着
-                // 有电脑没答上来（刚启动、连接还没好）：别拿空的盖掉，过几秒再取
-                if merged.isEmpty, failed || self.past[id]?.isEmpty == false {
+                // 离线或请求失败时保留缓存重试。所有来源都成功返回空列表时，旧记录已失效或已在运行中。
+                if merged.isEmpty, failed {
                     if attempt < 5 { DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.loadPast(id, attempt: attempt + 1) } }
                     if self.past[id] == nil, attempt >= 5 { self.past[id] = [] }
                     return

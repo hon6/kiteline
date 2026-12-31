@@ -214,6 +214,11 @@ public enum KitelineKit {
     /// 自测截图用：正显示着的底部小提示
     public static var toastView: NSView? { MacToast.view }
 
+    /// 先用历史列表里的 Agent，避免慢查询返回前显示错误的启动选项。
+    public static func rememberPastAgent(key: String, agent: String) {
+        model?.rememberPastAgent(key, agent: agent)
+    }
+
     /// 历史搜索点了某条命中：打开对话后滚到那条
     public static func jump(key: String, itemId: String) {
         model?.jumpRequests[key] = itemId

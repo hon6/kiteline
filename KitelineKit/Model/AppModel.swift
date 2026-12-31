@@ -203,6 +203,8 @@ final class AppModel: KLObservable {
         @Tracked fileprivate(set) var activity: String?
         /// 哪个 agent 的会话（助手头像、「中断 Codex」这些称呼用）：也单独拆出来，对话页读它不会跟着 info 一起刷新
         @Tracked fileprivate(set) var agent: String
+        // agent 的默认值只用于画头像，不能据此给来源尚未查明的历史会话提供 Claude 启动参数。
+        @Tracked fileprivate(set) var knownAgent: String?
         /// 用户设的头像、昵称（会话自己的，没有就是这家 agent 默认的；都没设为 nil）：同样单独拆出来，很少变
         @Tracked fileprivate(set) var face: AgentFace?
         /// 标签、标签组那一行只要这三样（标题、状态、出错没）：只在它们变了时才通知。读 info 的话会话每换一个工具、用量一变都要重画，
@@ -213,14 +215,18 @@ final class AppModel: KLObservable {
             var failed: Bool
         }
         @Tracked fileprivate(set) var tab: TabFace?
-        init(_ info: SessionInfo?) { self.info = info; activity = info?.activity; agent = info?.agent ?? Agents.defaultID; tab = info.map(Self.tabFace) }
+        init(_ info: SessionInfo?) { self.info = info; activity = info?.activity; agent = info?.agent ?? Agents.defaultID; knownAgent = info?.agent; tab = info.map(Self.tabFace) }
         private static func tabFace(_ info: SessionInfo) -> TabFace { TabFace(title: info.title, activity: info.activity, failed: info.error != nil) }
         fileprivate func set(_ new: SessionInfo?) {
             if info != new { info = new }
             if activity != new?.activity { activity = new?.activity }
             let face = new.map(Self.tabFace)
             if tab != face { tab = face }
-            if let agent = new?.agent, agent != self.agent { self.agent = agent }
+            if let agent = new?.agent { rememberAgent(agent) }
+        }
+        fileprivate func rememberAgent(_ id: String) {
+            if knownAgent != id { knownAgent = id }
+            if agent != id { agent = id }
         }
         fileprivate func setFace(_ new: AgentFace?) { if face != new { face = new } }
         var speaker: String { Agents.info(agent).speaker }
@@ -319,7 +325,18 @@ final class AppModel: KLObservable {
 
     func setQuickReplies(_ list: [String]) { quickReplies = list }
 
-    func rememberPast(_ session: PastSession) { pastMeta[session.key] = session }
+    func rememberPastAgent(_ key: String, agent: String?) {
+        let slot = sessionSlot(key)
+        guard slot.info == nil else { return }
+        let id = agent ?? slot.knownAgent ?? Agents.defaultID
+        slot.rememberAgent(id)
+        slot.setFace(faces.face(key: key, agent: id))
+    }
+
+    func rememberPast(_ session: PastSession) {
+        pastMeta[session.key] = session
+        rememberPastAgent(session.key, agent: session.agent)
+    }
 
     func loadPastMeta(_ key: String) async {
         guard session(key) == nil, pastMeta[key] == nil,
@@ -327,7 +344,7 @@ final class AppModel: KLObservable {
               let object = try? JSONSerialization.jsonObject(with: reply) as? [String: Any],
               let meta = object["session"], let data = try? JSONSerialization.data(withJSONObject: meta),
               let past = try? JSONDecoder().decode(PastSession.self, from: data) else { return }
-        pastMeta[key] = past
+        rememberPast(past)
     }
 
     /// 新建任务开始了：等这个项目里冒出一个新会话，3 分钟内出现就自动打开
@@ -808,7 +825,10 @@ final class AppModel: KLObservable {
             if let reset = try? decoder.decode(KeyEvent.self, from: data) {
                 ChatPacer.shared.flush(reset.key)   // 排着没做的先做完，再清空
                 chats[reset.key]?.reset()
-                if isOpen(reset.key) { Task { await loadHistory(reset.key, older: false) } }
+                if isOpen(reset.key) {
+                    if chats[reset.key]?.loading == true { pendingHistoryReload.insert(reset.key) }
+                    else { Task { await loadHistory(reset.key, older: false) } }
+                }
             }
         case "notify":
             guard let note = try? decoder.decode(NotifyEvent.self, from: data) else { break }
@@ -1048,11 +1068,19 @@ final class AppModel: KLObservable {
         }
     }
 
+    // 在读取期间切换到 VS Code 可能先收到 reset。等本次查询结束，再取一次最新消息。
+    private var pendingHistoryReload = Set<String>()
+
     func loadHistory(_ key: String, older: Bool) async {
         let chat = chat(key)
         guard !chat.loading, !(older && !chat.hasMore) else { return }
         chat.loading = true
-        defer { chat.loading = false }
+        defer {
+            chat.loading = false
+            if pendingHistoryReload.remove(key) != nil, isOpen(key) {
+                Task { await loadHistory(key, older: false) }
+            }
+        }
         var query = ["key": key, "limit": "60"]
         if older {
             if let offset = chat.oldestOffset { query["before"] = String(offset) }
@@ -1300,6 +1328,7 @@ final class AppModel: KLObservable {
         // 关闭的会话页选了启动设置（ResumeChips）：恢复的那一条带上；设了目标先发 /goal，写的话随后发（电脑按会话排队，接上后按顺序送）
         if session(key) == nil, chat(key).resumeTune.isSet {
             var tune = chat(key).resumeTune
+            tune.codex = sessionSlot(key).knownAgent == "codex"
             chat(key).resumeTune = ResumeTune()
             if let goal = tune.goal {
                 tune.goal = nil
@@ -1423,7 +1452,8 @@ final class AppModel: KLObservable {
             queuedAttempts[id] = nil
             // 恢复时选的启动设置：电脑后台恢复时已当启动参数带上的（launched）只让下面那排先按选的显示，
             // 没带上的（VS Code 里恢复、老版本电脑端、其实还在跑当普通消息发了）等会话接上后再切；Ultracode 一律接上后再发
-            if let tune = p.tune, tune.isSet {
+            // Codex 的设置由恢复命令一次带上。启动慢时会提前收到回执，不能再发一轮 Claude 切换命令。
+            if let tune = p.tune, tune.isSet, !tune.codex {
                 let launched = !live && reply["launched"] as? Bool == true
                 let sid = key.split(separator: "#", maxSplits: 1).last.map(String.init) ?? ""
                 planLaunch(LaunchPlan(sourceId: "", cwd: "", known: [], until: Date().addingTimeInterval(180), expectId: launched ? sid : "",

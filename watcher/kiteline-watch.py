@@ -2608,7 +2608,7 @@ def read_history(path, before, limit, normalize=None):
                     end = 0
     lines_out = []   # 每行的对话项，倒序收集
     content_lines = 0
-    remainder = b""
+    fragments = []
     pos = end
     earliest = end   # 已处理到的最早行起点；> 0 说明前面还有内容
     chunk_size = 256 * 1024
@@ -2617,11 +2617,17 @@ def read_history(path, before, limit, normalize=None):
             step = min(chunk_size, pos)
             pos -= step
             handle.seek(pos)
-            # remainder 是上一块（更靠后）开头那段不完整的行尾，拼回来成整行
-            data = handle.read(step) + remainder
-            parts = data.split(b"\n")
-            # parts[0] 可能是被截断的行头，留给下一轮（除非已经读到文件开头）
-            remainder = parts[0] if pos > 0 else b""
+            # 跨块的大图行只拼一次，避免每退 256 KB 都复制、重扫几十 MB 的行尾。
+            parts = handle.read(step).split(b"\n")
+            if pos and len(parts) == 1:
+                fragments.append(parts[0])
+                continue
+            if fragments:
+                fragments.append(parts[-1])
+                parts[-1] = b"".join(reversed(fragments))
+                fragments.clear()
+            if pos:
+                fragments.append(parts[0])
             line_parts = parts[1:] if pos > 0 else parts
             cursor = pos + len(parts[0]) + 1 if pos > 0 else pos
             offsets = []
@@ -3052,6 +3058,10 @@ def find_browser():
     客户端显示不了，对话里那张图一直是灰块）"""
     import glob
     override = os.environ.get("CCPULSE_BROWSER")
+    # 隔离测试不允许回落到桌面浏览器。专用程序在测试中途被清理时也要遵守。
+    if override == "none" or (sys.platform == "darwin" and override
+                              and os.path.basename(override) == "chrome-headless-shell" and not os.path.isfile(override)):
+        return None, None
     if override and os.path.exists(override):
         kind = "firefox" if "firefox" in override.lower() else ("chrome-shell" if "headless-shell" in override else "chrome")
         return override, kind
@@ -16420,40 +16430,52 @@ class CodexDedup:
             return
         if size < self.scanned:
             self.scanned, self.first, self.cells, self.waits = 0, {}, {}, {}
+        # 大会话里有数 GB 截图。逐行建索引，不把整份记录及其拆行副本一起留在内存。
         try:
             with open(self.path, "rb") as handle:
                 handle.seek(self.scanned)
-                data = handle.read(size - self.scanned)
+                for raw in handle:
+                    end = self.scanned + len(raw)
+                    if end > size or not raw.endswith(b"\n"):
+                        break   # 追加或半行留给下一次
+                    self._index_line(self.scanned, raw)
+                    self.scanned = end
         except OSError:
             return
-        end = data.rfind(b"\n")
-        if end < 0:
+
+    # 标准工具输出的去重键只用 call_id。只认固定的顶层结构，其他格式、wait 中间帧仍完整解析。
+    _output = re.compile(
+        br'^\s*\{\s*(?:"timestamp"\s*:\s*"[^"\\]*"\s*,\s*)?"type"\s*:\s*"response_item"\s*,\s*'
+        br'"payload"\s*:\s*\{\s*"type"\s*:\s*"(?:custom_tool|function)_call_output"\s*,\s*'
+        br'(?:"id"\s*:\s*(?:"[^"\\]*"|null)\s*,\s*)?"call_id"\s*:\s*"([a-zA-Z0-9_-]+)"\s*,\s*"output"\s*:')
+
+    def _index_line(self, offset, raw):
+        if len(raw) > 65536 and b"cell ID" not in raw[:600]:
+            match = self._output.match(raw[:600])
+            if match:
+                self.first.setdefault(("r", match[1].decode("ascii")), offset)
+                return
+        if b'"item_completed"' not in raw and not (b'"response_item"' in raw and (
+                b'"message"' in raw[:400] or b'call' in raw[:400] or b'"reasoning"' in raw[:400])):
             return
-        cursor = self.scanned
-        for raw in data[:end].split(b"\n"):
-            offset = cursor
-            cursor += len(raw) + 1
-            if b'"item_completed"' not in raw and not (b'"response_item"' in raw and (
-                    b'"message"' in raw[:400] or b'call' in raw[:400] or b'"reasoning"' in raw[:400])):
-                continue
-            entry = parse_line(raw)
-            for key in codex_line_keys(entry):
-                self.first.setdefault(key, offset)
-            if b'"wait"' in raw[:600] or b"cell ID" in raw[:600]:
-                payload = (entry or {}).get("payload") if isinstance((entry or {}).get("payload"), dict) else {}
-                if payload.get("type") == "function_call" and payload.get("name") == "wait":
-                    try:
-                        cell = str(json.loads(payload.get("arguments") or "{}").get("cell_id"))
-                    except (ValueError, AttributeError):
-                        cell = None
-                    if cell and payload.get("call_id"):
-                        self.waits[payload["call_id"]] = cell
-                elif payload.get("type") in ("custom_tool_call_output", "function_call_output"):
-                    text, _ = _codex_raw_text(payload.get("output"))
-                    hit = re.match(r"Script running with cell ID (\S+)", text)
-                    if hit and payload.get("call_id") and hit.group(1) not in self.cells:
-                        self.cells[hit.group(1)] = payload["call_id"]
-        self.scanned = cursor
+        entry = parse_line(raw)
+        for key in codex_line_keys(entry):
+            self.first.setdefault(key, offset)
+        if b'"wait"' in raw[:600] or b"cell ID" in raw[:600]:
+            payload = (entry or {}).get("payload") if isinstance((entry or {}).get("payload"), dict) else {}
+            if payload.get("type") == "function_call" and payload.get("name") == "wait":
+                try:
+                    cell = str(json.loads(payload.get("arguments") or "{}").get("cell_id"))
+                except (ValueError, AttributeError):
+                    cell = None
+                if cell and payload.get("call_id"):
+                    self.waits[payload["call_id"]] = cell
+            elif payload.get("type") in ("custom_tool_call_output", "function_call_output"):
+                text, _ = _codex_raw_text(payload.get("output"))
+                hit = re.match(r"Script running with cell ID (\S+)", text)
+                if hit and payload.get("call_id") and hit.group(1) not in self.cells:
+                    self.cells[hit.group(1)] = payload["call_id"]
+
 
 
 _CODEX_DEDUP = {}
@@ -17572,7 +17594,7 @@ def _codex_kind(originator, source):
 
 def _codex_processes():
     """开着的 Codex 程序。Paseo 只记最早启动时间，不当成能投递的终端。"""
-    found = {"desktop": False, "vscode": False, "cli": [], "paseo": None}
+    found = {"desktop": False, "vscode": False, "editors": [], "cli": [], "paseo": None}
     for proc in process_list():
         cmd = proc["cmd"]
         low = cmd.lower().replace("\\", "/")
@@ -17595,6 +17617,7 @@ def _codex_processes():
             found["desktop"] = True
         elif "openai.chatgpt" in low and "app-server" in low:   # VS Code 扩展起的私有 codex
             found["vscode"] = True
+            found["editors"].append((proc["pid"], proc.get("start")))
         else:
             # 程序路径带空格时 Windows 命令行把它放在引号里（"C:\Program Files\WindowsApps\…\codex.exe"），先认引号再按空格拆
             stripped = cmd.strip()
@@ -17887,7 +17910,7 @@ _CODEX_OPEN_ROLLOUTS = {}
 
 
 def _codex_rollout_owners(cli):
-    """独立 Codex 终端持有的记录文件 → 进程。多个终端开在同一目录时不按消息时间猜。"""
+    """Codex 终端和编辑器进程持有的记录文件 → 进程。多个会话开在同一目录时不按消息时间猜。"""
     if not cli or IS_WINDOWS:
         return {}
     owners = {}
@@ -17925,6 +17948,25 @@ def _codex_rollout_owners(cli):
     return owners
 
 
+def _codex_windows_readers(path):
+    """Windows 没有 /proc。只查本地 rollout 文件有哪些进程打开，不用项目目录猜会话。"""
+    import msvcrt
+    if not re.match(r"^[A-Za-z]:[\\/]", strip_long_prefix(path)):
+        return set()
+    try:
+        with open(path, "rb") as handle:
+            # FileProcessIdsUsingFileInformation，首字段 ULONG，后面是按指针对齐的进程号数组。
+            info = (ctypes.c_size_t * 65)()
+            status = (ctypes.c_size_t * 2)()
+            file = wintypes.HANDLE(msvcrt.get_osfhandle(handle.fileno()))
+            result = ctypes.WinDLL("ntdll").NtQueryInformationFile(file, status, info, ctypes.sizeof(info), 47)
+            if result == 0 and info[0] < len(info):
+                return set(info[1:1 + info[0]])
+    except OSError:
+        pass
+    return set()
+
+
 def codex_fallback_snapshots(listed):
     """状态库里该列却没被列出的 Codex 会话（见上面的说明）→ 只读快照"""
     path = codex_state_db()
@@ -17936,7 +17978,11 @@ def codex_fallback_snapshots(listed):
         return []
     since = int(time.time()) - CODEX_FALLBACK_HOURS * 3600
     queueable = bool(codex_queue_db())
-    owners = _codex_rollout_owners(procs["cli"])
+    editors = procs.get("editors") or []
+    editor_pids = {pid for pid, _ in editors}
+    owners = _codex_rollout_owners(procs["cli"] + editors)
+    cli_pids = {pid for pid, _ in procs["cli"]}
+    have_cli_owner = any(pids & cli_pids for pids in owners.values())
     try:
         db = sqlite_ro(path)
         try:
@@ -17986,9 +18032,17 @@ def codex_fallback_snapshots(listed):
         rollout = row.get("rollout_path")
         if not kind or not rollout or not os.path.isfile(rollout):
             continue
-        opened = owners.get(os.path.basename(rollout))
+        # threads.source 只说明会话在哪创建。终端退出、在 VS Code 里继续时它仍是 cli。
+        holders = owners.get(os.path.basename(rollout), set())
+        if IS_WINDOWS and editor_pids and kind == "cli":
+            holders = _codex_windows_readers(rollout)
+        opened = holders & cli_pids
+        in_editor = bool(holders & editor_pids)
+        if in_editor:
+            kind = "vscode"
+            opened = set()   # 同时打开时也不把编辑器会话当作可控的托管终端
         # Paseo 也把 source 记成 vscode。状态库和记录文件都要在进程启动后动过。
-        if (not opened and paseo is not None and row.get("source") == "vscode"
+        if (not in_editor and not opened and paseo is not None and row.get("source") == "vscode"
                 and row.get("originator") == "codex_cli_rs" and row["updated_at"] >= paseo - 5):
             try:
                 if os.path.getmtime(rollout) >= max(since, paseo - 5):
@@ -17997,7 +18051,7 @@ def codex_fallback_snapshots(listed):
                 continue
         if kind == "cli" and not opened:
             # 有独立终端的打开记录时，不能把所有近期的历史会话当成还在运行。读不到时兼容旧版。
-            if owners or not any(not start or start - 5 <= (row.get("updated_at") or 0) for _, start in procs["cli"]):
+            if have_cli_owner or not any(not start or start - 5 <= (row.get("updated_at") or 0) for _, start in procs["cli"]):
                 continue
         elif not opened and kind != "paseo" and not procs[kind]:
             continue
@@ -18023,6 +18077,8 @@ def codex_fallback_snapshots(listed):
             continue
         if row.get("model"):
             snap["model"] = row["model"]  # 尚未有 token_count 时，usage 是空的
+        if in_editor:
+            snap["sessionKind"] = "vscode"
         if opened and len(opened) == 1:
             # 用终端恢复的会话，状态库仍可能保留原来的编辑器来源。
             snap["pid"] = next(iter(opened))
@@ -22094,6 +22150,7 @@ class CodexPlugin(AgentPlugin):
         self.view_only = {}   # 只读兜底列出的会话 → 只读的原因（codex_fallback_snapshots）：别交给后台服务去附着
         self.queued = {}      # 兜底列出、能经排队消息发过去的会话（新版桌面版、--no-daemon 终端）→ 快照
         self.forkable = {}    # 可在后台创建独立副本的空闲会话 → 原目录
+        self.hosted_by_sid = {}  # 只信本轮快照核实的托管归属，共享后台服务的终端也在内
         self.held = {}        # 不在共享服务里的托管终端，按会话号核对后直接发送
         self.tuning = {}      # 会话 → 最后一轮用的 {model, effort, mode}（codex_turn_settings），切换时拿来补全命令
         # 切过、对话记录里还没体现的设置：{model, effort, mode, _base: 切的时候记录里的设置, _turn: 要等下一次 turn/start 带上}。
@@ -22179,6 +22236,7 @@ class CodexPlugin(AgentPlugin):
             out.extend(fallback)
             # 先认托管关系，再决定能做什么。没有 queue 数据库的独立终端也可以直接投递。
             HOSTED.annotate(out)
+            self.hosted_by_sid = {s["sessionId"]: s["hosted"] for s in out if s.get("hosted")}
             self.consoles = {snap["sessionId"]: snap["tmuxPane"] for snap in fallback if snap.get("consoleCtl")}
             held = {}
             for snap in fallback:
@@ -22252,6 +22310,12 @@ class CodexPlugin(AgentPlugin):
             if now.get("effort") and not (snap.get("effort") or {}).get("effort"):
                 snap["effort"] = {"effort": now["effort"]}
             caps = snap["caps"] = plugin_caps(snap.get("caps", self.caps))
+            if (sid and snap.get("entrypoint") == "codex-vscode" and snap.get("sessionKind") == "vscode"
+                    and snap.get("queueSend") and not snap.get("hosted") and snap.get("cwd") and _UUID_RE.fullmatch(sid)):
+                if have_cli is None:
+                    have_cli = bool(agent_command("codex"))
+                if have_cli and "codex-terminal" not in caps:
+                    caps.append("codex-terminal")
             if sid and self._tunable(sid, daemon_ids) and not snap.get("readOnly"):
                 caps.extend(cap for cap in ("model", "mode") if cap not in caps)
             if goals and goals.get(sid):
@@ -22337,10 +22401,13 @@ class CodexPlugin(AgentPlugin):
         pane = getattr(self, "consoles", {}).get(sid)
         if pane:
             return pane
-        for entry in HOSTED.entries():
-            if entry.get("agent") == "codex" and entry.get("ready") and entry.get("sock") and (
-                    (HOSTED.bound.get(entry.get("id")) or entry.get("sessionId")) == sid):
-                return "hosted:%s" % entry["id"]
+        # VS Code 接手后，旧终端可能仍登记着相同的会话号，停在“已在另一应用打开”。
+        # 不按编号反查旧终端，发消息、读确认框、按键和切模型必须使用相同的归属。
+        hid = self.hosted_by_sid.get(sid)
+        entry = HOSTED.by_id(hid) if hid else None
+        if (entry and entry.get("agent") == "codex" and entry.get("ready") and entry.get("sock")
+                and (HOSTED.bound.get(hid) or entry.get("sessionId")) == sid):
+            return "hosted:%s" % hid
         return None
 
     def mode_turn(self, snap):
@@ -22483,7 +22550,7 @@ class CodexPlugin(AgentPlugin):
             console_send(int(pane.split(":", 1)[1]), text, [], True)
             return "已发送"
         expected = self.held.get(sid)
-        hosted = self._terminal(sid) if expected or sid in self.queued else None
+        hosted = self._terminal(sid) if expected else None
         if expected and hosted != "hosted:" + expected:
             raise RuntimeError("这个后台会话已经结束")
         if hosted and hosted.startswith("hosted:") and not command:
@@ -22492,7 +22559,10 @@ class CodexPlugin(AgentPlugin):
             entry = HOSTED.by_id(hosted.split(":", 1)[1])
             if not entry:
                 raise RuntimeError("这个后台会话已经结束")
-            if codex_console_approval(term_screen(hosted, fresh=True)):
+            screen = term_screen(hosted, fresh=True)
+            if "This conversation is open in another app" in screen:
+                raise RuntimeError("Codex 会话已在其他应用中打开，请等会话列表更新后再发送")
+            if codex_console_approval(screen):
                 raise RuntimeError("Codex 正在等待批准一条命令，请先允许或拒绝，再发消息")
             if images:
                 # 图片打不进终端：附上存好的文件路径（同 Claude 终端里的写法），Codex 用它的看图工具打开。
@@ -30766,6 +30836,9 @@ class HostedSessions:
         """没有进程号的别家会话是哪个托管会话起的：认过的、恢复时登记了会话编号的直接对上；新开的按工作目录相同、
         会话是在它启动之后才建的（取启动得最晚的那个，一个托管会话只认一个会话）"""
         sid = snap.get("sessionId")
+        # 即使旧托管终端还登记着这个编号，现在持有记录的 VS Code 也不能接收终端操作。
+        if snap.get("entrypoint") == "codex-vscode" and snap.get("sessionKind") == "vscode":
+            return None
         hit = next((e for e in entries if (self.bound.get(e["id"]) or e.get("sessionId")) == sid), None)
         if hit:
             self.bound[hit["id"]] = sid
@@ -35278,10 +35351,13 @@ class Watcher:
         self.codex_questions = {}
         self.sessions = {}     # sessionId -> 最近一次快照（含已退出的，便于历史请求）
         self.tailers = {}      # sessionId -> Tailer（transcript；Codex 是 rollout）
+        self.codex_history_ends = {}  # 历史页读到的位置，下一次连上该记录时补齐中间的消息
         self.outboxes = {}     # sessionId -> Tailer（outbox）
         self.agents = {}       # sessionId -> claude-code / 插件 id
         self.plugins = plugins or AgentPlugins()
         self.live = set()      # 这一轮还在跑的会话
+        self.moving_codex = set()
+        self.move_lock = threading.Lock()
         self.asks_shown = {}   # 会话 → 已经推给客户端的补出来的待确认调用（对话项 id）
 
     # --- 增量 ---
@@ -35312,6 +35388,11 @@ class Watcher:
             tailer = self.tailers.get(sid)
             if path and (tailer is None or tailer.path != path):
                 self.tailers[sid] = Tailer(path)
+                if agent == "codex":
+                    previous = self.codex_history_ends.pop(sid, None)
+                    if previous is not None and previous != self.tailers[sid].offset:
+                        # 新 tailer 从文件末尾开始，首次发现前 VS Code 写入的内容要主动补拉。
+                        emit({"event": "reset", "sessionId": sid})
                 if tailer is None and not self.tailers[sid].missing:
                     STAGES.bootstrap(sid, path, self.normalizer(sid))
                 if agent == "claude-code":   # 别家的用量、目标在快照里直接给
@@ -35333,6 +35414,8 @@ class Watcher:
             log("排队列表暂时不可用：%r" % exc)
         for sid in list(self.tailers.keys()):
             if sid not in live:
+                if self.agents.get(sid) == "codex":
+                    self.codex_history_ends[sid] = self.tailers[sid].offset
                 del self.tailers[sid]
                 _GOALS.pop(sid, None)
         for sid in list(self.outboxes.keys()):
@@ -35541,6 +35624,72 @@ class Watcher:
         body = ["## 对话", ""] + head_blocks + (["（中间省略了一些较早的对话）\n"] if skipped > 0 else []) + list(reversed(tail))
         return "\n".join(head) + "\n" + facts_text + "\n" + "\n".join(body)
 
+    def move_codex(self, snap, wait=25):
+        """仅恢复原记录。等待用户在 VS Code 释放，不终止共享扩展进程。"""
+        sid, path = snap["sessionId"], snap["transcriptPath"]
+        busy = "请等当前任务和排队消息处理完再转到终端"
+        def check_idle():
+            current = self.sessions.get(sid) or snap
+            if (current.get("activity") != "idle" or current.get("queue") or current.get("pendingId")
+                    or codex_rollout_turn_state(path) not in ("done", "aborted")
+                    or self.agent_queue.change(snap, lambda items, db: bool(items))):
+                raise RuntimeError(busy)
+            db = sqlite_ro(codex_queue_db() or "")
+            try:
+                if db.execute("SELECT 1 FROM queued_items WHERE thread_id=? LIMIT 1", (sid,)).fetchone():
+                    raise RuntimeError(busy)
+            finally:
+                db.close()
+        def editor_open():
+            editors = _codex_processes().get("editors") or []
+            owners = (_codex_windows_readers(path) if IS_WINDOWS else
+                      _codex_rollout_owners(editors).get(os.path.basename(path), set()))
+            return any(pid in owners for pid, _ in editors)
+        with self.move_lock:
+            if sid in self.moving_codex:
+                raise RuntimeError("正在转到终端，请稍候")
+            self.moving_codex.add(sid)
+        try:
+            check_idle()
+            deadline = time.monotonic() + wait
+            while editor_open():
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("VS Code 仍在使用此会话，请退出该会话后重试")
+                time.sleep(0.6)
+            check_idle()
+            existing = next((e for e in HOSTED.entries() if e.get("agent") == "codex"
+                             and (HOSTED.bound.get(e["id"]) or e.get("sessionId")) == sid), None)
+            if existing:
+                # 同号终端可能正停在 Codex 的重试页。只按该页明确提示的 r，不输入消息或回车。
+                screen = term_screen("hosted:" + existing["id"], fresh=True)
+                if "This conversation is open in another app" in screen and "press R to continue here" in screen:
+                    hosted_call(existing, {"op": "input", "data": "cg=="})
+            else:
+                recipe = self.plugins.get("codex").launch(snap["cwd"], sid)
+                if not recipe:
+                    raise RuntimeError("此会话无法转到终端")
+                req = {"agent": "codex", "sessionId": sid, "cwd": snap["cwd"], "submit": False, "prompt": "",
+                       "_recipe": dict(recipe, agent="codex", name="Codex")}
+                HOSTED.reserve(req)
+                if not req.get("_lead"):
+                    raise RuntimeError("正在转到终端，请稍候")
+                HOSTED.start(req)
+            for _ in range(24):
+                current = self.sessions.get(sid) or {}
+                if (sid in self.live and current.get("agent") == "codex"
+                        and current.get("entrypoint") != "codex-vscode"
+                        and (current.get("hosted") or current.get("consoleCtl"))
+                        and not editor_open()):
+                    if current.get("hosted") and "This conversation is open in another app" in term_screen(
+                            "hosted:" + current["hosted"], fresh=True):
+                        raise RuntimeError("VS Code 仍在使用此会话，请退出该会话后重试")
+                    return {"message": "已转到终端", "sessionId": sid}
+                time.sleep(0.5)
+            raise RuntimeError("尚未确认终端已接管，请检查会话状态")
+        finally:
+            with self.move_lock:
+                self.moving_codex.discard(sid)
+
     def path_for(self, session_id):
         snap = self.sessions.get(session_id)
         if snap and snap.get("transcriptPath"):
@@ -35604,6 +35753,12 @@ class Watcher:
                 if cmd == "session_info":
                     return {"session": meta}
                 agent = "codex"
+        if cmd == "codex_terminal":
+            if (not snap or agent != "codex" or "codex-terminal" not in (snap.get("caps") or [])
+                    or snap.get("entrypoint") != "codex-vscode" or not snap.get("transcriptPath")
+                    or snap.get("hosted") or snap.get("readOnly") or not snap.get("cwd")):
+                raise RuntimeError("此会话无法转到终端")
+            return respond_later(request, lambda: self.move_codex(snap))
         if cmd == "codex_async_answer":
             state = self.codex_questions.get(sid)
             if (not snap or not state or agent != "codex" or snap.get("readOnly")
@@ -35656,6 +35811,8 @@ class Watcher:
             return self.agent_queue.action(self.sessions[sid], request, self.plugins)
         if cmd == "agent_send":
             sid = request.get("sessionId")
+            if sid in self.moving_codex:
+                raise RuntimeError("正在转到终端，请稍候")
             if request.get("kitelineQueue") and agent != "claude-code" and sid in self.live:
                 queued = self.agent_queue.enqueue(self.sessions[sid], request)
                 if queued:
@@ -35792,6 +35949,10 @@ class Watcher:
             limit = max(1, min(limit, 400))
             before = request.get("before")
             if agent == "codex":
+                if before is None and sid not in self.live:
+                    if len(self.codex_history_ends) >= 512:
+                        self.codex_history_ends.pop(next(iter(self.codex_history_ends), None), None)
+                    self.codex_history_ends[sid] = os.path.getsize(path)
                 items, has_more, end = codex_history(path, before, limit)
             else:
                 items, has_more, end = read_history(path, before, limit, self.normalizer(session_id))
@@ -36372,6 +36533,10 @@ class Watcher:
             return
         if not isinstance(request, dict):
             return
+        # Codex 冷读可能为数 GB 的记录建去重索引。让主循环继续接收恢复请求和心跳。
+        if request.get("cmd") == "history" and self.agents.get(request.get("sessionId")) in (None, "codex"):
+            threading.Thread(target=self._answer_slow, args=(request,), name="history", daemon=True).start()
+            return
         if request.get("cmd") in SLOW_CMDS:
             threading.Thread(target=self._answer_slow, args=(request,), name="slow-%s" % request["cmd"], daemon=True).start()
             return
@@ -36389,6 +36554,10 @@ class Watcher:
                 pass
             return
         gate = _OVERVIEW_GATE if request.get("cmd") == "project_overview" else _HEAVY_GATE if heavy else _SLOW_GATE
+        if request.get("cmd") == "history":
+            gate = _HISTORY_GATE
+        elif request.get("cmd") == "session_info":
+            gate = _META_GATE   # 恢复时查目录，不排在 Git、文件或大记录查询后面
         with gate:
             try:
                 self._answer(request)
@@ -36877,6 +37046,8 @@ SLOW_CMDS = HEAVY_CMDS | frozenset((
 _HEAVY_GATE = threading.BoundedSemaphore(1)
 _SLOW_GATE = threading.BoundedSemaphore(2)
 _OVERVIEW_GATE = threading.BoundedSemaphore(1)
+_HISTORY_GATE = threading.BoundedSemaphore(2)
+_META_GATE = threading.BoundedSemaphore(2)
 
 
 def trim_memory():

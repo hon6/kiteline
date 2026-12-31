@@ -16,13 +16,15 @@ final class MacAPI: @unchecked Sendable {
     /// 图片：单独一组连接。十几张图一起下时不占普通请求的连接（否则普通请求排队到超时，还会被当成断网去重新探路）；
     /// 大截图走远程访问可能要十几秒，超时放宽
     private let mediaClient: MacClient
+    // 历史读取可能等 watcher 建索引，服务端最多等 30 秒。与发消息、普通查询分别排队。
+    private let historyClient: MacClient
     /// 要等电脑把一件事做完才回应的请求（见 actionPaths）：单独一组连接、等得久一些
     private let actionClient: MacClient
     /// 发消息、恢复会话、语音转写后发送、按键、回答提问、调整排队、关闭会话：电脑要把这件事做完才回应，
     /// 后台通道卡一下、恢复会话、转写长录音都可能要十几秒。原来和普通请求一样 12 秒超时：
     /// 发消息的会换一条路重发（电脑那头其实还在送，同一条进去两遍），按键、回答的直接报「无法确认电脑是否已收到」
     /// 换个 Agent 接力（/api/relay）也要等电脑整理交接内容、找目录、把新会话拉起来才回应，同样要这一组连接（12-21：12 秒超时会在中途断开、报「无法确认是否已收到」）
-    private static let actionPaths: Set<String> = ["/api/send", "/api/resume", "/api/voice", "/api/key", "/api/answer", "/api/queue", "/api/close",
+    private static let actionPaths: Set<String> = ["/api/send", "/api/resume", "/api/voice", "/api/key", "/api/answer", "/api/queue", "/api/close", "/api/hosted/move",
                                                                    "/api/new-session", "/api/relay"]
     /// 探路用：短超时，几个地址一起试
     private let pingClient: MacClient
@@ -59,6 +61,7 @@ final class MacAPI: @unchecked Sendable {
         }
         pingClient = MacClient(mac: mac, timeout: 4)
         mediaClient = MacClient(mac: mac, timeout: 45)
+        historyClient = MacClient(mac: mac, timeout: 45)
         // 70 秒：电脑那头遇到后台通道没回音，会拿同一个编号问到有结果（最多约 50 秒）再核对对话记录，比这个短就会在中途报错（12-02）
         actionClient = MacClient(mac: mac, timeout: 70)
         // 实时事件流：Mac 每 15 秒发一次保活，25 秒没动静就算断了（换路重连）
@@ -70,6 +73,7 @@ final class MacAPI: @unchecked Sendable {
         streamClient.close()
         pingClient.close()
         mediaClient.close()
+        historyClient.close()
         actionClient.close()
     }
 
@@ -280,6 +284,21 @@ final class MacAPI: @unchecked Sendable {
         func first() -> Bool { lock.withLock { defer { done = true }; return !done } }
     }
 
+    /// 探路和下载图片排队不计入延迟。仅测当前线路，不通过重试换路来估算网速。
+    func measurePing(bytes: Bool) async throws -> (ms: Double, count: Int) {
+        guard let base = await route() else { throw URLError(.notConnectedToInternet) }
+        try Task.checkCancellation()
+        let size = bytes ? 98304 : 0
+        let request = try MacClient.request(url(base, "/api/ping", ["bytes": String(size)]), token: token)
+        let start = ProcessInfo.processInfo.systemUptime
+        let (data, http) = try await pingClient.send(request)
+        let ms = (ProcessInfo.processInfo.systemUptime - start) * 1000
+        guard http.statusCode == 200 else { throw URLError(.badServerResponse) }
+        guard lock.withLock({ preferred == base }) else { throw CancellationError() }
+        guard !bytes || data.count == size else { throw URLError(.badServerResponse) }
+        return (ms, data.count)
+    }
+
     private func ping(_ base: URL) async -> URL? {
         guard let request = try? MacClient.request(url(base, "/api/ping", [:]), token: token),
               let (_, http) = try? await pingClient.send(request), http.statusCode == 200 else { return nil }
@@ -330,7 +349,7 @@ final class MacAPI: @unchecked Sendable {
             let json = http.value(forHTTPHeaderField: "Content-Type")?.contains("json") == true
             return (json ? routed.outward(data) : data, http)
         }
-        let using: MacClient? = switch lane { case .normal: nil; case .action: actionClient; case .media: mediaClient }
+        let using: MacClient? = switch lane { case .normal: path == "/api/history" ? historyClient : nil; case .action: actionClient; case .media: mediaClient }
         return try await perform(idempotent: idempotent, using: using) {
             try MacClient.request(self.url($0, path, query), method: method, token: self.token, body: method == "GET" ? nil : body)
         }

@@ -461,17 +461,19 @@ extension AppModel {
 /// 当后台恢复的启动参数带上（电脑回 launched）；带不上的（VS Code 里恢复、老版本电脑端）会话接上后照 LaunchPlan 再切。
 /// 设了目标：先发 /goal，写的话随后发
 struct ResumeTune: Hashable {
+    var codex = false
+    var agentMode: String?
     var mode: PermissionMode?
     var model: String?
     var effort: String?
     var ultracode = false
     var goal: String?
 
-    var isSet: Bool { mode != nil || model != nil || effort != nil || ultracode || goal != nil }
+    var isSet: Bool { agentMode != nil || mode != nil || model != nil || effort != nil || ultracode || goal != nil }
     /// 给电脑的 launch {mode, model, effort}
     var launch: [String: String] {
         var out: [String: String] = [:]
-        if let mode { out["mode"] = mode.rawValue }
+        if let selected = codex ? agentMode : mode?.rawValue { out["mode"] = selected }
         if let model { out["model"] = model }
         if let effort { out["effort"] = effort }
         return out

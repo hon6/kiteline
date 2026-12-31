@@ -181,6 +181,7 @@ public sealed class ChatView : Grid
     {
         // 会话列表一有动静这里就会被叫到（别的会话的状态变了也算）：这一页用到的东西没变就不重排，只换「工作中」那一行
         // （12-02：切项目、切会话组后紧跟着一次列表更新，三列长对话各重排一遍又卡几百毫秒）
+        if (e.PropertyName == nameof(AppModel.PastMeta) && Session is null) composer.Update(null);
         if (e.PropertyName == nameof(AppModel.Sessions) && Session is var now && SameAsLaid(now)) { if (!parked) UpdateWorking(now); UpdateSession(); }
         else if (e.PropertyName is nameof(AppModel.Sessions) or nameof(AppModel.Connected) or nameof(AppModel.QuickReplies)) { Schedule(); UpdateSession(); }
         if (e.PropertyName is nameof(AppModel.Sources) or nameof(AppModel.HostedTipOff)) UpdateHostedTip();

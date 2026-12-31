@@ -131,6 +131,7 @@ final class MacClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
             return PairingError(L("%@%@的证书不匹配：扫描的可能不是这台电脑的二维码，或电脑已重置证书。", "\(host)", "\(gap)"))
         case .timedOut, .cannotConnectToHost, .cannotFindHost, .networkConnectionLost, .notConnectedToInternet, .dnsLookupFailed:
             #if os(macOS)
+            if error.code == .timedOut { return PairingError(L("等待 Kiteline 响应超时，请稍后重试。")) }
             // 电脑端自己连本机服务（文件、Git 侧栏等）：配对、iPhone 本地网络这套说明对不上（11-21 自测：Mac 文件侧栏里写着去 iPhone 设置）
             return PairingError(L("无法连接本机的 Kiteline 服务，请稍后重试；如果一直这样，请从菜单栏重新打开 Kiteline。"))
             #else

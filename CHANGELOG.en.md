@@ -1,5 +1,19 @@
 # Kiteline Release Notes
 
+## 3.49.83（2026-12-31）
+
+### New Features
+
+- Move an idle Codex conversation from VS Code to a terminal on the same computer with its history intact.
+
+### Fixes
+
+- Fixed an issue where skipped Codex questions could reappear after restarting Kiteline.
+- Fixed an issue where opening a project with Codex or another agent could leave the project loading and start a second session when you sent your first message.
+- Fixed an issue where pasting a QQ screenshot could insert its file path instead of the image.
+- Fixed an issue that could interrupt updates or prevent text and images from reaching Codex when you continued a terminal conversation in VS Code.
+- Restored Codex model choices when resuming a session and reduced loading time and memory use for long conversations.
+
 ## 3.49.82（2026-12-26）
 
 ### Improvements

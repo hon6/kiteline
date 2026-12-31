@@ -52,6 +52,8 @@ public sealed partial class ChatStore : ObservableObject
     public (string Mode, string? Baseline)? AgentModeOverride { get; set; }
     /// 关闭的会话页输入框下面那排选的启动设置（ResumeChips）：发消息恢复会话时带上，发出后清掉
     public ResumeTune ResumeTune { get; set; } = new();
+    public string? ResumeAgent { get; set; }
+    public AgentOptions? ResumeOptions { get; set; }
     public (string Model, string? Baseline, string Send)? ModelOverride { get; set; }
     public (string Effort, string? Baseline, string Send)? EffortOverride { get; set; }
     public (bool On, bool Baseline, string Send)? UltracodeOverride { get; set; }

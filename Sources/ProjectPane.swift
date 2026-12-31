@@ -304,8 +304,7 @@ struct ProjectPaneView: KLView {
                         if projects.startOnSessions.remove(id) != nil { KitelineKit.projectActivity(key: key, "sessions") }
                     }
                 } else {
-                    // 一个会话都还没有（刚打开的新项目，会话还在启动）：文件、Git 要等会话出现才读得到
-                    ProjectSessions(model: model, id: id, live: live, place: place, starting: true)
+                    ProjectSessions(model: model, id: id, live: live, place: place)
                 }
             }
             .frame(width: inline ? nil : width)
@@ -483,8 +482,6 @@ struct ProjectSessions: KLView {
     let live: [SessionItem]
     /// 新任务开在哪台设备、哪个目录（几台设备上的同一个项目：文件、Git 看的那一台）
     var place: (sourceId: String, cwd: String)? = nil
-    /// 刚打开的新项目，会话还在启动
-    var starting = false
     @ObservedObject private var projects = ProjectsModel.shared
     @ObservedObject private var collapse = PanelCollapse.shared
 
@@ -493,14 +490,7 @@ struct ProjectSessions: KLView {
         List {
             Section {
                 if live.isEmpty {
-                    if starting {
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
-                            Text("正在打开会话，文件和 Git 稍后显示…").font(.app(size: 11.5)).foregroundStyle(.secondary)
-                        }
-                    } else {
-                        Text("没有未关闭的会话").font(.app(size: 11.5)).foregroundStyle(.secondary).padding(.leading, SideMetric.inset - 8)
-                    }
+                    Text("没有未关闭的会话").font(.app(size: 11.5)).foregroundStyle(.secondary).padding(.leading, SideMetric.inset - 8)
                 }
                 ForEach(live) { item in
                     SessionRow(item: item, pinned: model.isPinned(item.id), marked: model.isMarked(item.id),
@@ -602,7 +592,7 @@ struct ProjectBlock: KLView {
             let key = projects.codeKey(ProjectsModel.id(sourceId: place.0, cwd: place.1))
             Group {
                 if block == "sessions" {
-                    ProjectSessions(model: model, id: id, live: live, place: place, starting: key == nil)
+                    ProjectSessions(model: model, id: id, live: live, place: place)
                 } else if let key {
                     TarsProjectSide(key: key, sessions: nil, sessionCount: 0, barOnTop: true, open: { tab in
                         projects.startOnSessions.remove(id)
@@ -610,7 +600,7 @@ struct ProjectBlock: KLView {
                     }) { _ in }
                     .id(key)
                 } else {
-                    Text("正在打开会话，文件和 Git 稍后显示…").font(.app(size: 11.5)).foregroundStyle(.secondary)
+                    Text("这个项目还没有会话，开一个会话后可在这里看文件和 Git。").font(.app(size: 11.5)).foregroundStyle(.secondary)
                         .padding(14).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
             }
@@ -628,8 +618,7 @@ struct ProjectBlock: KLView {
 
 // MARK: - 打开项目
 
-/// 「打开项目」（11-20）：选电脑和文件夹、选 Agent，直接打开——在那个文件夹里开好一个会话等你说话，
-/// 左边切到这个项目的二级侧边栏。不用先写任务（要先写好任务再开的，用「新任务」）
+/// 「打开项目」：按选定的电脑、目录和 Agent 打开会话，不要求先填任务。
 struct OpenProjectSheet: KLView {
     @ObservedObject private var model = KitelineModel.shared
     @AppStorage("listSource") private var listSource = ""
@@ -658,7 +647,9 @@ struct OpenProjectSheet: KLView {
 
     var klBody: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("选择项目所在的文件夹和要使用的 Agent，Kiteline 会在其中打开一个会话；项目的文件、Git 和会话显示在左侧栏中。")
+            Text(agent == "claude-code"
+                 ? L("选择项目所在的文件夹和要使用的 Agent，Kiteline 会在其中打开一个会话；项目的文件、Git 和会话显示在左侧栏中。")
+                 : L("选择项目文件夹和 Agent 后，将打开新会话标签页。发送第一条消息时，Agent 才会启动。"))
                 .font(.app(size: 12)).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             KLGrid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 14, verticalSpacing: 14) {
@@ -790,29 +781,33 @@ struct OpenProjectSheet: KLView {
         if let window = NSApp.keyWindow { panel.beginSheetModal(for: window, completionHandler: done) } else { done(panel.runModal()) }
     }
 
-    /// 在选的文件夹里开一个会话（不带任务，等你说话），开出来就收起面板、左边切到这个项目的二级侧边栏
     private func open() {
-        guard let source, !path.isEmpty, !opening else { return }
-        opening = true
-        message = nil
+        guard let source, !path.isEmpty, !opening, blockedReason == nil else { return }
         let cwd = path
-        let finish: (NewSession.Outcome) -> Void = { outcome in
-            opening = false
-            guard outcome.ok else { message = outcome.message; return }
-            let projects = ProjectsModel.shared
-            let id = ProjectsModel.id(sourceId: source.id, cwd: cwd)
+        let projects = ProjectsModel.shared
+        let id = ProjectsModel.id(sourceId: source.id, cwd: cwd)
+        func showProject() {
             projects.adopt(sourceId: source.id, sourceName: source.displayName, cwd: cwd)
-            projects.startOnSessions.insert(id)
-            projects.selectWhenReady.insert(id)
             model.showOpenProject = false
             model.openProject(id)
         }
-        if agent == "claude-code" {
-            NewSession.start(source: source, cwd: cwd, prompt: "", submit: false, completion: finish)
-        } else {
-            MobileServer.startAgent(source, cwd: cwd, prompt: "", submit: false, sessionId: nil, agent: agent, accepted: { _ in }) { outcome in
-                DispatchQueue.main.async { finish(outcome) }
-            }
+
+        // Codex 等由 Agent 自己分配编号，首条消息前可能根本不生成记录。
+        // 先切到目标项目再选草稿，避免恢复上次的历史标签，也避免为同一次对话启动两个进程。
+        if agent != "claude-code" {
+            showProject()
+            model.selection = NewDraftKey.make(.init(sourceId: source.id, cwd: cwd, agent: agent))
+            return
+        }
+
+        opening = true
+        message = nil
+        NewSession.start(source: source, cwd: cwd, prompt: "", submit: false) { outcome in
+            opening = false
+            guard outcome.ok else { message = outcome.message; return }
+            projects.startOnSessions.insert(id)
+            projects.selectWhenReady.insert(id)
+            showProject()
         }
     }
 }

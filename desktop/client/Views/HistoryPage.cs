@@ -17,6 +17,7 @@ namespace Kiteline.Views;
 public sealed record PastItem(string Key, string SessionId, string SourceId, string SourceName, string Cwd, string? Title, string? FirstPrompt,
                               double LastActive, bool Live, IReadOnlyList<(string Id, double Ts, string Who, string Snippet)> Hits)
 {
+    public string? Agent { get; init; }
     public string Folder => Path.GetFileName(Cwd.TrimEnd('/', '\\'));
     /// 搜到它是因为项目名（project）或标题（title）里有搜索词（可能没有正文片段）
     public IReadOnlyList<string> Match { get; init; } = [];
@@ -30,10 +31,10 @@ public sealed record PastItem(string Key, string SessionId, string SourceId, str
         var hits = n.Arr("hits").Items().Select(h => (h.Str("id") ?? "", h.Num("ts") ?? 0, h.Str("t") == "user" ? me : assistant, h.Str("snippet") ?? "")).ToList();
         return new PastItem(key, sid, n.Str("sourceId") ?? "", Lang.Machine(n.Str("sourceName") ?? ""), n.Str("cwd") ?? "", n.Str("title"), n.Str("firstPrompt"),
                             n.Num("lastActive") ?? 0, n.Truthy("live"), hits)
-        { Match = n.Arr("match").Items().Select(m => m is JsonValue v && v.TryGetValue<string>(out var text) ? text : "").ToList() };
+        { Agent = n.Str("agent"), Match = n.Arr("match").Items().Select(m => m is JsonValue v && v.TryGetValue<string>(out var text) ? text : "").ToList() };
     }
 
-    public PastSession Meta => new(Key, DisplayTitle, Cwd, SourceName, FirstPrompt, LastActive, Live, null);
+    public PastSession Meta => new(Key, DisplayTitle, Cwd, SourceName, FirstPrompt, LastActive, Live, null, Agent);
 }
 
 /// 主窗口右侧的「历史会话」（同 Mac 版 HistoryView）：所有项目的对话（包括已结束的），可按设备、项目筛，按标题、项目名和对话内容搜

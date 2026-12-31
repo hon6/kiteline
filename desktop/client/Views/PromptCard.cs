@@ -19,10 +19,24 @@ public static class PromptCard
         session.AsyncQuestion is { Name: "AskUserQuestion", ToolId.Length: > 0 } tool &&
         tool.Input.Arr("questions") is { Count: > 0 } ? tool : null;
 
+    const string SkippedKey = "skippedAsyncQuestions";
+    static IEnumerable<string> Skipped => (Prefs.Node(SkippedKey) as JsonArray)?.Select(J.AsString).OfType<string>()
+        ?? Enumerable.Empty<string>();
+
+    public static void RememberSkip(string signature)
+    {
+        Prefs.Set(SkippedKey, Skipped.TakeLast(511).Append(signature).ToArray());
+        Prefs.Save();
+    }
+
     public static string Current(string key, ChatStore chat)
     {
         if (AppModel.Shared.Session(key) is not { CanReply: true } session) return "";
-        if (AsyncTool(session) is { } question) return $"{key}|{question.Id}";
+        if (AsyncTool(session) is { } question)
+        {
+            var signature = $"{key}|{question.Id}";
+            return Skipped.Contains(signature) ? "" : signature;
+        }
         return session.IsWaiting ? $"{key}|{chat.OpenTool?.Id ?? "-"}|{session.Blocking ?? ""}" : "";
     }
 
@@ -357,6 +371,7 @@ public sealed class QuestionCard : StackPanel
         if (PromptCard.Current(session.Key, chat) != signature) { AppModel.Shared.Flash(L("%@ 的确认请求已更新，请查看后再操作", session.Speaker)); return; }
         busy = true;
         // 异步提问没有阻塞弹窗，跳过时不能向仍在工作的终端发送 Esc。
+        if (!session.IsWaiting) PromptCard.RememberSkip(signature);
         if (!session.IsWaiting || await AppModel.Shared.Press(session.Key, "esc", L("已跳过"))) { chat.AnsweredPrompt = signature; chat.Touch(); }
         busy = false;
     }

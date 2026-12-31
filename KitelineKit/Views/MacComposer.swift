@@ -119,7 +119,7 @@ struct MacComposer: KLView {
             let live = model.groups.group(group.id).map(model.isLive) ?? true
             return live ? L("在群里发消息，成员都会收到") : L("发消息，恢复成员会话接着协作")
         }
-        guard let session else { return L("发送消息即可在 VS Code 中继续对话") }
+        guard let session else { return L("发送消息即可继续对话") }
         if session.canReply { return L("发消息给 %@", "\(session.speaker)") }
         return session.readOnlyNote
     }
@@ -495,17 +495,30 @@ final class InputTextView: NSTextView {
         return board.canReadObject(forClasses: [NSURL.self], options: imageFiles) || board.availableType(from: imageTypes) != nil
     }
 
-    /// 剪贴板里的图：从访达拷贝的图片文件（最多 6 张）或截图；同时带了一段文字的照常按文字粘贴（只是网址的还是当图）
-    static func pasteboardImages() -> [Data] {
-        let board = NSPasteboard.general
-        if let urls = board.readObjects(forClasses: [NSURL.self], options: imageFiles) as? [URL], !urls.isEmpty {
-            return urls.prefix(6).compactMap { try? Data(contentsOf: $0) }
+    /// QQ 等截图工具可能同时放入图片和临时路径。普通文字仍优先于附带的位图（例如表格）。
+    static func pasteboardImages(_ board: NSPasteboard = .general) -> [Data] {
+        if let urls = board.readObjects(forClasses: [NSURL.self], options: imageFiles) as? [URL] {
+            let files = urls.prefix(6).compactMap { try? Data(contentsOf: $0) }.filter { !$0.isEmpty }
+            if !files.isEmpty { return files }
         }
-        guard let type = board.availableType(from: imageTypes) else { return [] }
-        if let text = board.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty, !text.hasPrefix("http") {
-            return []
+        let text = board.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let path = text.hasPrefix("file://") ? URL(string: text)?.path ?? text : text
+        let imagePath = path.hasPrefix("/") && !path.contains(where: { $0.isNewline })
+            && UTType(filenameExtension: (path as NSString).pathExtension)?.conforms(to: .image) == true
+        guard text.isEmpty || text.hasPrefix("http") || imagePath else { return [] }
+        for type in imageTypes where board.types?.contains(type) == true {
+            if let data = board.data(forType: type), !data.isEmpty, NSImage(data: data) != nil { return [data] }
         }
-        return board.data(forType: type).map { [$0] } ?? []
+        // 仅纯路径的 QQ 临时截图可补读。其他纯文本路径不自动读文件，也不跟随符号链接。
+        let folder = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Containers/com.tencent.qq/Data/tmp", isDirectory: true)
+        let file = URL(fileURLWithPath: path)
+        guard imagePath, file.lastPathComponent.range(of: #"^QQ_[0-9]+\.png$"#, options: .regularExpression) != nil,
+              path == folder.appendingPathComponent(file.lastPathComponent).path,
+              file.resolvingSymlinksInPath().path == path,
+              (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+              let data = try? Data(contentsOf: file), NSImage(data: data) != nil else { return [] }
+        return [data]
     }
 }
 #endif

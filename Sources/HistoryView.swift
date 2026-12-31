@@ -6,6 +6,7 @@ import KitelineKit
 struct PastItem: Identifiable, Hashable {
     struct Hit: Hashable { var id: String; var ts: Double; var who: String; var snippet: String }
     var key: String
+    var agent: String
     var sessionId: String
     var sourceId: String
     var sourceName: String
@@ -39,7 +40,8 @@ struct PastItem: Identifiable, Hashable {
         lastActive = Digest.number(item["lastActive"])
         live = item["live"] as? Bool ?? false
         activity = item["activity"] as? String
-        let assistant = (item["agent"] as? String) == "codex" ? "Codex" : "Claude"
+        agent = item["agent"] as? String ?? "claude-code"
+        let assistant = agent == "codex" ? "Codex" : "Claude"
         hits = ((item["hits"] as? [[String: Any]]) ?? []).map {
             Hit(id: $0["id"] as? String ?? "", ts: Digest.number($0["ts"]),
                 who: ($0["t"] as? String) == "user" ? Profile.displayName(AppState.shared.config.mobile) : assistant, snippet: $0["snippet"] as? String ?? "")
@@ -125,6 +127,7 @@ final class HistoryModel: ObservableObject {
     @MainActor
     func open(_ item: PastItem, hit: String? = nil) {
         known[item.key] = item
+        KitelineKit.rememberPastAgent(key: item.key, agent: item.agent)
         if let hit = hit { KitelineKit.jump(key: item.key, itemId: hit) }
         KitelineModel.shared.pick(item.key)   // 已经开成标签的不再开：切过去，标签边框闪一下
     }
@@ -145,7 +148,7 @@ final class HistoryModel: ObservableObject {
     /// 在 VS Code 里恢复这段对话（不发消息）。点的人要去 VS Code 里看，前台不还回来；
     /// VS Code 在虚拟屏幕上时看不到它，留在 Kiteline 里接着聊
     func resume(_ item: PastItem) {
-        guard let source = AppState.shared.config.sources.first(where: { $0.id == item.sourceId }) else { return }
+        guard item.agent == "claude-code", let source = AppState.shared.config.sources.first(where: { $0.id == item.sourceId }) else { return }
         // 按钮写明了「在 VS Code 中恢复」：远端项目也开 VS Code，不走后台托管（在输入框里发消息恢复的才走后台）
         NewSession.start(source: source, cwd: item.cwd, prompt: "", submit: false, sessionId: item.sessionId,
                          returnFocus: VirtualScreen.shared.isOn, inEditor: true) { outcome in

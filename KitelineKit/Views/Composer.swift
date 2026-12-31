@@ -87,7 +87,7 @@ struct Composer: KLView {
     private var placeholder: String {
         if group != nil { return voice.converting ? L("正在转写…") : "" }
         if desk != nil { return voice.converting ? L("正在转写…") : (model.desk.online ? L("以客服身份回复") : L("客服不在线")) }
-        guard let session else { return voice.converting ? L("正在转写…") : L("发送消息即可在 VS Code 中继续对话") }
+        guard let session else { return voice.converting ? L("正在转写…") : L("发送消息即可继续对话") }
         if session.canReply { return voice.converting ? L("正在转写…") : "" }
         return session.readOnlyNote
     }
@@ -864,23 +864,35 @@ struct ResumeChips: KLView {
     @State private var goalEditing = false
 
     private var tune: ResumeTune { chat.resumeTune }
+    private var agent: String? { model.sessionSlot(key).knownAgent }
+    @State private var choices: AgentOptions?
+    private var codexOptions: AgentOptions { choices ?? AgentOptions() }
     private func binding<T>(_ path: WritableKeyPath<ResumeTune, T>) -> Binding<T> {
         Binding(get: { chat.resumeTune[keyPath: path] }, set: { chat.resumeTune[keyPath: path] = $0 })
     }
 
     var klBody: some View {
         HStack(spacing: Bar.spacing) {
-            ToolChip(symbol: tune.mode?.symbol ?? "shield", text: tune.mode?.title ?? L("默认模式")) { modeEditing = true }
-            Button { modelEditing = true } label: {
-                HStack(spacing: 4) {
-                    Text(tune.model.map { modelName($0) } ?? L("默认模型")).foregroundStyle(.primary.opacity(0.75))
-                    let effort = [tune.effort.map { EffortLevel.name($0) }, tune.ultracode ? "Ultracode" : nil].compactMap { $0 }
-                    if !effort.isEmpty { Text(effort.joined(separator: " · ")).foregroundStyle(.secondary) }
+            if agent == "codex" {
+                ToolChip(symbol: CodexMode.symbol(tune.agentMode), text: CodexMode.title(tune.agentMode)) { modeEditing = true }
+                let name = tune.model.map { codexOptions.name(of: $0) } ?? L("默认模型")
+                let label = [name, tune.effort.map { EffortLevel.name($0) }].compactMap { $0 }.joined(separator: " · ")
+                ToolChip(symbol: "cpu", text: label) { modelEditing = true }
+            } else if agent == Agents.defaultID {
+                ToolChip(symbol: tune.mode?.symbol ?? "shield", text: tune.mode?.title ?? L("默认模式")) { modeEditing = true }
+                Button { modelEditing = true } label: {
+                    HStack(spacing: 4) {
+                        Text(tune.model.map { modelName($0) } ?? L("默认模型")).foregroundStyle(.primary.opacity(0.75))
+                        let effort = [tune.effort.map { EffortLevel.name($0) }, tune.ultracode ? "Ultracode" : nil].compactMap { $0 }
+                        if !effort.isEmpty { Text(effort.joined(separator: " · ")).foregroundStyle(.secondary) }
+                    }
+                    .font(.chip).lineLimit(1)
+                    .chipFace(height: height)
                 }
-                .font(.chip).lineLimit(1)
-                .chipFace(height: height)
+                .buttonStyle(PressableStyle())
+            } else if let agent {
+                Text(Agents.info(agent).name).font(.chip).chipFace(height: height)
             }
-            .buttonStyle(PressableStyle())
             Button { goalEditing = true } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "target").font(.app(size: 11, weight: .semibold))
@@ -892,10 +904,27 @@ struct ResumeChips: KLView {
             .buttonStyle(PressableStyle())
         }
         .fixedSize()   // 横着滚的一排里别把字挤成「默认…」
-        .sheetPanel(isPresented: $modeEditing) { DraftModeSheet(mode: binding(\.mode), resume: true) }
+        .task(id: [key, agent ?? ""]) {
+            choices = nil
+            guard agent == "codex", let source = key.split(separator: "#", maxSplits: 1).first else { return }
+            let reply = try? await model.api.getSlow("/api/launchable", ["sourceId": String(source)])
+            guard !Task.isCancelled else { return }
+            choices = ComposeTask.LaunchableAgent.parse(reply).agents.first { $0.id == "codex" }?.options
+        }
+        .sheetPanel(isPresented: $modeEditing) {
+            if agent == "codex" {
+                AgentDraftModeSheet(mode: binding(\.agentMode), modes: codexOptions.modes ?? CodexMode.all, resume: true)
+            } else if agent == Agents.defaultID {
+                DraftModeSheet(mode: binding(\.mode), resume: true)
+            }
+        }
         .sheetPanel(isPresented: $modelEditing) {
-            DraftModelSheet(model: binding(\.model), effort: binding(\.effort), ultracode: binding(\.ultracode),
-                            choices: ModelChoice.choices(seen: model.sessions.map { $0.usage?.model }, current: tune.model), resume: true)
+            if agent == "codex" {
+                AgentDraftModelSheet(model: binding(\.model), effort: binding(\.effort), options: codexOptions, resume: true)
+            } else if agent == Agents.defaultID {
+                DraftModelSheet(model: binding(\.model), effort: binding(\.effort), ultracode: binding(\.ultracode),
+                                choices: ModelChoice.choices(seen: model.sessions.map { $0.usage?.model }, current: tune.model), resume: true)
+            }
         }
         .sheetPanel(isPresented: $goalEditing) {
             DraftGoalSheet(goal: binding(\.goal), draft: model.drafts[key] ?? "", clearDraft: { model.setDraft(key, "") }, resume: true)
@@ -927,6 +956,8 @@ struct SessionChips: KLView {
     /// 上下文构成面板（点上下文百分比）
     @State private var showContext = false
     @State private var showCodexOptions = false
+    @State private var confirmTerminal = false
+    @State private var movingTerminal = false
     @State private var forking = false
     /// 测试入口打开的撤回面板（见 TransparencyRequest）
     @State private var testRewind: RewindTarget?
@@ -1062,6 +1093,20 @@ struct SessionChips: KLView {
         if let mode = session.agentOptions?.mode {
             ToolChip(symbol: CodexMode.symbol(mode), text: CodexMode.title(mode)) { showCodexOptions = true }
         }
+        if session.can("codex-terminal") {
+            ToolChip(symbol: "terminal", text: movingTerminal ? L("正在转到终端…") : L("转到终端")) {
+                if session.activity != "idle" || session.queue?.isEmpty == false {
+                    model.flash(L("请等当前任务和排队消息处理完再转到终端"))
+                } else { confirmTerminal = true }
+            }
+            .disabled(movingTerminal)
+            .alert(L("转到终端"), isPresented: $confirmTerminal) {
+                Button(L("转到终端")) { Task { await moveCodex() } }
+                Button(L("取消"), role: .cancel) {}
+            } message: {
+                Text(L("确认后，请在 25 秒内退出 VS Code 中的这条会话。Kiteline 会在原电脑的终端继续同一条对话，保留历史记录。"))
+            }
+        }
         ToolChip(symbol: "lock", text: origin + " · " + ModelLabel.text(model, key)) { showCodexOptions = true }
             .alert(L("在%@中管理此会话", origin), isPresented: $showCodexOptions) {
                 if session.can("codex-fork"), !forking {
@@ -1072,6 +1117,16 @@ struct SessionChips: KLView {
                 Text(L("请在%@中更改权限、模型和思考强度或设置目标。", origin) +
                      (session.can("codex-fork") ? L("也可以在 Kiteline 创建独立副本，保留对话记录，从只读权限开始。原会话不受影响。") : ""))
             }
+    }
+
+    @MainActor private func moveCodex() async {
+        guard !movingTerminal, session.can("codex-terminal") else { return }
+        movingTerminal = true
+        defer { movingTerminal = false }
+        do {
+            _ = try await model.api.post("/api/hosted/move", ["key": session.key], body: ["codexTerminal": true])
+            model.flash(L("已转到终端"))
+        } catch { model.flash(error.localizedDescription) }
     }
 
     @MainActor private func forkCodex() async {

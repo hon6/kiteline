@@ -507,8 +507,12 @@ final class NetMonitor: KLObservable {
     @Tracked private(set) var quality: Quality = .good
     @Tracked private var task: Task<Void, Never>?
 
+    private var generation = 0
+    private var slowPings = 0
+    private var slowDownloads = 0
+
     func start(_ api: MacAPI) {
-        task?.cancel()
+        stop()
         task = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.loop(api)
@@ -520,14 +524,23 @@ final class NetMonitor: KLObservable {
     func stop() {
         task?.cancel()
         task = nil
+        generation &+= 1
+        rtt = nil
+        kbps = nil
+        kbpsAt = .distantPast
+        slowPings = 0
+        slowDownloads = 0
+        fails = 0
+        quality = .good
     }
 
     private func loop(_ api: MacAPI) async {
         let wasPoor = quality == .poor
         let last = await probe(api, bytes: false)
+        guard let last, !Task.isCancelled else { return }
         let stale = Date().timeIntervalSince(kbpsAt) > 30
-        if ((rtt ?? 0) > 450 || fails > 0) && stale || (wasPoor && (last ?? 999) < 400) {
-            if wasPoor { kbps = nil }
+        // 同一轮只计一次延迟。下行偏慢时下一轮复核，不让一次排队造成持续提示。
+        if (last > 450 && stale) || slowDownloads == 1 || (wasPoor && last < 400) {
             await probe(api, bytes: true)
         }
     }
@@ -535,33 +548,47 @@ final class NetMonitor: KLObservable {
     /// 测一次：bytes = 顺便下载 96KB 测下行速率。返回这次的延迟（毫秒）
     @discardableResult
     func probe(_ api: MacAPI, bytes: Bool) async -> Double? {
-        let start = Date()
+        let current = generation
         do {
-            let data = try await api.data("/api/ping", ["bytes": bytes ? "98304" : "0"])
-            let ms = Date().timeIntervalSince(start) * 1000
+            let sample = try await api.measurePing(bytes: bytes)
+            guard generation == current else { return nil }
+            try Task.checkCancellation()
             fails = 0
             if bytes {
-                let transfer = max(ms - (rtt ?? 0), 20)
-                let value = Double(data.count) / 1024 / (transfer / 1000)
-                kbps = kbps.map { $0 * 0.4 + value * 0.6 } ?? value
+                let transfer = max(sample.ms - (rtt ?? 0), 20)
+                let value = Double(sample.count) / 1024 / (transfer / 1000)
+                if Date().timeIntervalSince(kbpsAt) >= 60 { slowDownloads = 0 }
+                slowDownloads = value < 120 ? min(slowDownloads + 1, 2) : 0
+                kbps = value
                 kbpsAt = Date()
             } else {
-                let weight = (rtt.map { ms < $0 } ?? false) ? 0.7 : 0.4
-                rtt = rtt.map { $0 * (1 - weight) + ms * weight } ?? ms
+                slowPings = sample.ms > 900 ? min(slowPings + 1, 2) : 0
+                rtt = sample.ms
             }
             update()
-            return ms
+            return sample.ms
         } catch {
-            fails += 1
-            update()
+            guard generation == current, !Task.isCancelled, !(error is CancellationError), (error as? URLError)?.code != .cancelled else { return nil }
+            if !bytes {
+                fails += 1
+                slowPings = 0
+                update()
+            }
             return nil
         }
     }
 
     private func update() {
+        let previous = quality
+        defer {
+            if quality != previous {
+                NetLog.note("quality", ["state": String(describing: quality), "ms": Int(rtt ?? 0),
+                                        "KBps": Int(kbps ?? 0), "fails": fails])
+            }
+        }
         if fails >= 2 { quality = .offline; return }
-        let slow = (kbps ?? 999) < 120 && Date().timeIntervalSince(kbpsAt) < 60
-        quality = (rtt ?? 0) > 900 || slow ? .poor : .good
+        if Date().timeIntervalSince(kbpsAt) >= 60 { slowDownloads = 0 }
+        quality = slowPings >= 2 || slowDownloads >= 2 ? .poor : .good
     }
 
     /// 「↓ 80 KB/s · 延迟 950 ms」

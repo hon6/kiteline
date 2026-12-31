@@ -618,7 +618,7 @@ struct ChatView: KLView {
                 if let jump = model.jumpRequests.removeValue(forKey: key) { jumpTarget = jump }
             }
         }
-        .task { await model.loadPastMeta(key) }
+        .task(id: slot.activity == nil) { await model.loadPastMeta(key) }
         #if SNAPSHOT
         .task {
             if Snapshot.panel { chat.panelOpen = true }

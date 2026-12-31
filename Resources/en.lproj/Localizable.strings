@@ -571,6 +571,7 @@
 "Codex · 这台电脑" = "Codex · This Computer";
 "Codex 上一轮被中断，排队已暂停：已加入排队，在 Codex 中点「继续」或发送消息后会接着发出" = "Codex's last turn was interrupted, so its queue is paused. Your message is queued and will be sent after you click Resume or send a message in Codex.";
 "Codex 会话不支持这个操作" = "This action is not supported for Codex sessions";
+"Codex 会话已在其他应用中打开，请等会话列表更新后再发送" = "This Codex conversation is open in another app. Wait for the session list to refresh, then send again.";
 "Codex 出错已停止：%@" = "Codex stopped with an error: %@";
 "Codex 桌面版" = "Codex Desktop";
 "Codex 桌面版、VS Code 扩展中的会话请在 Codex 中归档" = "Archive sessions from the Codex desktop app or VS Code extension in Codex.";
@@ -739,6 +740,7 @@
 "VS Code 中同一项目的标签页都名为「Claude Code」，暂时无法确定要关闭哪一个。为避免关错，会话未关闭。刚发过消息的请稍后再试；未使用的空白标签页可在 VS Code 中直接关闭" = "All tabs for this project in VS Code are named \"Claude Code\", so Kiteline cannot tell which one to close yet. To avoid closing the wrong one, the session was not closed. If you just sent a message, try again shortly; unused blank tabs can be closed directly in VS Code";
 "VS Code 中的这个会话没有关闭，未转到后台运行" = "The session in VS Code wasn't closed, so it wasn't moved to the background";
 "VS Code 中连接过的 Remote-SSH 主机" = "Remote-SSH Hosts Used in VS Code";
+"VS Code 仍在使用此会话，请退出该会话后重试" = "VS Code is still using this conversation. Exit the conversation there and try again.";
 "VS Code 允许 Claude Code 打开链接" = "VS Code Allows Claude Code Links";
 "VS Code 可能无法连接此主机" = "VS Code May Not Be Able to Connect to This Host";
 "VS Code 在虚拟屏幕中运行" = "Run VS Code on a Virtual Screen";
@@ -2138,6 +2140,7 @@
 "发送消息" = "Send Message";
 "发送消息即可在 VS Code 中继续对话" = "Send a message to continue the conversation in VS Code.";
 "发送消息即可继续" = "Send a message to continue";
+"发送消息即可继续对话" = "Send a message to continue the conversation.";
 "发送消息恢复此会话时即使用所选模型和思考强度，仅作用于此会话。" = "The selected model and thinking effort are used when you resume this session by sending a message, and apply to this session only.";
 "发送消息恢复此会话时即使用所选模型和思考等级，仅作用于此会话。" = "The selected model and thinking level take effect when a message resumes this session, and apply to this session only.";
 "发送消息恢复此会话时即使用所选模式。" = "The selected mode takes effect when a message resumes this session.";
@@ -2922,6 +2925,7 @@
 "尚未检查更新" = "Not checked for updates yet";
 "尚未检测到新会话，可稍后在会话列表中查看" = "The new session hasn't appeared yet. Check the session list later.";
 "尚未派出子 agent" = "No Subagents Yet";
+"尚未确认终端已接管，请检查会话状态" = "Could not confirm the transfer. Check the session status.";
 "尚未请求（首次在局域网中搜索电脑时系统会弹出对话框，请选择「允许」）" = "Not requested yet. The system asks for permission the first time Kiteline searches the local network for your computer. Choose “Allow.”";
 "尚未运行测试" = "No tests have run yet.";
 "尚未返回结果" = "No result yet";
@@ -3375,6 +3379,7 @@
 "已跳过" = "Skipped";
 "已转 %lld 个；%lld 个正在处理，请这一轮完成后再转" = "Moved %lld; %lld are busy, convert them after the current turn finishes";
 "已转到后台运行" = "Moved to the background";
+"已转到终端" = "Moved to Terminal";
 "已载入的对话" = "Loaded conversations";
 "已达到分屏数量上限" = "Maximum number of panes reached.";
 "已达每日上限 %@，手机发送消息需再次确认" = "Daily cap of %@ reached. Sending messages from your phone requires confirmation.";
@@ -5198,6 +5203,8 @@
 "正在跳过" = "Skipping";
 "正在转写…" = "Transcribing…";
 "正在转到后台…" = "Moving to Background…";
+"正在转到终端…" = "Moving to Terminal…";
+"正在转到终端，请稍候" = "Already moving to Terminal. Please wait.";
 "正在转给同事…" = "Handing off to a colleague…";
 "正在载入…" = "Loading…";
 "正在运行" = "Running";
@@ -5244,6 +5251,7 @@
 "此会话当前为「跳过所有确认」模式，不在 ⇧Tab 的切换范围内，需在电脑上修改。" = "This session is currently in “Skip All Approvals” mode, which is outside the ⇧Tab cycle. Change it on your computer.";
 "此会话当前为「跳过所有确认」模式，需在电脑上切换" = "This session is in “Skip All Approvals” mode. Switch it on your computer.";
 "此会话无法转到后台运行" = "This session can't be moved to the background";
+"此会话无法转到终端" = "This conversation cannot be moved to Terminal.";
 "此会话正在等待确认，但所在机器不支持远程操作，请在电脑上处理" = "This session is awaiting approval, but its computer does not support remote actions. Respond on the computer.";
 "此会话的目录不是 Git 仓库" = "This session’s folder is not a Git repository.";
 "此处仅搜索运行中的会话。已结束的会话请在「历史会话」中全文搜索。" = "Only running sessions are searched here. To search closed sessions in full text, use “History.”";
@@ -5887,6 +5895,7 @@
 "确定并返回" = "Confirm and go back";
 "确认" = "Confirm";
 "确认 Python 3 已安装；远端主机确认可免密 ssh 登录" = "Make sure Python 3 is installed, and that the remote host allows passwordless SSH login.";
+"确认后，请在 25 秒内退出 VS Code 中的这条会话。Kiteline 会在原电脑的终端继续同一条对话，保留历史记录。" = "After confirming, exit this conversation in VS Code within 25 seconds. Kiteline will continue the same conversation in a terminal on the original computer with its history intact.";
 "确认已发版上线。客服会经原渠道告诉这 %lld 位提问人：" = "Confirm the release is live. Support will notify these %lld customers through their original channels:";
 "确认开启" = "Turn On";
 "确认提醒" = "Approval Alert";
@@ -6024,6 +6033,7 @@
 "等宽" = "Monospaced";
 "等开机超时" = "Timed out waiting for boot";
 "等待" = "Waiting";
+"等待 Kiteline 响应超时，请稍后重试。" = "Kiteline took too long to respond. Please try again later.";
 "等待你回答" = "Waiting for your answer";
 "等待对方电脑确认…" = "Waiting for the other computer…";
 "等待手机配对…" = "Waiting for your phone to pair…";
@@ -6580,6 +6590,7 @@
 "请确认电脑已开机且未睡眠、Kiteline 正在运行，且手机与电脑连接同一 Wi-Fi；" = "Make sure the computer is on and awake, Kiteline is running, and this iPhone and the computer are on the same Wi-Fi network;";
 "请确认项目文件夹存在、所在的磁盘或网络共享已挂载，再点「重试」。" = "Make sure the project folder exists and its disk or network share is mounted, then tap Retry.";
 "请稍候；如仍未恢复，请将 Kiteline 切换到后台后再返回" = "Please wait. If it still has not recovered, switch Kiteline to the background, then return to it.";
+"请等当前任务和排队消息处理完再转到终端" = "Wait for the current task and queued messages to finish before moving to Terminal.";
 "请等编辑或发送完成后再试" = "Wait for editing or sending to finish, then try again.";
 "请至少选择一项" = "Select at least one item.";
 "请输入对方电脑上显示的 6 位验证码" = "Enter the 6-digit code shown on the other computer";
@@ -6718,6 +6729,7 @@
 "转到 CLI" = "Switch to CLI";
 "转到 CLI 后台运行？" = "Move to the CLI background?";
 "转到后台运行" = "Run in Background";
+"转到终端" = "Move to Terminal";
 "转动视角" = "Rotate view";
 "转动设备" = "Turn device";
 "转动设备环顾：已关闭" = "Look around by turning the device: off";
@@ -7143,6 +7155,7 @@
 "选择项目所在的文件夹" = "Choose the project folder";
 "选择项目所在的文件夹和要使用的 Agent，Kiteline 会在其中打开一个会话；项目的文件、Git 和会话显示在左侧栏中。" = "Choose the project folder and the agent to use. Kiteline opens a session in it, and the project’s files, Git, and sessions appear in the left sidebar.";
 "选择项目文件夹" = "Choose Project Folder";
+"选择项目文件夹和 Agent 后，将打开新会话标签页。发送第一条消息时，Agent 才会启动。" = "Choose a project folder and an agent to open a new session tab. The agent starts when you send your first message.";
 "选择项目文件夹，新建会话" = "Choose a project folder to start a new session";
 "选确认框选项，只授予当前登录在电脑屏幕前的用户），需要在电脑上输入一次密码；装好后关闭并重新打开 VS Code" = "choosing the option that limits access to the user currently logged in at the computer). This requires entering your password on the computer once. After installing, quit and reopen VS Code";
 "选项 3" = "Option 3";

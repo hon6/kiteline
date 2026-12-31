@@ -45,7 +45,7 @@ public static class ImageClipboard
                     images.Add(await File.ReadAllBytesAsync(path!));
                 if (images.Count > 0) return (images, null);
             }
-            if (data.Contains(DataFormat.Bitmap) && (text?.Trim() is not { Length: > 0 } words || words.StartsWith("http"))
+            if (data.Contains(DataFormat.Bitmap) && (text?.Trim() is not { Length: > 0 } words || words.StartsWith("http") || IsImagePath(words))
                 && await data.TryGetValueAsync(DataFormat.Bitmap) is { } bitmap)
             {
                 using (bitmap)
@@ -59,6 +59,11 @@ public static class ImageClipboard
         }
         catch (Exception) { return ([], null); }
     }
+
+    // 仅在剪贴板本身有位图时识别随附的路径，不读取纯文本指定的文件。
+    static bool IsImagePath(string text) =>
+        !text.Contains('\r') && !text.Contains('\n') &&
+        (Path.IsPathFullyQualified(text) || text.StartsWith("file://", StringComparison.OrdinalIgnoreCase)) && IsImage(text);
 
     static bool IsImage(string? path) => path is not null && new[] { ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".heic" }.Contains(Path.GetExtension(path).ToLowerInvariant());
 

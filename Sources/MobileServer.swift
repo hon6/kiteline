@@ -868,7 +868,9 @@ final class MobileServer {
                     respond(.json(["ok": true, "sourceId": id, "name": name.isEmpty ? source.displayName : name]))
                 }
             case ("POST", "/api/hosted/move"):
-                if let (record, _) = self.resolve(request) {
+                if request.jsonBody?["codexTerminal"] as? Bool == true {
+                    self.forward(request, ["cmd": "codex_terminal"], respond: respond)
+                } else if let (record, _) = self.resolve(request) {
                     DispatchQueue.main.async {
                         Hosted.moveToBackground(record: record) { outcome in
                             respond(.json(["ok": outcome.ok, "message": outcome.message], status: outcome.ok ? 200 : 409))
@@ -1814,7 +1816,7 @@ final class MobileServer {
         }
         var body = payload
         body["sessionId"] = record.snapshot.sessionId
-        connection.request(body, timeout: 40) { result in
+        connection.request(body, timeout: (body["cmd"] as? String) == "codex_terminal" ? 65 : 40) { result in
             switch result {
             case .success(var response):
                 response.removeValue(forKey: "event")
@@ -2822,8 +2824,13 @@ final class MobileServer {
         let attachments = MobileServer.attachments(in: body)
         let connection = target.connection
         connection.request(["cmd": "session_info", "sessionId": target.sessionId], timeout: 20) { result in
+            if case .failure(let error) = result {
+                release()
+                respond(.error(error.description, status: 502)); return
+            }
             guard case .success(let response) = result, let meta = response["session"] as? [String: Any],
-                  let cwd = meta["cwd"] as? String, cwd.hasPrefix("/") else {
+                  let cwd = meta["cwd"] as? String,
+                  cwd.hasPrefix("/") || cwd.range(of: #"^[A-Za-z]:[\\/]"#, options: .regularExpression) != nil else {
                 release()
                 respond(.error("未找到该会话的工作目录", status: 404)); return
             }

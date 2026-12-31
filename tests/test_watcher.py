@@ -30,6 +30,30 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 WATCHER = os.path.join(HERE, "..", "watcher", "kiteline-watch.py")
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
 
+def mac_test_browser():
+    # 换 HOME 后 Edge 即使用独立 profile 和模拟钥匙串也会弹窗。只用独立的无界面程序。
+    if os.environ.get("CCPULSE_BROWSER") == "none":
+        return "none"
+    cache = os.path.expanduser("~/Library/Caches")
+    playwright = os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or os.path.join(cache, "ms-playwright")
+    candidates = [os.environ.get("CCPULSE_BROWSER"), shutil.which("chrome-headless-shell")]
+    for root in (os.path.join(cache, "Kiteline"), os.path.join(playwright, "chromium_headless_shell-*")):
+        candidates.extend(sorted(glob.glob(os.path.join(root, "chrome-headless-shell-*", "chrome-headless-shell")), reverse=True))
+    for path in candidates:
+        if not path:
+            continue
+        path = os.path.realpath(path)
+        if os.path.basename(path) == "chrome-headless-shell" and os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    return "none"
+
+
+if sys.platform == "darwin":
+    os.environ["CCPULSE_BROWSER"] = mac_test_browser()
+    if os.environ["CCPULSE_BROWSER"] == "none":
+        print("[SKIP] 未安装 Chrome Headless Shell，跳过需要浏览器的 PNG 测试")
+
+
 # 主进程也直接调用 watcher，先隔离家目录和配置，再加载会缓存路径的模块。
 # 独立于下方子进程的 root，后者在技能设置测试前已经清理。
 _test_home = tempfile.TemporaryDirectory(prefix="kiteline-watcher-home-")
@@ -231,6 +255,13 @@ try:
     check("附图行还原成图片、正文不显示路径", item["text"] == "看看这个" and item["images"][0]["ref"] == "f:" + path)
 
     print("== 截图（shot）")
+    if sys.platform == "darwin":
+        from unittest.mock import patch
+        with patch.dict(os.environ, CCPULSE_BROWSER="none"):
+            check("禁用浏览器时不回退到系统 Edge", W.find_browser() == (None, None))
+        with patch.dict(os.environ, CCPULSE_BROWSER=os.path.join(root, "chrome-headless-shell")):
+            check("专用浏览器被清理后不回退到系统 Edge", W.find_browser() == (None, None))
+        check("隔离 HOME 的测试只用独立无界面浏览器", W.find_browser()[1] in (None, "chrome-shell"))
     log_path = os.path.join(root, "test.log")
     with open(log_path, "w") as handle:
         handle.write("\x1b[32mPASS\x1b[0m login (12 tests)\nFAIL home\n  expected 16px, received 4px\n")

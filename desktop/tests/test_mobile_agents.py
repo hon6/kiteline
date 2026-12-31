@@ -94,6 +94,21 @@ def verify(home):
 
     token = host.new_link_token()
     token = request("devices/register", {"name": "QA phone"})["token"]
+    # 关闭后旧编号恢复，核对手机 → 主机 → watcher 两次传递都没有丢设置。
+    source.features.update(("hosted_opts", "hosted_agents"))
+    launched = []
+    def resume_watcher(payload, timeout=None):
+        if payload["cmd"] == "session_info":
+            return {"session": {"agent": "codex", "cwd": home}}
+        if payload["cmd"] == "hosted_start":
+            launched.append(payload)
+            return {"submitted": True, "sessionId": payload["sessionId"]}
+        return watcher(payload, timeout)
+    launch = {"model": "qa-model", "mode": "workspace", "effort": "ultra"}
+    with patch.object(source, "request", resume_watcher), patch.object(app.editor_windows, "settle"):
+        reply = request("resume?key=local%23old-codex", {"text": "continue", "launch": launch, "submit": True})
+        assert len(launched) == 1 and launched[0]["agent"] == "codex" and launched[0]["sessionId"] == "old-codex"
+        assert launched[0].get("launch") == launch and reply.get("launched"), "Codex 恢复时未带上设置"
     rows = {row["sessionId"]: row for row in request("state")["sessions"]}
     assert len(rows) == len(cases)
     for agent, form, ops in cases:

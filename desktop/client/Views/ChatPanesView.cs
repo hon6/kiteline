@@ -652,7 +652,7 @@ public sealed class PaneHeader : Panel
                 foreach (var item in SessionMenu.Items(model, MainModel.Shared, k)) menu.Items.Add(item);
                 if (model.Session(k) is null && model.PastMeta.TryGetValue(k, out var past))
                 {
-                    menu.Items.Add(Ui.Item(L("在 VS Code 中恢复"), () => Resume(past)));
+                    if (past.Agent is null or "claude-code") menu.Items.Add(Ui.Item(L("在 VS Code 中恢复"), () => Resume(past)));
                     menu.Items.Add(Ui.Item(L("历史会话"), () => MainModel.Shared.Selection = MainModel.HistoryId));
                 }
             }
@@ -700,7 +700,7 @@ public sealed class PaneHeader : Panel
         else if (model.PastMeta.TryGetValue(key, out var past))
         {
             yield return PaneButton("folder", L("文件：浏览此项目的文件（只读）"), () => ChatActions.Perform(key, SessionAction.Files), color);
-            yield return PaneButton("arrow.uturn.forward.circle", L("在 VS Code 中恢复此对话并继续（也可直接在下方输入框发送消息）"), () => Resume(past), color);
+            if (past.Agent is null or "claude-code") yield return PaneButton("arrow.uturn.forward.circle", L("在 VS Code 中恢复此对话并继续（也可直接在下方输入框发送消息）"), () => Resume(past), color);
         }
     }
 

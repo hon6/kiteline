@@ -1,5 +1,23 @@
 import SwiftUI
 
+/// watcher 会重放尚未回复的异步提问。仅本客户端记住跳过的调用，不影响手表转发或新提问。
+@MainActor
+public enum SkippedAsyncQuestions {
+    private static let key = "skippedAsyncQuestions"
+    public static var defaults = UserDefaults.standard {
+        didSet { signatures = defaults.stringArray(forKey: key) ?? [] }
+    }
+    private static var signatures = defaults.stringArray(forKey: key) ?? []
+
+    static func contains(_ signature: String) -> Bool { signatures.contains(signature) }
+
+    static func remember(_ signature: String) {
+        guard !contains(signature) else { return }
+        signatures = Array(signatures.suffix(511)) + [signature]
+        defaults.set(signatures, forKey: key)
+    }
+}
+
 /// Claude 停下来等你时，输入框上方的卡片：权限确认、批准计划、回答提问
 struct PromptCard: KLView {
     @EnvModel private var model
@@ -19,7 +37,7 @@ struct PromptCard: KLView {
         let question = Self.asyncQuestion(session)
         let tool = question ?? chat.openTool
         let signature = Self.signature(session, chat)
-        if session.isWaiting || question != nil, session.canReply, chat.answeredPrompt != signature {
+        if session.isWaiting || question != nil, session.canReply, !signature.isEmpty, chat.answeredPrompt != signature {
             Group {
                 if collapsed == signature {
                     CollapsedBar(symbol: Self.symbol(tool), text: Self.title(session, tool)) {
@@ -455,6 +473,7 @@ private struct QuestionCard: KLView {
         }
         if PromptCard.asyncQuestion(session) != nil {
             // 异步提问没有可关闭的终端弹窗。Esc 会中断仍在运行的任务。
+            SkippedAsyncQuestions.remember(signature)
             withAnimation(.klSnappy) { chat.answeredPrompt = signature }
             return
         }
@@ -485,7 +504,10 @@ extension PromptCard {
 
     @MainActor
     private static func signature(_ session: SessionInfo, _ chat: ChatStore) -> String {
-        if let question = asyncQuestion(session) { return "\(session.key)|\(question.id)" }
+        if let question = asyncQuestion(session) {
+            let signature = "\(session.key)|\(question.id)"
+            return SkippedAsyncQuestions.contains(signature) ? "" : signature
+        }
         return "\(session.key)|\(chat.openTool?.id ?? "-")|\(session.blocking ?? "")"
     }
 }

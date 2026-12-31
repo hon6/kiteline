@@ -7194,6 +7194,7 @@
  "选择设备": "NewSessionSheet.swift",
  "选择项目": "NewSessionPage.swift",
  "选择项目并填写任务内容，可附截图。将在该项目的 VS Code 窗口中新建会话（窗口未打开时将先打开）。": "NewTaskSheet.swift",
+ "选择项目文件夹和 Agent 后，将打开新会话标签页。发送第一条消息时，Agent 才会启动。": "ProjectPane.swift",
  "选择项目所在的文件夹": "ProjectPane.swift",
  "选择项目所在的文件夹和要使用的 Agent，Kiteline 会在其中打开一个会话；项目的文件、Git 和会话显示在左侧栏中。": "ProjectPane.swift",
  "选择项目文件夹": "DeskSettings.cs",

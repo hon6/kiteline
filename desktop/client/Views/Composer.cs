@@ -126,15 +126,38 @@ public sealed class Composer : StackPanel
     public void Update(SessionInfo? s)
     {
         session = s;
+        if (s is not null)
+        {
+            chat.ResumeAgent = s.Agent;
+            chat.ResumeOptions = s.AgentOptions;
+        }
+        else if (Closed && chat.ResumeAgent == "codex" && chat.ResumeOptions is null && !requestedOptions)
+            _ = LoadCodexOptions();
         input.IsEnabled = Enabled;
         input.Watermark = deskConv is not null ? (DeskState.Shared.Online ? L("以客服身份回复") : L("客服不在线"))
             : group is not null
             ? (GroupState.Shared.Group(group.Id) is { Live: false } ? L("发消息，恢复成员会话接着协作") : L("在群里发消息，成员都会收到"))
-            : s is null ? L("发送消息即可在 VS Code 中继续对话") : s.CanReply ? L("发消息给 %@", s.Speaker) : s.ReadOnlyNote;
+            : s is null ? L("发送消息即可继续对话") : s.CanReply ? L("发消息给 %@", s.Speaker) : s.ReadOnlyNote;
         UpdateButtons();
         UpdateChips();
         UpdateQuick();
         UpdateAttachments();
+    }
+
+    bool requestedOptions;
+
+    async Task LoadCodexOptions()
+    {
+        requestedOptions = true;
+        try
+        {
+            var reply = await AppModel.Shared.Api.GetSlow("/api/launchable", new Dictionary<string, string> { ["sourceId"] = key.Split('#')[0] });
+            var row = reply.Arr("agents").Items().FirstOrDefault(n => n.Str("id") == "codex");
+            if (!Closed || chat.ResumeAgent != "codex") return;
+            chat.ResumeOptions = AgentOptions.Parse(row.Get("options"));
+            UpdateChips();
+        }
+        catch (Exception) { } // 电脑暂时不可用时仍可按默认值恢复
     }
 
     void UpdateButtons()
@@ -478,6 +501,7 @@ public static class SessionChips
                 void Explain() => _ = CodexOptions(s, origin);
                 if (options.Mode is { } mode) yield return Chip(CodexMode.Symbol(mode), CodexMode.Title(mode), Explain);
                 var (name, effort) = ModelLabel.Parts(key);
+                if (s.Can("codex-terminal")) yield return Chip("terminal", L("转到终端"), () => _ = MoveCodex(s));
                 yield return Chip("lock", origin + " · " + name + (effort is null ? "" : " · " + effort), Explain);
             }
             else
@@ -505,6 +529,25 @@ public static class SessionChips
         if (s.Subagents > 0 && s.Can("subagents")) yield return Chip("point.3.connected.trianglepath.dotted", L("子 agent %@", s.Subagents), onAgents);
         // 会话里的终端（开在会话所在的电脑上）：点开从底下升起终端面板，角标是开着几个
         if (s.Can("term")) yield return new Terminal.TerminalChip(s, chat);
+    }
+
+    static async Task MoveCodex(SessionInfo session)
+    {
+        var model = AppModel.Shared;
+        if (session.Activity != "idle" || session.Queue?.Count > 0)
+        {
+            model.Flash(L("请等当前任务和排队消息处理完再转到终端"));
+            return;
+        }
+        if (!await Dialogs.Confirm(L("确认后，请在 25 秒内退出 VS Code 中的这条会话。Kiteline 会在原电脑的终端继续同一条对话，保留历史记录。"),
+            L("转到终端"), title: L("转到终端"))) return;
+        try
+        {
+            await model.Api.Post("/api/hosted/move", new Dictionary<string, object> { ["codexTerminal"] = true },
+                new Dictionary<string, string> { ["key"] = session.Key });
+            model.Flash(L("已转到终端"));
+        }
+        catch (Exception ex) { model.Flash(ex.Message); }
     }
 
     static async Task CodexOptions(SessionInfo session, string origin)
@@ -578,36 +621,64 @@ public static class ResumeChips
         var tune = chat.ResumeTune;
         void Set(ResumeTune next) { chat.ResumeTune = next; changed(); }
 
-        var mode = tune.Mode is string id ? PermissionMode.Cycle.FirstOrDefault(m => m.Id == id) : null;
-        var modeChip = Chip(Ui.H(4, Ui.Sym(mode?.Symbol ?? "shield", 11, "Text"), Ui.Text(mode?.Name ?? L("默认模式"), 11.5)), 0.75);
-        modeChip.Menu(() => [
-            Ui.Item(L("默认模式"), () => Set(chat.ResumeTune with { Mode = null }), check: chat.ResumeTune.Mode is null ? "" : null),
-            Ui.Divider(),
-            .. PermissionMode.Cycle.Select(m => (Control)Ui.Item(m.Name, () => Set(chat.ResumeTune with { Mode = m.Id }), check: chat.ResumeTune.Mode == m.Id ? "" : null)),
-        ]);
-        modeChip.Click = () => modeChip.OpenMenu();
-        modeChip.Tip(L("发送消息恢复此会话时即使用所选模式。"));
-        yield return modeChip;
-
-        var effort = new[] { tune.Effort is string e ? Effort.Name(e) : null, tune.Ultracode ? "Ultracode" : null }.OfType<string>().ToList();
-        var modelChip = Chip(Ui.H(4, Ui.Text(tune.Model is string mid ? Tools.ModelName(mid) : L("默认模型"), 11.5),
-            effort.Count > 0 ? Ui.Text(string.Join(" · ", effort), 11.5, color: "Text2") : null), 0.75);
-        modelChip.Menu(() =>
+        if (chat.ResumeAgent == "codex")
         {
-            var now = chat.ResumeTune;
-            var models = ChatSheets.ModelChoices(now.Model, AppModel.Shared.Sessions.Select(s => s.Usage?.Model).OfType<string>());
-            return [
-                Ui.Item(L("默认模型"), () => Set(chat.ResumeTune with { Model = null }), check: now.Model is null ? "" : null),
-                .. models.Select(m => (Control)Ui.Item(m.Name, () => Set(chat.ResumeTune with { Model = m.Id }), check: now.Model == m.Id ? "" : null)),
+            var choices = chat.ResumeOptions ?? new AgentOptions(null, null, null, false, [], CodexMode.All);
+            var mode = Chip(Ui.H(4, Ui.Sym(CodexMode.Symbol(tune.Mode), 11, "Text"), Ui.Text(CodexMode.Title(tune.Mode), 11.5)), 0.75);
+            mode.Menu(() => [
+                Ui.Item(L("默认模式"), () => Set(tune with { Mode = null }), check: tune.Mode is null ? "" : null),
+                .. choices.Modes.Select(m => (Control)Ui.Item(CodexMode.Title(m), () => Set(tune with { Mode = m }), check: tune.Mode == m ? "" : null))
+            ]);
+            mode.Click = () => mode.OpenMenu();
+            yield return mode;
+
+            var name = tune.Model is null ? L("默认模型") : choices.Name(tune.Model);
+            var model = Chip(Ui.Text(name + (tune.Effort is string level ? " · " + Effort.Name(level) : ""), 11.5), 0.75);
+            IReadOnlyList<string> Levels(string? id) => choices.EffortsOf(id ?? choices.Models.FirstOrDefault().Id);
+            void Pick(string? id) => Set(tune with { Model = id, Effort = tune.Effort is string e && Levels(id).Contains(e) ? e : null });
+            model.Menu(() => [
+                Ui.Item(L("默认模型"), () => Pick(null), check: tune.Model is null ? "" : null),
+                .. choices.Models.Select(m => (Control)Ui.Item(m.Name, () => Pick(m.Id), check: tune.Model == m.Id ? "" : null)),
                 Ui.Divider(),
-                Ui.Submenu(L("思考等级"), Effort.Levels.Select(l => (Control)Ui.Item(L(l.Name),
-                    () => Set(chat.ResumeTune with { Effort = l.Id == "auto" ? null : l.Id }), check: (now.Effort ?? "auto") == l.Id ? "" : null))),
-                Ui.Item("Ultracode", () => Set(chat.ResumeTune with { Ultracode = !chat.ResumeTune.Ultracode }), check: now.Ultracode ? "" : null),
-            ];
-        });
-        modelChip.Click = () => modelChip.OpenMenu();
-        modelChip.Tip(L("发送消息恢复此会话时即使用所选模型和思考等级，仅作用于此会话。"));
-        yield return modelChip;
+                Ui.Submenu(L("思考强度"), new string?[] { null }.Concat(Levels(tune.Model)).Select(e =>
+                    (Control)Ui.Item(e is null ? L("自动") : Effort.Name(e), () => Set(tune with { Effort = e }), check: tune.Effort == e ? "" : null)))
+            ]);
+            model.Click = () => model.OpenMenu();
+            yield return model;
+        }
+        else if (chat.ResumeAgent == Agents.DefaultId)
+        {
+            var mode = tune.Mode is string id ? PermissionMode.Cycle.FirstOrDefault(m => m.Id == id) : null;
+            var modeChip = Chip(Ui.H(4, Ui.Sym(mode?.Symbol ?? "shield", 11, "Text"), Ui.Text(mode?.Name ?? L("默认模式"), 11.5)), 0.75);
+            modeChip.Menu(() => [
+                Ui.Item(L("默认模式"), () => Set(chat.ResumeTune with { Mode = null }), check: chat.ResumeTune.Mode is null ? "" : null),
+                Ui.Divider(),
+                .. PermissionMode.Cycle.Select(m => (Control)Ui.Item(m.Name, () => Set(chat.ResumeTune with { Mode = m.Id }), check: chat.ResumeTune.Mode == m.Id ? "" : null)),
+            ]);
+            modeChip.Click = () => modeChip.OpenMenu();
+            modeChip.Tip(L("发送消息恢复此会话时即使用所选模式。"));
+            yield return modeChip;
+
+            var effort = new[] { tune.Effort is string e ? Effort.Name(e) : null, tune.Ultracode ? "Ultracode" : null }.OfType<string>().ToList();
+            var modelChip = Chip(Ui.H(4, Ui.Text(tune.Model is string mid ? Tools.ModelName(mid) : L("默认模型"), 11.5),
+                effort.Count > 0 ? Ui.Text(string.Join(" · ", effort), 11.5, color: "Text2") : null), 0.75);
+            modelChip.Menu(() =>
+            {
+                var now = chat.ResumeTune;
+                var models = ChatSheets.ModelChoices(now.Model, AppModel.Shared.Sessions.Select(s => s.Usage?.Model).OfType<string>());
+                return [
+                    Ui.Item(L("默认模型"), () => Set(chat.ResumeTune with { Model = null }), check: now.Model is null ? "" : null),
+                    .. models.Select(m => (Control)Ui.Item(m.Name, () => Set(chat.ResumeTune with { Model = m.Id }), check: now.Model == m.Id ? "" : null)),
+                    Ui.Divider(),
+                    Ui.Submenu(L("思考等级"), Effort.Levels.Select(l => (Control)Ui.Item(L(l.Name),
+                        () => Set(chat.ResumeTune with { Effort = l.Id == "auto" ? null : l.Id }), check: (now.Effort ?? "auto") == l.Id ? "" : null))),
+                    Ui.Item("Ultracode", () => Set(chat.ResumeTune with { Ultracode = !chat.ResumeTune.Ultracode }), check: now.Ultracode ? "" : null),
+                ];
+            });
+            modelChip.Click = () => modelChip.OpenMenu();
+            modelChip.Tip(L("发送消息恢复此会话时即使用所选模型和思考等级，仅作用于此会话。"));
+            yield return modelChip;
+        }
 
         var goalChip = Chip(Ui.H(4, Ui.Sym("flag", 11, tune.Goal is null ? "Text" : "Accent"),
             Ui.Text(tune.Goal is null ? L("目标") : L("已设目标"), 11.5, color: tune.Goal is null ? "Text" : "Accent")), tune.Goal is null ? 0.75 : 1);
