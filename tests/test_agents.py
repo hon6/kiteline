@@ -3678,6 +3678,18 @@ with open(context_log, "wb") as handle:
 editor = "11111111-1111-4111-8111-111111111111"
 held = [dict(id="holder%d" % i, pid=81000+i, agent="codex", ready=True, sock="mock", cwd=ROOT, startedAt=10)
         for i in range(3)]
+for screen, allowed in [("This conversation is open in another app", False), ("", False),
+                        ("Yes, proceed. Press enter to confirm or esc to cancel", False),
+                        ("───\n› /goal old draft\n───", False), ("› /goal previous\n───\n› Ask anything\n───", True)]:
+    holder = dict(held[0], sessionId=editor, prompted=True)
+    with patch.object(W, "read_json_file", return_value=holder), patch.object(W, "hosted_call", return_value={"text": screen}), patch.object(hs, "send") as sent:
+        try:
+            result = hs._join(holder["id"], editor, {"prompt": "test", "submit": True})
+        except RuntimeError as error:
+            check("Codex 恢复阻止误投 " + repr(screen), not allowed and not sent.called and "Codex" in str(error))
+        else:
+            check("Codex 正常恢复只发一次", allowed and result["submitted"] and sent.call_count == 1)
+
 def sample_sessions(listed):
     return [dict(sessionId=sid, pid=pid, cwd=ROOT, startedAt=100, agent="codex", entrypoint=entry, activity="idle",
                  transcriptPath=context_log, readOnly=True, readOnlyReason="只能查看")

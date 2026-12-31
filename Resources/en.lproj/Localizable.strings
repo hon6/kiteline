@@ -581,6 +581,7 @@
 "Codex 没有响应（%@）" = "Codex is not responding (%@)";
 "Codex 没有接收这条消息：请在 Codex 中打开这个会话一次，之后就能从手机发送" = "Codex didn't pick up this message. Open this session in Codex once, then you can send from your phone.";
 "Codex 终端" = "Codex Terminal";
+"Codex 输入框里还有未提交的目标，请先处理，消息尚未发送" = "Resolve the unsent goal in the Codex input box first. Your message has not been sent.";
 "Codex 队列暂时不可用，请稍后再试" = "The Codex queue is unavailable. Try again later.";
 "Codex、OpenCode 等编程 agent 的接入、开关和兼容情况在「插件」页查看和管理。" = "Connections, switches and compatibility for coding agents such as Codex and OpenCode are managed on the Plugins page.";
 "CreatePipe 失败：%@" = "CreatePipe failed: %@";
@@ -5895,7 +5896,6 @@
 "确定并返回" = "Confirm and go back";
 "确认" = "Confirm";
 "确认 Python 3 已安装；远端主机确认可免密 ssh 登录" = "Make sure Python 3 is installed, and that the remote host allows passwordless SSH login.";
-"确认后，请在 25 秒内退出 VS Code 中的这条会话。Kiteline 会在原电脑的终端继续同一条对话，保留历史记录。" = "After confirming, exit this conversation in VS Code within 25 seconds. Kiteline will continue the same conversation in a terminal on the original computer with its history intact.";
 "确认已发版上线。客服会经原渠道告诉这 %lld 位提问人：" = "Confirm the release is live. Support will notify these %lld customers through their original channels:";
 "确认开启" = "Turn On";
 "确认提醒" = "Approval Alert";
@@ -6500,6 +6500,7 @@
 "说需求 · 确认计划 · 处理确认" = "Describe the work · Approve the plan · Handle approvals";
 "请你接管" = "Take over requested";
 "请使用 iPhone 上的 Kiteline App 连接。" = "Connect with the Kiteline app on your iPhone.";
+"请先保存 VS Code 中的工作。点击「转到终端」后，立即切回 VS Code，在 25 秒内关闭这条 Codex 会话。如果关闭会话标签后 VS Code 仍占用会话，请在重试时关闭该项目对应的 VS Code 窗口。转接成功后，终端会继续同一条会话并保留历史记录。" = "Save your work in VS Code first. After clicking Move to Terminal, switch back to VS Code and close this Codex conversation within 25 seconds. If VS Code still holds the conversation after you close its tab, close the VS Code window for this project on your next attempt. The terminal will resume the same conversation with its history intact.";
 "请先切到 VS Code 再发送" = "Switch to VS Code first, then send";
 "请先在 Antigravity 中处理当前确认或提问" = "Respond to the current approval request or question in Antigravity first.";
 "请先在 VS Code 中切到该会话的标签页（名称为「Claude Code」）后再发送" = "Switch to this session’s tab in VS Code (named “Claude Code”) before sending.";
@@ -6508,6 +6509,7 @@
 "请先在 iPhone 上打开 Kiteline 并连接电脑" = "Open Kiteline on iPhone and connect to your computer first.";
 "请先在上方选择项目" = "Select a project above first.";
 "请先在电脑上检查 Codex 当前的提示" = "Check the current prompt in Codex on your computer first.";
+"请先在电脑上检查 Codex 终端，消息尚未发送" = "Check the Codex terminal on your computer first. Your message has not been sent.";
 "请先在确认卡片中作出选择，再关闭会话" = "Make a choice in the confirmation card before closing the session";
 "请先在确认卡片中作出选择，再重新发送" = "Make a choice in the confirmation card before sending again";
 "请先填写任务内容" = "Please enter task details first.";

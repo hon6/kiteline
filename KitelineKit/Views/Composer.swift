@@ -1104,7 +1104,7 @@ struct SessionChips: KLView {
                 Button(L("转到终端")) { Task { await moveCodex() } }
                 Button(L("取消"), role: .cancel) {}
             } message: {
-                Text(L("确认后，请在 25 秒内退出 VS Code 中的这条会话。Kiteline 会在原电脑的终端继续同一条对话，保留历史记录。"))
+                Text(L("请先保存 VS Code 中的工作。点击「转到终端」后，立即切回 VS Code，在 25 秒内关闭这条 Codex 会话。如果关闭会话标签后 VS Code 仍占用会话，请在重试时关闭该项目对应的 VS Code 窗口。转接成功后，终端会继续同一条会话并保留历史记录。"))
             }
         }
         ToolChip(symbol: "lock", text: origin + " · " + ModelLabel.text(model, key)) { showCodexOptions = true }

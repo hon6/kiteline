@@ -22564,6 +22564,7 @@ class CodexPlugin(AgentPlugin):
                 raise RuntimeError("Codex 会话已在其他应用中打开，请等会话列表更新后再发送")
             if codex_console_approval(screen):
                 raise RuntimeError("Codex 正在等待批准一条命令，请先允许或拒绝，再发消息")
+            HostedSessions.check_codex_goal(screen)
             if images:
                 # 图片打不进终端：附上存好的文件路径（同 Claude 终端里的写法），Codex 用它的看图工具打开。
                 # 原来带图的走排队消息，这种会话不读，一直排着（12-22）
@@ -31064,6 +31065,25 @@ class HostedSessions:
                                % self._screen_note(screen))
         raise RuntimeError("%s 没有启动起来" % ((recipe or {}).get("name") or "Claude Code"))
 
+    @staticmethod
+    def _check_codex_resume(entry):
+        # prompted 只说明启动时曾经就绪。编辑器后来接管时，终端会停在重试页并吞掉粘贴。
+        screen = hosted_call(entry, {"op": "screen"}, timeout=5).get("text") or ""
+        if "This conversation is open in another app" in screen:
+            raise RuntimeError("Codex 会话已在其他应用中打开，请等会话列表更新后再发送")
+        if not screen.strip() or codex_console_approval(screen):
+            raise RuntimeError("请先在电脑上检查 Codex 终端，消息尚未发送")
+        HostedSessions.check_codex_goal(screen)
+
+    @staticmethod
+    def check_codex_goal(screen):
+        lines = screen.splitlines()
+        rules = [i for i, line in enumerate(lines) if line.strip().startswith("───")]
+        if len(rules) >= 2:
+            bottom = lines[rules[-2]+1:rules[-1]]
+            if any(re.match(r"^\s*›\s*/goal(?:\s|$)", line) for line in bottom):
+                raise RuntimeError("Codex 输入框里还有未提交的目标，请先处理，消息尚未发送")
+
     def _join(self, hid, session_id, request):
         """要恢复的会话已经在后台跑着，或者正在起（手机上连发了几条，前一条起的 claude 还没好）：
         等它起来，把这条消息发给它；它没起来（停在登录画面、启动后退出）就报同样的原因，调用方改开 VS Code。
@@ -31093,6 +31113,8 @@ class HostedSessions:
                     prompt = request.get("prompt") or ""
                     submit = bool(request.get("submit")) and bool(prompt)
                     if prompt:
+                        if current.get("agent") == "codex":
+                            self._check_codex_resume(current)
                         self.send(current, prompt, [], submit)
                     log("托管会话 %s：恢复请求并入已在后台运行的会话" % hid)
                     return {"sessionId": session_id, "hosted": hid, "pid": current.get("pid"), "resumed": True,

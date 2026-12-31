@@ -1,5 +1,15 @@
 # Kiteline Release Notes
 
+## 3.49.84（2027-01-01）
+
+### Improvements
+
+- Before moving a Codex conversation to the terminal, Kiteline explains when to save your work, close the conversation, or close the project window.
+
+### Bug Fixes
+
+- When resuming an existing background Codex conversation, Kiteline now reports an unsent message if another app still holds the conversation or the terminal is waiting for approval. It also prevents messages from being submitted together with a pending goal.
+
 ## 3.49.83（2026-12-31）
 
 ### New Features
